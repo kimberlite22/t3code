@@ -1,0 +1,94 @@
+name: Fork CI and Windows Build
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - "feat/**"
+  workflow_dispatch:
+    inputs:
+      build_windows:
+        description: "Also build the Windows x64 NSIS desktop installer"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-and-test:
+    name: Typecheck and delegate usage tests
+    if: github.repository != 'pingdotgg/t3code'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+ and dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=t3... --filter=@t3tools/contracts...
+
+      - name: Format check
+        run: vp fmt --check packages/contracts/src/orchestrationV2.ts packages/contracts/src/orchestratorMcp.ts apps/server/src/mcp/OrchestratorMcpService.ts apps/server/src/mcp/OrchestratorMcpService.test.ts apps/server/src/orchestration-v2/DelegatedTaskUsage.ts apps/server/src/orchestration-v2/DelegatedTaskUsage.test.ts apps/server/src/orchestration-v2/Orchestrator.ts apps/server/src/orchestration-v2/ProjectionStore.ts apps/server/src/orchestration-v2/ThreadManagementService.ts apps/server/src/peer/RemoteDelegation.ts apps/server/src/peer/RemoteDelegation.test.ts apps/server/stories/DelegatedTasks.story.ts apps/server/testkit/story/ProviderEvents.ts
+
+      - name: Typecheck contracts and server
+        run: |
+          vp run --filter @t3tools/contracts typecheck
+          vp run --filter t3 typecheck
+
+      - name: Run delegate usage and MCP server tests
+        working-directory: apps/server
+        run: vp test run src/orchestration-v2/DelegatedTaskUsage.test.ts src/mcp/OrchestratorMcpService.test.ts src/peer/RemoteDelegation.test.ts stories/DelegatedTasks.story.ts
+
+      - name: Run contracts tests
+        working-directory: packages/contracts
+        run: vp test run --passWithNoTests
+
+  build-windows:
+    name: Build Windows x64 installer
+    if: github.repository != 'pingdotgg/t3code' && github.event_name == 'workflow_dispatch' && inputs.build_windows == true
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+ and dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
+
+      - name: Build desktop bundle
+        run: vp run build:desktop
+
+      - name: Build Windows x64 NSIS installer
+        run: vp run dist:desktop:win:x64
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: t3code-fork-win-x64
+          path: |
+            apps/desktop/release/*.exe
+            apps/desktop/release/*.blockmap
+            apps/desktop/release/latest.yml
+          if-no-files-found: error
