@@ -178,11 +178,11 @@ describe("delegated usage", () => {
     );
     const missingResetBefore = accountUsageLimits({
       ...start,
-      windows: [{ ...window, usedPercent: 95, resetsAt: null }],
+      windows: [{ ...window, usedPercent: 95, resetsAt: undefined }],
     });
     const missingResetAfter = accountUsageLimits({
       ...end,
-      windows: [{ ...window, usedPercent: 5, resetsAt: null }],
+      windows: [{ ...window, usedPercent: 5, resetsAt: undefined }],
     });
     const missingReset = subscriptionUsage(instanceId, missingResetBefore, missingResetAfter)
       .windows[0];
