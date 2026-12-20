@@ -39,15 +39,10 @@ jobs:
       - name: Setup Vite+ and dependencies
         uses: ./.github/actions/setup-ci-deps
         with:
-          install-args: --filter=t3... --filter=@t3tools/contracts...
+          install-args: --filter=. --filter=t3... --filter=@t3tools/contracts...
 
       - name: Format check
         run: vp fmt --check packages/contracts/src/orchestrationV2.ts packages/contracts/src/orchestratorMcp.ts apps/server/src/mcp/OrchestratorMcpService.ts apps/server/src/mcp/OrchestratorMcpService.test.ts apps/server/src/orchestration-v2/DelegatedTaskUsage.ts apps/server/src/orchestration-v2/DelegatedTaskUsage.test.ts apps/server/src/orchestration-v2/Orchestrator.ts apps/server/src/orchestration-v2/ProjectionStore.ts apps/server/src/orchestration-v2/ThreadManagementService.ts apps/server/src/peer/RemoteDelegation.ts apps/server/src/peer/RemoteDelegation.test.ts apps/server/stories/DelegatedTasks.story.ts apps/server/testkit/story/ProviderEvents.ts
-
-      - name: Typecheck contracts and server
-        run: |
-          vp exec tsgo -p packages/contracts/tsconfig.json --noEmit
-          vp exec tsgo -p apps/server/tsconfig.json --noEmit
 
       - name: Run delegate usage and MCP server tests
         working-directory: apps/server
@@ -56,6 +51,9 @@ jobs:
       - name: Run contracts tests
         working-directory: packages/contracts
         run: vp test run --config ../../vite.config.ts --dir . --passWithNoTests
+
+      - name: Lint and typecheck changed files
+        run: vp exec effect-tsgo vp check --no-fmt packages/contracts/src/orchestrationV2.ts packages/contracts/src/orchestratorMcp.ts apps/server/src/mcp/OrchestratorMcpService.ts apps/server/src/mcp/OrchestratorMcpService.test.ts apps/server/src/orchestration-v2/DelegatedTaskUsage.ts apps/server/src/orchestration-v2/DelegatedTaskUsage.test.ts apps/server/src/orchestration-v2/Orchestrator.ts apps/server/src/orchestration-v2/ProjectionStore.ts apps/server/src/orchestration-v2/ThreadManagementService.ts apps/server/src/peer/RemoteDelegation.ts apps/server/src/peer/RemoteDelegation.test.ts apps/server/stories/DelegatedTasks.story.ts apps/server/testkit/story/ProviderEvents.ts
 
   build-windows:
     name: Build Windows x64 installer
