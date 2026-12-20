@@ -46,8 +46,8 @@ jobs:
 
       - name: Typecheck contracts and server
         run: |
-          vp run --filter @t3tools/contracts typecheck
-          vp run --filter t3 typecheck
+          vp exec tsgo -p packages/contracts/tsconfig.json --noEmit
+          vp exec tsgo -p apps/server/tsconfig.json --noEmit
 
       - name: Run delegate usage and MCP server tests
         working-directory: apps/server
@@ -55,7 +55,7 @@ jobs:
 
       - name: Run contracts tests
         working-directory: packages/contracts
-        run: vp test run --passWithNoTests
+        run: vp test run --config ../../vite.config.ts --dir . --passWithNoTests
 
   build-windows:
     name: Build Windows x64 installer

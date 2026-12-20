@@ -111,11 +111,13 @@ export function subscriptionUsage(
         afterCheckedAt !== null
       ) {
         const checkedAt = Date.parse(afterCheckedAt);
-        if (first.resetAt !== last.resetAt) {
+        if (first.resetAt === null || last.resetAt === null) {
+          status = "unavailable";
+        } else if (first.resetAt !== last.resetAt) {
           status = "reset";
         } else if (
           !(checkedAt > Date.parse(beforeCheckedAt)) ||
-          (last.resetAt !== null && Date.parse(last.resetAt) <= checkedAt)
+          Date.parse(last.resetAt) <= checkedAt
         ) {
           status = "stale";
         } else {

@@ -176,6 +176,18 @@ describe("delegated usage", () => {
     assert.isNull(
       subscriptionUsage(instanceId, undefined, after).windows[0]?.observedDeltaPercentagePoints,
     );
+    const missingResetBefore = accountUsageLimits({
+      ...start,
+      windows: [{ ...window, usedPercent: 95, resetsAt: null }],
+    });
+    const missingResetAfter = accountUsageLimits({
+      ...end,
+      windows: [{ ...window, usedPercent: 5, resetsAt: null }],
+    });
+    const missingReset = subscriptionUsage(instanceId, missingResetBefore, missingResetAfter)
+      .windows[0];
+    assert.equal(missingReset?.status, "unavailable");
+    assert.isNull(missingReset?.observedDeltaPercentagePoints);
   });
 
   it.effect("keeps the cache when a probe fails or never answers", () =>
