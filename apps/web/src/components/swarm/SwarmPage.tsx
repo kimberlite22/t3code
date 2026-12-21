@@ -6,6 +6,7 @@ import { ChevronDownIcon, GitBranchIcon, TriangleAlertIcon } from "lucide-react"
 import { useState } from "react";
 
 import { isElectron } from "~/env";
+import { workspaceAreaProps } from "~/lib/workspaceFocus";
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -30,7 +31,10 @@ export function SwarmPage({
     environmentId ? serverEnvironment.swarmDetails({ environmentId, input: { swarmId } }) : null,
   );
   return (
-    <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
+    <SidebarInset
+      {...workspaceAreaProps("swarm", 1)}
+      className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
+    >
       {query.error && (
         <div role="alert" className="p-4 text-sm text-destructive-foreground">
           {query.error}{" "}

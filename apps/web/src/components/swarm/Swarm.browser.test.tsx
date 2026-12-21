@@ -2,6 +2,7 @@ import { RegistryContext } from "@effect/atom-react";
 import {
   AuthOrchestrationReadScope,
   EnvironmentId,
+  OrchestratorMcpFailure,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
@@ -17,6 +18,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
+import { __setClientSettingsForTests, getClientSettings } from "~/hooks/useSettings";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { serverEnvironment } from "~/state/server";
 import { environmentSession } from "~/state/session";
@@ -166,14 +168,21 @@ function setup({
 }: { empty?: boolean; readOnly?: boolean; initial?: SwarmMessage[] } = {}) {
   using stack = new DisposableStack();
   const messages = [...initial];
-  const current: SwarmDetails = {
+  let current: SwarmDetails = {
     swarm,
     peers,
     tokens: { total: 54950, input: 53350, output: 1600, status: "complete" },
     latestSeq: messages.length,
   };
-  const details = Atom.make(AsyncResult.success<SwarmDetails>(current));
-  const list = Atom.make(AsyncResult.success<readonly Swarm[]>(empty ? [] : [swarm]));
+  const updates = Atom.make(AsyncResult.success<{ swarmId: string | null }>({ swarmId: null }));
+  const details = Atom.make((get) => {
+    get(updates);
+    return AsyncResult.success(current);
+  });
+  const list = Atom.make((get) => {
+    get(updates);
+    return AsyncResult.success<readonly Swarm[]>(empty ? [] : [current.swarm]);
+  });
   const allowed = Atom.make(!readOnly);
   const session = Atom.make(
     AsyncResult.success({
@@ -188,11 +197,7 @@ function setup({
     } as const satisfies AuthSessionState),
   );
   stack.use(vi.spyOn(environmentSession, "sessionStateAtom").mockReturnValue(session));
-  stack.use(
-    vi
-      .spyOn(serverEnvironment, "swarmUpdates")
-      .mockReturnValue(Atom.make(AsyncResult.success({ swarmId: null }))),
-  );
+  stack.use(vi.spyOn(serverEnvironment, "swarmUpdates").mockReturnValue(updates));
   stack.use(vi.spyOn(serverEnvironment, "swarmList").mockReturnValue(list));
   stack.use(vi.spyOn(serverEnvironment, "swarmDetails").mockReturnValue(details));
   const read = stack.use(
@@ -209,8 +214,9 @@ function setup({
   stack.use(vi.spyOn(serverEnvironment.swarmControl, "permissionAtom").mockReturnValue(allowed));
   stack.use(vi.spyOn(serverEnvironment.swarmPost, "permissionAtom").mockReturnValue(allowed));
   const publish = (next: SwarmDetails) => {
-    appAtomRegistry.set(details, AsyncResult.success(next));
-    appAtomRegistry.set(list, AsyncResult.success([next.swarm]));
+    current = next;
+    empty = false;
+    appAtomRegistry.set(updates, AsyncResult.success({ swarmId }));
   };
   const append = (newMessages: SwarmMessage[]) => {
     messages.push(...newMessages);
@@ -250,11 +256,11 @@ function setup({
         });
       const updated: SwarmDetails = {
         ...current,
-        peers: peers.map((p) => (p.name === input.name ? { ...p, state: "killed" } : p)),
+        peers: current.peers.map((p) => (p.name === input.name ? { ...p, state: "killed" } : p)),
         swarm: {
-          ...swarm,
+          ...current.swarm,
           status: input.action === "settle" ? "settled" : "active",
-          stallTimeoutSeconds: input.stallTimeoutSeconds ?? 600,
+          stallTimeoutSeconds: input.stallTimeoutSeconds ?? current.swarm.stallTimeoutSeconds,
         },
       };
       publish(updated);
@@ -264,6 +270,7 @@ function setup({
   const dispose = stack.move();
   return {
     post,
+    allowed,
     control,
     read,
     append,
@@ -341,13 +348,16 @@ it("adds no empty group, opens a swarm and follows a remote peer to its thread",
 it("shows attachments and alerts, posts a mention and protects stranded work", async () => {
   const viewport = { width: window.innerWidth, height: window.innerHeight };
   const dark = document.documentElement.classList.contains("dark");
+  const settings = getClientSettings();
   await using _restore = {
     async [Symbol.asyncDispose]() {
+      __setClientSettingsForTests(settings);
       document.documentElement.classList.toggle("dark", dark);
       await page.viewport(viewport.width, viewport.height);
     },
   };
   await page.viewport(1280, 800);
+  __setClientSettingsForTests({ ...settings, environmentIdentificationMode: "none" });
   document.documentElement.classList.add("dark");
   using fixture = setup();
   await using screen = await render(<Desktop />, { router: "/swarms/routes?env=desktop" });
@@ -415,6 +425,32 @@ it("shows attachments and alerts, posts a mention and protects stranded work", a
     { swarmId, action: "settle", force: true },
   ]);
   await expect.element(screen.getByRole("button", { name: /Settled swarms/ })).toBeVisible();
+});
+
+it("keeps a failed draft through tab changes and temporary permission loss", async () => {
+  using fixture = setup();
+  fixture.post.mockReturnValueOnce(
+    Effect.fail(
+      new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "Unknown swarm recipient",
+      }),
+    ),
+  );
+  await using screen = await render(<Desktop />);
+  const composer = screen.getByRole("textbox", { name: "Message the swarm" });
+  await composer.fill("@map Check the crossing");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(screen.getByRole("alert")).toHaveTextContent("Unknown swarm recipient");
+  await screen.getByRole("tab", { name: "Overview" }).click();
+  await act(() => appAtomRegistry.set(fixture.allowed, false));
+  await screen.getByRole("tab", { name: "Board" }).click();
+  await expect.element(composer).toHaveValue("@map Check the crossing");
+  await expect.element(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+  await act(() => appAtomRegistry.set(fixture.allowed, true));
+  await screen.getByRole("button", { name: "Send" }).click();
+  await expect.element(composer).toHaveValue("");
+  expect(fixture.post).toHaveBeenCalledTimes(2);
 });
 
 it("changes the watchdog and kills only the named peer", async () => {
