@@ -1,7 +1,14 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import {
+  CommandId,
+  EnvironmentId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as NodeSqlite from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -9,6 +16,15 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
+import * as Stream from "effect/Stream";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as Support from "../../testkit/McpToolkitSupport.ts";
+import * as Providers from "../provider/testUtils/providerRegistryMock.ts";
+import { ProjectService } from "../project/ProjectService.ts";
+import * as Service from "./SwarmService.ts";
+import * as Adapters from "./ProviderAdapterRegistry.ts";
+import { ClaudeProviderCapabilities } from "./Adapters/ClaudeAdapter.ts";
+import { ThreadManagementService } from "./ThreadManagementService.ts";
 import * as ServerConfig from "../config.ts";
 import type { McpThreadInvocationScope } from "../mcp/McpInvocationContext.ts";
 import migration from "../persistence/Migrations/174_MessageSwarms.ts";
@@ -326,4 +342,110 @@ it.live(
       yield* git.removeWorktree({ cwd, path: worktreePath, force: false });
       expect(yield* fs.exists(worktreePath)).toBe(false);
     }).pipe(Effect.scoped, Effect.provide(gitLayer)),
+);
+
+it.live(
+  "launches a peer through ThreadLaunchService from the pinned commit after main advances",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cwd = yield* fs.makeTempDirectoryScoped();
+      const driver = ProviderDriverKind.make("claudeAgent");
+      const instanceId = ProviderInstanceId.make("claudeAgent");
+      const model = "reviewer";
+      const adapter = Support.makeScriptedProviderAdapter({
+        driver,
+        instanceId,
+        model,
+        cwd,
+        capabilities: ClaudeProviderCapabilities,
+        turns: [],
+      });
+      const services = Service.layer.pipe(
+        Layer.provideMerge(
+          Support.makeMcpTestBaseLayer({
+            providerRegistry: Providers.layer([
+              {
+                instanceId,
+                driver,
+                enabled: true,
+                installed: true,
+                version: "test",
+                status: "ready",
+                auth: { status: "authenticated" },
+                checkedAt: "2026-01-01T00:00:00.000Z",
+                models: [{ slug: model, name: model, isCustom: false, capabilities: null }],
+                slashCommands: [],
+                skills: [],
+              },
+            ]),
+            adapterRegistry: Adapters.layerFromAdapters([adapter]),
+          }),
+        ),
+        Layer.provide(FetchHttpClient.layer),
+      );
+      yield* Effect.gen(function* () {
+        const git = yield* Git.GitVcsDriver;
+        const projects = yield* ProjectService;
+        const threads = yield* ThreadManagementService;
+        const service = yield* Service.SwarmService;
+        const run = (...args: string[]) =>
+          git.execute({ cwd, operation: "Swarm.launchFixture", args });
+        yield* run("init", "-b", "main");
+        yield* run("config", "user.name", "Worker");
+        yield* run("config", "user.email", "worker@example.com");
+        yield* run("commit", "--allow-empty", "-m", "base");
+        yield* projects.create({
+          commandId: CommandId.make("project"),
+          projectId,
+          title: "Repository",
+          workspaceRoot: cwd,
+        });
+        yield* threads.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          threadId: owner.thread.threadId,
+          projectId,
+          commandId: CommandId.make("owner"),
+          modelSelection: { instanceId, model },
+          title: "Owner",
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: "main",
+          worktreePath: null,
+        });
+        const scope = {
+          ...owner,
+          environmentId: EnvironmentId.make("env-local"),
+          thread: { ...owner.thread, providerInstanceId: instanceId },
+        };
+        const { swarm } = yield* service.manage(scope, { action: "create", title: "Review" });
+        yield* run("commit", "--allow-empty", "-m", "later");
+        const added = yield* service.manage(scope, {
+          action: "add",
+          name: "dev",
+          brief: "Review",
+          swarmId: swarm.swarmId,
+        });
+        const peer = added.peers[0]!;
+        const { threadId } = peer;
+        yield* threads.streamStoredEventsFrom({ threadId, afterSequence: 0 }).pipe(
+          Stream.filter(
+            ({ event }) => event.type === "run.updated" && event.payload.status !== "preparing",
+          ),
+          Stream.runHead,
+        );
+        const { thread } = yield* threads.getThreadRecords(threadId, []);
+        expect(thread.branch).toBe(branchName(swarm.swarmId, "dev"));
+        expect(thread.worktreePath).toBeTruthy();
+        const worktree = thread.worktreePath!;
+        expect((yield* git.resolveCommit({ cwd: worktree, revision: "HEAD" })).commitSha).toBe(
+          swarm.baseCommit,
+        );
+        expect((yield* git.resolveCommit({ cwd, revision: "HEAD" })).commitSha).not.toBe(
+          swarm.baseCommit,
+        );
+      }).pipe(Effect.provide(services));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

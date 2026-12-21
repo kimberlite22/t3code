@@ -15,6 +15,7 @@ import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import { ProjectService } from "../project/ProjectService.ts";
 import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
+import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import { ThreadManagementService } from "./ThreadManagementService.ts";
 import { ThreadLaunchService } from "./ThreadLaunchService.ts";
 import { cachedUsageLimits } from "./DelegatedTaskUsage.ts";
@@ -222,26 +223,32 @@ export const makeLocalHost = Effect.gen(function* () {
   });
   const send: Host["send"] = Effect.fn("SwarmHost.send")(function* (s, p, text, key) {
     const threadId = p?.threadId ?? s.coordinatorThreadId;
-    yield* threads.sendToThread({
-      projectId: s.projectId,
-      threadId,
-      commandId: CommandId.make(key),
-      messageId: MessageId.make(key),
-      text,
-      attachments: [],
-      mode: "queue",
-      createdBy: "agent",
-      creationSource: "mcp",
-    });
+    const limits = yield* shell(s.coordinatorThreadId);
+    yield* threads
+      .sendToThread({
+        projectId: s.projectId,
+        threadId,
+        commandId: CommandId.make(key),
+        messageId: MessageId.make(key),
+        text,
+        attachments: [],
+        mode: "queue",
+        createdBy: "agent",
+        creationSource: "mcp",
+      })
+      .pipe(Effect.provideService(DispatchModeLimit, limits));
   }, Effect.mapError(asFailure));
   const stop: Host["stop"] = Effect.fn("SwarmHost.stop")(function* (s, p) {
     const target = yield* shell(p.threadId);
-    yield* threads.dispatch({
-      type: "thread.stop",
-      threadId: p.threadId,
-      commandId: CommandId.make(yield* random.uuidV4()),
-      reason: "Swarm peer stopped.",
-    });
+    const limits = yield* shell(s.coordinatorThreadId);
+    yield* threads
+      .dispatch({
+        type: "thread.stop",
+        threadId: p.threadId,
+        commandId: CommandId.make(yield* random.uuidV4()),
+        reason: "Swarm peer stopped.",
+      })
+      .pipe(Effect.provideService(DispatchModeLimit, limits));
     if (target.activeRunId !== null) {
       const ended = yield* threads.waitForThread({
         threadId: p.threadId,

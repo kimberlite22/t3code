@@ -63,7 +63,6 @@ export interface Host {
 }
 export const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
-const isFailure = Schema.is(OrchestratorMcpFailure);
 const dbFailure = () =>
   new OrchestratorMcpFailure({
     code: "orchestration_error",
@@ -87,15 +86,24 @@ const unavailable = { status: "unavailable", input: 0, output: 0, total: 0 } as 
 export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
   const sql = yield* SqlClient.SqlClient;
   const random = yield* SecureRandom.SecureRandom;
-  const changes = yield* PubSub.sliding<{ swarmId: string | null }>({ capacity: 128 });
-  const locks = new Map<string, Semaphore.Semaphore>();
+  const changes = yield* PubSub.unbounded<{ swarmId: string | null }>();
+  const locks = new Map<string, { gate: Semaphore.Semaphore; users: number }>();
   const lock = (id: string) => {
-    let gate = locks.get(id);
-    if (!gate) {
-      gate = Semaphore.makeUnsafe(1);
-      locks.set(id, gate);
-    }
-    return gate.withPermits(1);
+    return <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      Effect.suspend(() => {
+        const entry = locks.get(id) ?? { gate: Semaphore.makeUnsafe(1), users: 0 };
+        entry.users++;
+        locks.set(id, entry);
+        return entry.gate
+          .withPermits(1)(effect)
+          .pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (--entry.users === 0) locks.delete(id);
+              }),
+            ),
+          );
+      });
   };
   const notify = (id: string) => PubSub.publish(changes, { swarmId: id });
   const list = Effect.fn("Swarm.list")(function* (projectId: ProjectId | undefined) {
@@ -393,29 +401,34 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
         )`.pipe(Effect.mapError(dbFailure));
     for (const { id } of due) yield* checkStall(id);
   });
-  const create = Effect.fn("Swarm.create")(
-    function* (scope: McpThreadInvocationScope, input: SwarmManage) {
-      if (!input.title) return yield* invalid("Create requires title.");
-      const base = yield* host.base(scope, input.baseBranch);
-      const id = yield* random.uuidV4();
-      const s: Swarm = {
-        ...base,
-        swarmId: id,
-        coordinatorThreadId: scope.thread.threadId,
-        title: input.title,
-        goal: input.goal,
-        status: "active",
-        createdAt: yield* now,
-        settledAt: null,
-        stallTimeoutSeconds: input.stallTimeoutSeconds ?? 600,
-      };
-      yield* sql`INSERT INTO message_swarms(id,project_id,coordinator,status,payload,activity) VALUES (${id},${s.projectId},${s.coordinatorThreadId},'active',${encode(s)},${yield* Clock.currentTimeMillis})`;
-      yield* sql`INSERT INTO swarm_inbox(swarm_id,name) VALUES (${id},'coordinator')`;
-      return id;
-    },
-    (effect) =>
-      sql.withTransaction(effect).pipe(Effect.mapError((e) => (isFailure(e) ? e : dbFailure()))),
-  );
+  const create = Effect.fn("Swarm.create")(function* (
+    scope: McpThreadInvocationScope,
+    input: SwarmManage,
+  ) {
+    if (!input.title) return yield* invalid("Create requires title.");
+    const base = yield* host.base(scope, input.baseBranch);
+    const id = yield* random.uuidV4();
+    const s: Swarm = {
+      ...base,
+      swarmId: id,
+      coordinatorThreadId: scope.thread.threadId,
+      title: input.title,
+      goal: input.goal,
+      status: "active",
+      createdAt: yield* now,
+      settledAt: null,
+      stallTimeoutSeconds: input.stallTimeoutSeconds ?? 600,
+    };
+    yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* sql`INSERT INTO message_swarms(id,project_id,coordinator,status,payload,activity) VALUES (${id},${s.projectId},${s.coordinatorThreadId},'active',${encode(s)},${yield* Clock.currentTimeMillis})`;
+          yield* sql`INSERT INTO swarm_inbox(swarm_id,name) VALUES (${id},'coordinator')`;
+        }),
+      )
+      .pipe(Effect.mapError(dbFailure));
+    return id;
+  });
   const manage = Effect.fn("Swarm.manage")(
     function* (
       actor: Actor,

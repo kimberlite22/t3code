@@ -136,7 +136,11 @@ export const makeBridge = Effect.fn("SwarmLink.make")(function* (local: Local) {
       )
         return yield* invalid("Linked checkout changed. Worktree retained.");
       const check = yield* local.inspect(s, p);
-      if (!force && (check.dirty || check.unmerged || check.working))
+      if (check.working)
+        return yield* invalid(
+          "Linked peer is still stopping. Worktree retained. Retry after it stops.",
+        );
+      if (!force && (check.dirty || check.unmerged))
         return yield* invalid("Linked worktree has new work. Worktree retained.");
       yield* local.remove(s, p, force === true);
       return {};
@@ -160,6 +164,7 @@ export const makeBridge = Effect.fn("SwarmLink.make")(function* (local: Local) {
   }, Effect.scoped);
   const exchange = Effect.fn("SwarmLink.exchange")(
     function* (request: typeof Request.Type) {
+      if (links.disabled !== undefined) return yield* invalid(links.disabled);
       const resolved = yield* links.resolve(request.peer.environmentId);
       const reply = yield* client
         .execute(
