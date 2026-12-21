@@ -177,7 +177,7 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
       if (!alert)
         yield* sql`UPDATE message_swarms SET activity=${yield* Clock.currentTimeMillis},warned=0 WHERE id=${id}`;
       if (input.mentions.length)
-        yield* sql`UPDATE swarm_inbox SET pending=${message.seq} WHERE swarm_id=${id} AND name!=${input.author} AND (${input.mentions.includes("everyone") ? 1 : 0}=1 OR name IN (SELECT value FROM json_each(${encode(input.mentions)})))`;
+        yield* sql`UPDATE swarm_inbox SET pending=${message.seq} WHERE swarm_id=${id} AND name!=${alert ? "" : input.author} AND (${input.mentions.includes("everyone") ? 1 : 0}=1 OR name IN (SELECT value FROM json_each(${encode(input.mentions)})))`;
       return message;
     },
     (effect) => sql.withTransaction(effect).pipe(Effect.mapError(dbFailure)),
@@ -269,7 +269,7 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
             Effect.mapError(dbFailure),
           );
         }
-        yield* sql`UPDATE swarm_inbox SET pending=0,read_seq=${outcome._tag === "Success" ? through : row.read_seq} WHERE swarm_id=${id} AND name=${row.name}`.pipe(
+        yield* sql`UPDATE swarm_inbox SET pending=CASE WHEN pending=${row.pending} THEN 0 ELSE pending END,read_seq=${outcome._tag === "Success" ? through : row.read_seq} WHERE swarm_id=${id} AND name=${row.name}`.pipe(
           Effect.mapError(dbFailure),
         );
       }
@@ -354,7 +354,7 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
             s,
             {
               kind: "system",
-              author: "user",
+              author: "coordinator",
               mentions: targets,
               text: `${targets.map((t) => "@" + t).join(" ")} ${detail} for ${Math.floor((time - activity) / 1000)} seconds. stallTimeoutSeconds=${timeout}. 0 disables stall alerts.`,
             },
@@ -380,7 +380,18 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
     yield* sql`UPDATE swarm_peers SET activity=${at},warned=0 WHERE thread_id=${threadId} AND activity<${at}`;
   }, Effect.mapError(dbFailure));
   const tick = Effect.fn("Swarm.tick")(function* () {
-    for (const { id } of yield* active()) yield* checkStall(id);
+    const time = yield* Clock.currentTimeMillis;
+    const due = yield* sql<{ id: string }>`
+      SELECT id FROM message_swarms AS s
+      WHERE status='active' AND json_extract(payload,'$.stallTimeoutSeconds')>0
+        AND (
+          (warned=0 AND activity+1000*json_extract(payload,'$.stallTimeoutSeconds')<=${time}
+            AND NOT EXISTS (SELECT 1 FROM swarm_peers p WHERE p.swarm_id=s.id AND json_extract(p.payload,'$.state')='working'))
+          OR EXISTS (SELECT 1 FROM swarm_peers p WHERE p.swarm_id=s.id AND p.warned=0
+            AND json_extract(p.payload,'$.state')='working'
+            AND p.activity+1000*json_extract(s.payload,'$.stallTimeoutSeconds')<=${time})
+        )`.pipe(Effect.mapError(dbFailure));
+    for (const { id } of due) yield* checkStall(id);
   });
   const create = Effect.fn("Swarm.create")(
     function* (scope: McpThreadInvocationScope, input: SwarmManage) {
@@ -507,9 +518,12 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
             };
           const summary = yield* details(id);
           for (const p of summary.peers) {
-            if (stranded.some((v) => v.name === p.name && v.working)) yield* host.stop(s, p);
+            if (stranded.some((v) => v.name === p.name && v.working)) {
+              yield* host.stop(s, p);
+              yield* save({ ...p, state: "killed", killedAt: yield* now });
+            }
           }
-          for (const p of summary.peers) {
+          for (const p of (yield* details(id)).peers) {
             if (p.workspaceMode === "worktree" && p.worktreePath) {
               yield* host.remove(s, p, input.force === true);
               yield* save({ ...p, worktreePath: null });

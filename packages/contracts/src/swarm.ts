@@ -118,28 +118,25 @@ export const SwarmPage = Schema.Struct({
 });
 export const SwarmManage = Schema.Struct({
   action: Schema.Literals(["create", "add", "status", "kill", "settle", "configure"]),
-  swarmId: Schema.optional(id.annotate({ description: "Required except on create." })),
-  title: Schema.optional(TrimmedNonEmptyString.annotate({ description: "Required on create." })),
+  swarmId: Schema.optional(id).annotate({ description: "Required except on create." }),
+  title: Schema.optional(TrimmedNonEmptyString).annotate({ description: "Required on create." }),
   goal: Schema.optional(goal),
-  baseBranch: Schema.optional(
-    GitRefName.annotate({
-      description: "Create base. Defaults to the coordinator branch at creation.",
-    }),
-  ),
+  baseBranch: Schema.optional(GitRefName).annotate({
+    description: "Create base. Defaults to the coordinator branch at creation.",
+  }),
   stallTimeoutSeconds: Schema.optional(
     NonNegativeInt.annotate({
       description:
         "Create or configure. Warn after 600 seconds by default. 0 disables stall alerts.",
     }),
   ),
-  name: Schema.optional(
-    name.annotate({
-      description: "Peer to add or kill. coordinator, user and everyone are reserved.",
-    }),
-  ),
-  brief: Schema.optional(
-    TrimmedNonEmptyString.annotate({ description: "Initial task, required on add." }),
-  ),
+  name: Schema.optional(name).annotate({
+    description:
+      "Add or kill. 1-24 lowercase letters, digits, - or _. coordinator, user and everyone are reserved.",
+  }),
+  brief: Schema.optional(TrimmedNonEmptyString).annotate({
+    description: "Initial task, required on add.",
+  }),
   target: Schema.optional(
     Schema.Struct({
       providerInstanceId: Schema.optional(ProviderInstanceId),
@@ -155,9 +152,9 @@ export const SwarmManage = Schema.Struct({
   workspace: Schema.optional(
     workspace.annotate({ description: "Add in a new worktree (default) or share a checkout." }),
   ),
-  inheritFrom: Schema.optional(
-    name.annotate({ description: "Peer whose checkout to share instead of the coordinator's." }),
-  ),
+  inheritFrom: Schema.optional(name).annotate({
+    description: "Peer whose checkout to share instead of the coordinator's.",
+  }),
   force: Schema.optional(
     Schema.Boolean.annotate({
       description: "Settle despite stranded work. Deletes dirty worktrees. Default false.",

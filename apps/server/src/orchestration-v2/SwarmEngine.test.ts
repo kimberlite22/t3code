@@ -256,6 +256,8 @@ it.effect(
       yield* engine.tick();
       expect(sent.filter((s) => s.name === "coordinator")).toHaveLength(2);
       yield* finish("lead");
+      expect(sent.filter((s) => s.name === "lead")).toHaveLength(2);
+      yield* finish("lead");
       yield* finish("stuck");
       yield* engine.post("user", { swarmId, text: "quiet now" });
       yield* TestClock.adjust("5 seconds");

@@ -28,6 +28,7 @@ const make = Effect.gen(function* () {
   const local = yield* makeLocalHost;
   const bridge = yield* makeBridge(local);
   const engine = yield* makeEngine(bridge.host);
+  const watched = new Set<string>();
   const localIds = new Map<ThreadId, string>();
   const followers = new Set<ThreadId>();
   const activity = new Map<ThreadId, number>();
@@ -101,6 +102,9 @@ const make = Effect.gen(function* () {
       );
     }
     const result = yield* engine.manage(actor, input);
+    if (result.swarm.status === "active" && result.swarm.stallTimeoutSeconds)
+      watched.add(result.swarm.swarmId);
+    else watched.delete(result.swarm.swarmId);
     for (const p of result.peers) yield* register(result.swarm, p);
     if (input.action === "add") {
       const peer = result.peers.find((p) => p.name === input.name);
@@ -144,6 +148,7 @@ const make = Effect.gen(function* () {
     );
     for (const { id } of yield* engine.active()) {
       const current = yield* engine.details(id);
+      if (current.swarm.stallTimeoutSeconds) watched.add(id);
       for (const peer of current.peers) {
         yield* register(current.swarm, peer);
         if (localIds.has(peer.threadId))
@@ -155,7 +160,7 @@ const make = Effect.gen(function* () {
         activity.delete(id);
         yield* engine.activity(id, time);
       }
-      yield* engine.tick();
+      if (watched.size) yield* engine.tick();
     }).pipe(
       Effect.ignoreCause({ log: true }),
       Effect.repeat(Schedule.spaced("1 second")),

@@ -38,6 +38,9 @@ export function branchName(swarmId: string, name: string) {
   return `swarm/${swarmId}/${name}`;
 }
 const encode = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const busy = (thread: { activeRunId: string | null; status: string }) =>
+  thread.activeRunId !== null ||
+  ["preparing", "queued", "starting", "running", "waiting"].includes(thread.status);
 const isFailure = Schema.is(OrchestratorMcpFailure);
 const asFailure = (cause: { message: string }) =>
   isFailure(cause) ? cause : invalid(cause.message);
@@ -201,7 +204,7 @@ export const makeLocalHost = Effect.gen(function* () {
     return {
       worktreePath: t.worktreePath,
       branch: t.branch,
-      busy: t.activeRunId !== null || t.status === "queued",
+      busy: busy(t),
       runId: t.latestRunId,
       updatedAt: DateTime.toEpochMillis(t.updatedAt),
       failure:
@@ -232,12 +235,25 @@ export const makeLocalHost = Effect.gen(function* () {
     });
   }, Effect.mapError(asFailure));
   const stop: Host["stop"] = Effect.fn("SwarmHost.stop")(function* (s, p) {
-    yield* threads.interruptThread({
-      projectId: s.projectId,
+    const target = yield* shell(p.threadId);
+    yield* threads.dispatch({
+      type: "thread.stop",
       threadId: p.threadId,
       commandId: CommandId.make(yield* random.uuidV4()),
       reason: "Swarm peer stopped.",
     });
+    if (target.activeRunId !== null) {
+      const ended = yield* threads.waitForThread({
+        threadId: p.threadId,
+        projectId: s.projectId,
+        runId: target.activeRunId,
+        timeoutMs: 45000,
+      });
+      if (ended.timedOut || (yield* shell(p.threadId)).activeRunId !== null)
+        return yield* invalid(
+          "Stop requested. The peer is still working after the 45 second wait. Worktree retained. Retry after it stops.",
+        );
+    }
   }, Effect.mapError(asFailure));
   const inspect: Host["inspect"] = Effect.fn("SwarmHost.inspect")(function* (s, p) {
     const t = yield* shell(p.threadId);
@@ -246,7 +262,7 @@ export const makeLocalHost = Effect.gen(function* () {
       name: p.name,
       worktreePath,
       branch: p.branch ?? t.branch,
-      working: t.activeRunId !== null || t.status === "queued",
+      working: busy(t),
       dirty: false,
       unmerged: false,
     };
