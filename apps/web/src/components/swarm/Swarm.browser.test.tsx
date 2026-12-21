@@ -229,6 +229,7 @@ function setup({
       return Effect.succeed(next);
     }),
   );
+  const forceReply = Promise.withResolvers<void>();
   const control = stack.use(
     vi.spyOn(serverEnvironment.swarmControl, "run").mockImplementation((_, { input }) => {
       if (input.action === "settle" && !input.force)
@@ -263,8 +264,11 @@ function setup({
           stallTimeoutSeconds: input.stallTimeoutSeconds ?? current.swarm.stallTimeoutSeconds,
         },
       };
-      publish(updated);
-      return Effect.succeed(updated);
+      return Effect.promise(async () => {
+        if (input.force) await forceReply.promise;
+        publish(updated);
+        return updated;
+      });
     }),
   );
   const dispose = stack.move();
@@ -272,6 +276,7 @@ function setup({
     post,
     allowed,
     control,
+    forceReply,
     read,
     append,
     publish,
@@ -418,6 +423,9 @@ it("shows attachments and alerts, posts a mention and protects stranded work", a
   expect(fixture.control).toHaveBeenCalledTimes(1);
   await settle.click();
   await warning.getByRole("button", { name: "Force settle" }).click();
+  await expect.element(warning.getByRole("button", { name: "Cancel" })).toBeDisabled();
+  await expect.element(warning.getByRole("button", { name: "Force settle" })).toBeDisabled();
+  fixture.forceReply.resolve();
   await expect.element(screen.getByText("Settled", { exact: true })).toBeVisible();
   expect(fixture.control.mock.calls.map(([, target]) => target.input)).toEqual([
     { swarmId, action: "settle" },
