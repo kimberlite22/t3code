@@ -9505,24 +9505,34 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         const from = yield* DateTime.now;
         const middle = DateTime.add(from, { seconds: 2 });
         const to = DateTime.add(from, { seconds: 4 });
-        const subject = makeRun(ThreadId.make("usage"), RunId.make("subject"), from, {
+        const accountRun = (
+          threadId: ThreadId,
+          runId: RunId,
+          start: DateTime.Utc,
+          overrides: Parameters<typeof makeRun>[3] = {},
+        ) =>
+          makeRun(threadId, runId, start, {
+            providerInstanceId: ProviderInstanceId.make("overlap-account"),
+            ...overrides,
+          });
+        const subject = accountRun(ThreadId.make("usage"), RunId.make("subject"), from, {
           completedAt: to,
         });
         const delegate = ThreadId.make("delegate");
         for (const candidate of [
           subject,
-          makeRun(delegate, RunId.make("finished"), from, {
+          accountRun(delegate, RunId.make("finished"), from, {
             completedAt: middle,
             delegatedTaskId: NodeId.make("task"),
           }),
-          makeRun(delegate, RunId.make("again"), middle, { ordinal: 2, completedAt: to }),
-          makeRun(ThreadId.make("active"), RunId.make("active"), middle, { status: "running" }),
-          makeRun(ThreadId.make("queued"), RunId.make("queued"), middle, { status: "queued" }),
-          makeRun(ThreadId.make("other"), RunId.make("other"), middle, {
+          accountRun(delegate, RunId.make("again"), middle, { ordinal: 2, completedAt: to }),
+          accountRun(ThreadId.make("active"), RunId.make("active"), middle, { status: "running" }),
+          accountRun(ThreadId.make("queued"), RunId.make("queued"), middle, { status: "queued" }),
+          accountRun(ThreadId.make("other"), RunId.make("other"), middle, {
             providerInstanceId: ProviderInstanceId.make("other"),
           }),
-          makeRun(ThreadId.make("early"), RunId.make("early"), from),
-          makeRun(ThreadId.make("late"), RunId.make("late"), to, { status: "running" }),
+          accountRun(ThreadId.make("early"), RunId.make("early"), from),
+          accountRun(ThreadId.make("late"), RunId.make("late"), to, { status: "running" }),
         ]) {
           if (candidate.ordinal === 1)
             yield* store.apply(
@@ -9569,7 +9579,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           usageLimitsAtStart: baseline,
         }),
       );
-      yield* store.apply(runEvent("end", "run.updated", run));
+      yield* store.apply(runEvent("end", "run.updated", { ...run, usageLimitsAtStart: null }));
       const pending = yield* store.getPendingRunUsage();
       assert.deepEqual(
         pending.find((candidate) => candidate.id === runId)?.usageLimitsAtStart,

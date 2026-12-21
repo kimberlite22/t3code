@@ -19,6 +19,7 @@ import {
   delegatedTokens,
   subscriptionUsage,
   terminalUsageLimits,
+  threadTokens,
   usageSummary,
 } from "./DelegatedTaskUsage.ts";
 
@@ -119,6 +120,18 @@ describe("delegated usage", () => {
           id: ProviderTurnId.make("native"),
           providerThreadId: ProviderThreadId.make("child"),
         },
+      ],
+    );
+    assert.deepEqual(tokens, delegatedTokens([first], [turn(first, complete)]));
+  });
+
+  it("includes finished turns of a still-running multi-turn attempt without downgrading the total", () => {
+    const active = { ...first, status: "running" as const, providerTurnId: retry.providerTurnId };
+    const tokens = threadTokens(
+      [active],
+      [
+        turn(first, complete),
+        { ...turn(retry, complete), runAttemptId: first.id, status: "running" },
       ],
     );
     assert.deepEqual(tokens, delegatedTokens([first], [turn(first, complete)]));

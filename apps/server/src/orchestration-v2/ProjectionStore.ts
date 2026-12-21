@@ -13,7 +13,7 @@ import * as Digest from "effect/crypto/Digest";
 import * as Stream from "effect/Stream";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { HANDOFF_COMMAND_OUTPUT_CHARS } from "@t3tools/provider-core/server/handoffBudget";
-import { delegatedTokens } from "./DelegatedTaskUsage.ts";
+import { threadTokens } from "./DelegatedTaskUsage.ts";
 import { makeThreadFind } from "./ThreadFind.ts";
 import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
@@ -2949,30 +2949,31 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       WHERE owned.owner_node_id IS NOT NULL AND owner.thread_id = ${threadId}
     `;
 
-    const keepRecordedRunField = (payload: Statement.Fragment, path: string) => sql`
-      CASE
-        WHEN json_type(excluded.payload_json, ${path}) IS NULL
-          AND json_type(orchestration_v2_projection_runs.payload_json, ${path}) IS NOT NULL
-        THEN json_set(
-          ${payload},
-          ${path},
-          orchestration_v2_projection_runs.payload_json -> ${path}
-        )
+    // json_insert skips an existing path. The root always exists, so targeting
+    // it when a field is absent avoids materializing a null on old runs.
+    const retainMissingField = (payload: Statement.Fragment, path: string) => sql`
+      json_insert(
+        ${payload},
+        CASE WHEN json_type(orchestration_v2_projection_runs.payload_json, ${path}) IS NULL
+          THEN '$' ELSE ${path} END,
+        orchestration_v2_projection_runs.payload_json -> ${path}
+      )
+    `;
+    // The first baseline, terminal reading and submitted output outlive any
+    // lifecycle writer working from an earlier copy of this run.
+    const retainRecordedField = (payload: Statement.Fragment, path: string) => sql`
+      CASE WHEN json_type(orchestration_v2_projection_runs.payload_json, ${path}) IS NOT NULL
+        THEN json_set(${payload}, ${path}, orchestration_v2_projection_runs.payload_json -> ${path})
         ELSE ${payload}
       END
     `;
-    // Only a submission sets the output; a lifecycle write carries it as it was when read.
-    const keepRecordedRunOutput = (payload: Statement.Fragment) => sql`
-      CASE
-        WHEN json_type(orchestration_v2_projection_runs.payload_json, '$.output') IS NOT NULL
-        THEN json_set(
-          ${payload},
-          '$.output',
-          json_extract(orchestration_v2_projection_runs.payload_json, '$.output')
-        )
-        ELSE ${payload}
-      END
-    `;
+    const runUpdate = ["$.usageLimitsAtStart", "$.usage", "$.output"].reduce(
+      retainRecordedField,
+      ["$.delegatedCompletion", "$.restartCancelledBackgroundWork", "$.explicitQueue"].reduce(
+        retainMissingField,
+        sql`excluded.payload_json` as Statement.Fragment,
+      ),
+    );
 
     // Shared SQL predicates for turn-fold metadata so bounded snapshots and paged history agree.
     const assistantHasAttachmentsSql = (itemAlias: Statement.Fragment) => sql`
@@ -3329,21 +3330,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 status = excluded.status,
                 requested_at = excluded.requested_at,
                 completed_at = excluded.completed_at,
-                payload_json = ${keepRecordedRunOutput(
-                  keepRecordedRunField(
-                    keepRecordedRunField(
-                      keepRecordedRunField(
-                        keepRecordedRunField(
-                          keepRecordedRunField(sql`excluded.payload_json`, "$.usageLimitsAtStart"),
-                          "$.usage",
-                        ),
-                        "$.delegatedCompletion",
-                      ),
-                      "$.restartCancelledBackgroundWork",
-                    ),
-                    "$.explicitQueue",
-                  ),
-                )}
+                payload_json = ${runUpdate}
             `);
               break;
             }
@@ -5371,11 +5358,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       threadId: ThreadId,
     ) {
       const attempts = yield* sql<
-        Pick<OrchestrationV2RunAttempt, "id" | "providerThreadId" | "providerTurnId">
+        Pick<OrchestrationV2RunAttempt, "id" | "providerThreadId" | "providerTurnId" | "status">
       >`
-        SELECT attempt_id AS id, provider_thread_id AS providerThreadId, provider_turn_id AS providerTurnId
+        SELECT attempt_id AS id, provider_thread_id AS providerThreadId, provider_turn_id AS providerTurnId, status
         FROM orchestration_v2_projection_run_attempts
-        WHERE thread_id = ${threadId} AND status NOT IN ('pending','running')
+        WHERE thread_id = ${threadId}
       `;
       const turns = yield* sql<
         Pick<OrchestrationV2ProviderTurn, "id" | "providerThreadId" | "runAttemptId" | "status"> & {
@@ -5387,7 +5374,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         FROM orchestration_v2_projection_provider_turns
         WHERE thread_id = ${threadId} AND status NOT IN ('pending','running')
       `;
-      return delegatedTokens(
+      return threadTokens(
         attempts,
         yield* Effect.forEach(turns, (turn) =>
           turn.report === null
@@ -6749,12 +6736,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           attempts,
           ...(fields === undefined && window === undefined
             ? {
-                threadTokens: delegatedTokens(
-                  attempts.filter(
-                    (attempt) => attempt.status !== "pending" && attempt.status !== "running",
-                  ),
-                  providerTurns,
-                ),
+                threadTokens: threadTokens(attempts, providerTurns),
               }
             : fields === undefined || fields.includes("threadTokens")
               ? { threadTokens: yield* readThreadTokens(threadId) }

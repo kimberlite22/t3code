@@ -408,7 +408,9 @@ export function applyOrchestrationV2ProjectionEvent(
       const known = base.runs.find((run) => run.id === event.payload.id);
       const run = {
         ...event.payload,
-        ...(known?.output === undefined ? {} : { output: known.output }),
+        ...(known?.output !== undefined && event.payload.output === undefined
+          ? { output: known.output }
+          : {}),
         ...(known?.usageLimitsAtStart === undefined
           ? {}
           : { usageLimitsAtStart: known.usageLimitsAtStart }),
