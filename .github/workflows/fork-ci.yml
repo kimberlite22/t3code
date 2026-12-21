@@ -119,7 +119,7 @@ jobs:
       - name: Setup Vite+ and dependencies
         uses: ./.github/actions/setup-ci-deps
         with:
-          install-args: --filter=. --filter=@t3tools/oxlint-plugin-t3code... --filter=t3... --filter=@t3tools/contracts... --filter=@t3tools/web... --filter=@t3tools/client-runtime...
+          install-args: --filter=. --filter=@t3tools/oxlint-plugin-t3code... --filter=t3... --filter=@t3tools/contracts... --filter=@t3tools/web... --filter=@t3tools/client-runtime... --filter=@t3tools/scripts...
 
       - name: Format check
         run: vp fmt --check .github/workflows/fork-ci.yml $CHECK_FILES apps/web/src/i18n/translations/*.json
@@ -200,6 +200,13 @@ jobs:
       - name: Run contracts tests
         working-directory: packages/contracts
         run: vp test run --config ../../vite.config.ts --dir . --passWithNoTests
+
+      # Types cannot show a service missing from the running server, so open a thread in the real app.
+      - name: Open a thread in the real app
+        if: ${{ !cancelled() }}
+        run: |
+          (cd scripts && vp exec e2e-web install chromium)
+          vp run scenarios scenarios/thread-opens-by-link.e2e.ts
 
       - name: Lint and typecheck changed files
         if: ${{ !cancelled() }}
