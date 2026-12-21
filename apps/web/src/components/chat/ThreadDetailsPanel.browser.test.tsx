@@ -442,7 +442,7 @@ it("shows observed quota separately from cumulative tokens and expands earlier r
     if (import.meta.env.VITE_THREAD_USAGE_SCREENSHOTS !== "1") return;
     await document.fonts.ready;
     await page.screenshot({
-      element: page.getByRole("complementary"),
+      element: page.getByRole("region", { name: "Thread details", exact: true }),
       path: `__screenshots__/usage-${name}.png`,
     });
   };
@@ -467,6 +467,16 @@ it("shows observed quota separately from cumulative tokens and expands earlier r
   await expect.element(page.getByText("Shared with 2 other threads")).toBeInTheDocument();
   await expect.element(page.getByText("Run 1", { exact: true })).not.toBeInTheDocument();
   await capture("after");
+  if (import.meta.env.VITE_THREAD_USAGE_SCREENSHOTS === "1") {
+    const section = page.getByRole("region", { name: "Thread usage", exact: true }).element();
+    if (section instanceof HTMLElement) {
+      section.style.outline = "2px solid #e8ab47";
+      section.style.outlineOffset = "-3px";
+      await capture("highlighted");
+      section.style.removeProperty("outline");
+      section.style.removeProperty("outline-offset");
+    }
+  }
   const toggle = page.getByRole("button", { name: /Tokens.*1,308,449/ });
   await toggle.click();
   await expect.element(page.getByRole("table", { name: "Token breakdown" })).toBeVisible();

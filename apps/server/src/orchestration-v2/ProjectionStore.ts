@@ -9853,12 +9853,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       to,
     ) =>
       sql<{ readonly count: number }>`
-        SELECT count(DISTINCT thread_id) AS count FROM orchestration_v2_projection_runs
-        WHERE provider_instance_id = ${run.providerInstanceId}
-          AND thread_id <> ${run.threadId}
-          AND COALESCE(completed_at, 'infinity') > ${from}
-          AND json_valid(payload_json)
-          AND json_extract(payload_json, '$.startedAt') < ${to}
+        SELECT count(*) AS count FROM (
+          -- App-owned delegates have real runs. Their task's started_at can precede
+          -- execution, including a queued turn that never started.
+          SELECT thread_id FROM orchestration_v2_projection_runs
+          WHERE provider_instance_id = ${run.providerInstanceId}
+            AND thread_id <> ${run.threadId}
+            AND COALESCE(completed_at, 'infinity') > ${from}
+            AND json_valid(payload_json)
+            AND json_extract(payload_json, '$.startedAt') < ${to}
+          UNION
+          -- A provider-native child can have a task and no run of its own.
+          SELECT child_thread_id FROM orchestration_v2_projection_subagents
+          WHERE origin = 'provider_native' AND child_thread_id IS NOT NULL
+            AND provider_instance_id = ${run.providerInstanceId}
+            AND child_thread_id <> ${run.threadId}
+            AND COALESCE(completed_at, 'infinity') > ${from}
+            AND (completed_at IS NOT NULL OR status IN ('running','waiting'))
+            AND started_at < ${to}
+        )
       `.pipe(
         Effect.map((rows) => rows[0]?.count ?? 0),
         Effect.mapError(controlReadError(run.threadId)),

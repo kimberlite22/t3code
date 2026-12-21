@@ -9543,13 +9543,46 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             );
           yield* store.apply(runEvent("event-" + candidate.id, "run.created", candidate));
         }
+        for (const [origin, childThreadId] of [
+          ["provider_native", ThreadId.make("native-child")],
+          ["provider_native", ThreadId.make("active")],
+          ["app_owned", ThreadId.make("queued")],
+        ] as const) {
+          yield* store.apply({
+            id: EventId.make("task-" + childThreadId),
+            type: "subagent.updated",
+            threadId: subject.threadId,
+            occurredAt: to,
+            payload: {
+              id: NodeId.make("node-" + childThreadId),
+              threadId: subject.threadId,
+              runId: subject.id,
+              parentNodeId: NodeId.make("parent"),
+              origin,
+              createdBy: "agent",
+              driver,
+              providerInstanceId: subject.providerInstanceId,
+              providerThreadId: null,
+              childThreadId,
+              nativeTaskRef: null,
+              prompt: "review",
+              title: null,
+              model: null,
+              result: null,
+              status: "completed",
+              startedAt: middle,
+              completedAt: to,
+              updatedAt: to,
+            },
+          });
+        }
         assert.equal(
           yield* store.countOverlappingThreads(
             subject,
             DateTime.formatIso(from),
             DateTime.formatIso(to),
           ),
-          2,
+          3,
         );
         assert.equal(
           yield* store.countOverlappingThreads(
