@@ -206,7 +206,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           (cd scripts && vp exec e2e-web install chromium)
-          vp run scenarios scenarios/thread-opens-by-link.e2e.ts
+          vp run scenarios --target web scenarios/thread-opens-by-link.e2e.ts
 
       - name: Lint and typecheck changed files
         if: ${{ !cancelled() }}
