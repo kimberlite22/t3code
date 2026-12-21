@@ -65,6 +65,7 @@ jobs:
         apps/server/src/persistence/Migrations.ts
         apps/server/src/persistence/Migrations/173_RunUsageIndexes.ts
         apps/server/src/persistence/Migrations/174_MessageSwarms.ts
+        apps/server/src/persistence/Migrations/175_SwarmDelivery.ts
         apps/server/src/relay/AgentAwarenessRelay.ts
         apps/server/src/server.ts
         apps/server/src/ws.ts

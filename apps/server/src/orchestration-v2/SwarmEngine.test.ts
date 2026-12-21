@@ -28,9 +28,10 @@ import { ThreadManagementService } from "./ThreadManagementService.ts";
 import * as ServerConfig from "../config.ts";
 import type { McpThreadInvocationScope } from "../mcp/McpInvocationContext.ts";
 import migration from "../persistence/Migrations/174_MessageSwarms.ts";
+import deliveryMigration from "../persistence/Migrations/175_SwarmDelivery.ts";
 import * as Git from "../vcs/GitVcsDriver.ts";
-import { makeEngine, type Host, type Snapshot } from "./SwarmEngine.ts";
-import { branchName, inspectWorktree } from "./SwarmHost.ts";
+import { invalid, makeEngine, type Host, type Snapshot } from "./SwarmEngine.ts";
+import { branchName, holdsWorktree, inspectWorktree } from "./SwarmHost.ts";
 
 const environmentId = EnvironmentId.make("here");
 const projectId = ProjectId.make("project");
@@ -46,6 +47,7 @@ const actor = (name: string): McpThreadInvocationScope => ({
 const owner = actor("owner");
 const setup = Effect.fn("SwarmTest.setup")(function* (timeout = 600) {
   yield* migration;
+  yield* deliveryMigration;
   const sent: Array<{ name: string; text: string }> = [];
   const removed: string[] = [];
   const stopped: string[] = [];
@@ -295,6 +297,215 @@ it.effect(
     }).pipe(Effect.provide(layer)),
 );
 
+it.effect(
+  "retries the original wake after a dispatch failure and restart even with alerts disabled",
+  () =>
+    Effect.gen(function* () {
+      const { engine, host, swarmId, add, finish, messages } = yield* setup(0);
+      yield* add("worker");
+      yield* finish("worker");
+      const attempts: { key: string; text: string }[] = [];
+      const send = host.send;
+      host.send = (s, p, text, key) => {
+        if (!p) return send(s, p, text, key);
+        attempts.push({ key, text });
+        return attempts.length === 1
+          ? Effect.fail(invalid("delivery uncertain"))
+          : send(s, p, text, key);
+      };
+      const trigger = yield* engine.post("user", { swarmId, text: "@worker check this" });
+      expect((yield* engine.details(swarmId)).peers[0]).toMatchObject({
+        state: "error",
+        lastReadSeq: 0,
+      });
+      yield* engine.post("user", { swarmId, text: "unrelated update" });
+      expect(attempts).toHaveLength(1);
+      const resumed = yield* makeEngine(host);
+      yield* TestClock.adjust("10 seconds");
+      yield* resumed.tick();
+      expect(attempts).toHaveLength(2);
+      expect(attempts[1]).toEqual(attempts[0]);
+      expect((yield* resumed.details(swarmId)).peers[0]).toMatchObject({
+        state: "working",
+        lastReadSeq: trigger.seq,
+      });
+      yield* resumed.reconcile(swarmId, ThreadId.make("worker"));
+      expect(attempts).toHaveLength(2);
+      expect((yield* messages()).filter((m) => m.kind === "error")).toHaveLength(1);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "continues past both page and character boundaries until the triggering mention arrives",
+  () =>
+    Effect.gen(function* () {
+      const { engine, host, swarmId, add, finish, sent } = yield* setup(0);
+      const keys: string[] = [];
+      const send = host.send;
+      host.send = (s, p, text, key) => {
+        keys.push(key);
+        return send(s, p, text, key);
+      };
+      yield* add("reader");
+      yield* finish("reader");
+      for (let n = 1; n < 50; n++) yield* engine.post("user", { swarmId, text: "note " + n });
+      yield* engine.post("user", { swarmId, text: "@reader @coordinator oldest mention" });
+      expect(sent).toHaveLength(2);
+      expect(sent.every((s) => !s.text.includes("oldest mention"))).toBe(true);
+      yield* engine.tick();
+      expect(sent[2]).toMatchObject({
+        name: "coordinator",
+        text: expect.stringContaining("oldest mention"),
+      });
+      yield* finish("reader");
+      expect(sent[3]).toMatchObject({
+        name: "reader",
+        text: expect.stringContaining("oldest mention"),
+      });
+      yield* finish("reader");
+      const oversized = yield* engine.post("user", {
+        swarmId,
+        text: "first part " + "x".repeat(15000) + " @reader last part",
+      });
+      expect(sent[4]?.text).toContain("first part");
+      expect(sent[4]?.text).not.toContain("last part");
+      expect((yield* engine.details(swarmId)).peers[0]?.lastReadSeq).toBe(oversized.seq - 1);
+      const restarted = yield* makeEngine(host);
+      yield* restarted.reconcile(swarmId, ThreadId.make("reader"));
+      expect(sent[5]?.text).toContain("@reader last part");
+      expect(sent[5]?.text).not.toContain("first part");
+      expect((yield* restarted.details(swarmId)).peers[0]?.lastReadSeq).toBe(oversized.seq);
+      yield* finish("reader");
+      expect(sent).toHaveLength(6);
+      expect(new Set(keys).size).toBe(6);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect("an unwakeable coordinator does not rearm the quiet watchdog or flood the board", () =>
+  Effect.gen(function* () {
+    const { engine, host, swarmId, messages } = yield* setup(5);
+    const send = host.send;
+    let attempts = 0;
+    host.send = () => {
+      attempts++;
+      return Effect.fail(invalid("archived coordinator"));
+    };
+    yield* TestClock.adjust("5 seconds");
+    yield* engine.tick();
+    yield* TestClock.adjust("10 seconds");
+    yield* engine.tick();
+    yield* TestClock.adjust("10 seconds");
+    yield* engine.tick();
+    expect(attempts).toBe(3);
+    expect((yield* messages()).map((m) => m.kind)).toEqual(["system", "error"]);
+    host.send = send;
+    yield* TestClock.adjust("10 seconds");
+    yield* engine.tick();
+    expect((yield* messages()).map((m) => m.kind)).toEqual(["system", "error"]);
+    yield* engine.post("user", { swarmId, text: "new activity" });
+    yield* TestClock.adjust("5 seconds");
+    yield* engine.tick();
+    expect((yield* messages()).filter((m) => m.kind === "system")).toHaveLength(2);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "settlement preserves an idle parent's worktree for background tasks and live child work",
+  () =>
+    Effect.gen(function* () {
+      const { host, engine, add, finish, removed, swarmId } = yield* setup();
+      const idle = { activeRunId: null, status: "completed", pendingBackgroundTasks: [] } as const;
+      const live = new Map([
+        [
+          "background",
+          holdsWorktree(
+            { ...idle, pendingBackgroundTasks: [{ taskId: "pending", kind: "command" }] },
+            [],
+            [],
+          ),
+        ],
+        ["native", holdsWorktree({ ...idle, runningSubagentCount: 1 }, [], [])],
+        ["delegated", holdsWorktree(idle, [], [{ status: "running" }])],
+        ["queued", holdsWorktree(idle, [{ status: "queued", queueHeld: false }], [])],
+      ]);
+      expect(
+        holdsWorktree(idle, [{ status: "queued", queueHeld: true }], [{ status: "completed" }]),
+      ).toBe(false);
+      const inspect = host.inspect;
+      host.inspect = (s, p) =>
+        inspect(s, p).pipe(
+          Effect.map((check) => ({ ...check, working: live.get(p.name) ?? false })),
+        );
+      for (const name of live.keys()) {
+        yield* add(name);
+        yield* finish(name);
+      }
+      const blocked = yield* engine.manage(owner, { action: "settle", swarmId });
+      expect(blocked.stranded?.map((p) => p.name)).toEqual([...live.keys()]);
+      expect(removed).toEqual([]);
+      live.clear();
+      expect((yield* engine.manage(owner, { action: "settle", swarmId })).swarm.status).toBe(
+        "settled",
+      );
+      expect(removed).toHaveLength(4);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "resumes partial cleanup without restoring a removed checkout from stale thread metadata",
+  () =>
+    Effect.gen(function* () {
+      const { host, engine, add, swarmId, snapshots, removed } = yield* setup();
+      yield* add("first");
+      yield* add("second");
+      const remove = host.remove;
+      host.remove = (s, p, force) =>
+        p.name === "second" ? Effect.fail(invalid("temporarily locked")) : remove(s, p, force);
+      const settle = { swarmId, action: "settle" } as const;
+      expect((yield* Effect.result(engine.manage(owner, settle)))._tag).toBe("Failure");
+      expect(removed).toEqual(["first"]);
+      snapshots.set("first", { worktreePath: "/first" });
+      const resumed = yield* makeEngine(host);
+      yield* resumed.reconcile(swarmId, ThreadId.make("first"));
+      expect((yield* resumed.details(swarmId)).peers[0]?.worktreePath).toBeNull();
+      host.remove = remove;
+      const inspect = host.inspect;
+      host.inspect = (s, p) =>
+        p.name === "first" ? Effect.fail(invalid("stale checkout")) : inspect(s, p);
+      expect((yield* resumed.manage(owner, settle)).swarm.status).toBe("settled");
+      expect(removed).toEqual(["first", "second"]);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect("replays linked post and read replies across transport loss and an owner restart", () =>
+  Effect.gen(function* () {
+    const { host, engine, add, swarmId, sent, messages } = yield* setup();
+    const peer = (yield* add("remote")).peers[0]!;
+    const post = {
+      id: "post",
+      command: { type: "post", input: { swarmId, text: "@coordinator only once" } },
+    } as const;
+    const original = yield* engine.linkedRequest(peer, post);
+    const resumed = yield* makeEngine(host);
+    expect(yield* resumed.lastReply(peer)).toEqual(original);
+    expect(yield* resumed.linkedRequest(peer, post)).toEqual(original);
+    expect((yield* messages()).filter((m) => m.kind === "message")).toHaveLength(1);
+    expect(sent).toHaveLength(1);
+    yield* resumed.acknowledge(peer, post.id);
+    const read = { id: "read", command: { type: "read", input: { swarmId, limit: 1 } } } as const;
+    const first = yield* resumed.linkedRequest(peer, read);
+    expect(first.result).toMatchObject({ nextSeq: 1, hasMore: true });
+    const restarted = yield* makeEngine(host);
+    yield* restarted.acknowledge(peer, post.id);
+    expect(yield* restarted.linkedRequest(peer, read)).toEqual(first);
+    expect((yield* restarted.details(swarmId)).peers[0]?.lastReadSeq).toBe(1);
+    yield* restarted.acknowledge(peer, read.id);
+    expect(yield* restarted.lastReply(peer)).toBeUndefined();
+    const second = yield* restarted.linkedRequest(peer, { ...read, id: "read-next" });
+    expect(second.result).toMatchObject({ nextSeq: 2, hasMore: false });
+  }).pipe(Effect.provide(layer)),
+);
+
 const gitLayer = Git.layer.pipe(
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "swarm-git-" })),
   Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
@@ -326,6 +537,7 @@ it.live(
       });
       const inspect = inspectWorktree(
         git,
+        fs,
         cwd,
         worktreePath,
         { name: "worker", worktreePath, branch, working: false, dirty: false, unmerged: false },
@@ -337,10 +549,11 @@ it.live(
       yield* run(worktreePath, "add", "new.txt");
       yield* run(worktreePath, "commit", "-m", "change");
       expect(yield* inspect).toMatchObject({ dirty: false, unmerged: true });
-      yield* run(cwd, "merge", "--ff-only", branch);
-      expect((yield* inspect).unmerged).toBe(false);
       yield* git.removeWorktree({ cwd, path: worktreePath, force: false });
       expect(yield* fs.exists(worktreePath)).toBe(false);
+      expect(yield* inspect).toMatchObject({ worktreePath: null, dirty: false, unmerged: true });
+      yield* run(cwd, "merge", "--ff-only", branch);
+      expect(yield* inspect).toMatchObject({ worktreePath: null, dirty: false, unmerged: false });
     }).pipe(Effect.scoped, Effect.provide(gitLayer)),
 );
 

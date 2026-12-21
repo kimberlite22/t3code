@@ -22,7 +22,7 @@ import * as Stream from "effect/Stream";
 import { HttpBody, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { PeerLinks } from "./PeerLinks.ts";
 import { PeerMcpClient } from "./PeerMcpClient.ts";
-import { invalid, type Host } from "../orchestration-v2/SwarmEngine.ts";
+import { invalid, SwarmReply, type Host } from "../orchestration-v2/SwarmEngine.ts";
 import { branchName, type makeLocalHost } from "../orchestration-v2/SwarmHost.ts";
 import { assertTargetWithinLimits } from "../mcp/threadAccess.ts";
 
@@ -35,17 +35,13 @@ const Command = Schema.Union([
   }),
 ]);
 const Pending = Schema.Struct({ id: Schema.String, command: Command });
-const Reply = Schema.Struct({
-  id: Schema.String,
-  result: Schema.optional(Schema.Unknown),
-  error: Schema.optional(Schema.String),
-});
+export type SwarmRequest = typeof Pending.Type;
 const Request = Schema.Struct({
   swarm: Swarm,
   peer: SwarmPeer,
   operation: Schema.Literals(["watch", "inspect", "remove", "snapshot"]),
   force: Schema.optional(Schema.Boolean),
-  reply: Schema.optional(Reply),
+  reply: Schema.optional(SwarmReply),
 });
 const decode = Schema.decodeUnknownEffect(Request);
 const Snapshot = Schema.Struct({
@@ -148,11 +144,16 @@ export const makeBridge = Effect.fn("SwarmLink.make")(function* (local: Local) {
     if (operation === "snapshot") return { snapshot: yield* local.snapshot(t.id) };
     const entry = reply && pending.get(t.id)?.get(reply.id);
     if (reply && entry) {
-      pending.get(t.id)?.delete(reply.id);
-      if (reply.error !== undefined) yield* Deferred.fail(entry.answer, invalid(reply.error));
-      else yield* Deferred.succeed(entry.answer, reply.result);
+      yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          if (reply.error !== undefined) yield* Deferred.fail(entry.answer, invalid(reply.error));
+          else yield* Deferred.succeed(entry.answer, reply.result);
+          pending.get(t.id)?.delete(reply.id);
+        }),
+      );
     }
     const next = () => pending.get(t.id)?.values().next().value?.request;
+    if (reply) return { pending: next() };
     const subscription = yield* PubSub.subscribe(changes);
     if (!next())
       yield* Stream.fromSubscription(subscription).pipe(
@@ -258,4 +259,3 @@ export const makeBridge = Effect.fn("SwarmLink.make")(function* (local: Local) {
   };
 });
 const isFailure = Schema.is(OrchestratorMcpFailure);
-export type SwarmReply = typeof Reply.Type;

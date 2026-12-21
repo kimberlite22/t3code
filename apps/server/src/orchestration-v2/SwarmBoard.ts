@@ -32,21 +32,29 @@ export function wakeText(
   name: string,
   rows: readonly SwarmMessage[],
   more: boolean,
+  offset = 0,
 ) {
   let text = `Swarm ${swarmId} for @${name}\n`;
   let through = rows[0]!.seq - 1;
+  let nextOffset = 0;
   for (const row of rows) {
     const line = `#${row.seq} ${row.author} (${row.kind}) ${row.text}${row.attachments?.length ? " " + JSON.stringify(row.attachments) : ""}\n`;
-    if (text.length + line.length > 11500) {
-      if (through === row.seq - 1 && row === rows[0])
-        text += line.slice(0, 11500 - text.length).toWellFormed();
+    const rest = row === rows[0] ? line.slice(offset) : line;
+    if (text.length + rest.length > 11500) {
+      if (row === rows[0]) {
+        const end = 11500 - text.length;
+        // Never split a surrogate pair between turns.
+        const chunk = rest.slice(0, end).replace(/[\uD800-\uDBFF]$/u, "");
+        text += chunk;
+        nextOffset = offset + chunk.length;
+      }
       more = true;
       break;
     }
     through = row.seq;
-    text += line;
+    text += rest;
   }
   if (more)
     text += `\nWake excerpt limited to 11500 characters. Full remaining messages in swarm_read afterSeq=${through}.`;
-  return { text, through };
+  return { text, through, offset: nextOffset };
 }

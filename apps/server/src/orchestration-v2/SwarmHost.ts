@@ -1,5 +1,9 @@
 import {
   CommandId,
+  isOrchestrationV2WorkActive,
+  type OrchestrationV2Run,
+  type OrchestrationV2Subagent,
+  type OrchestrationV2ThreadShell,
   MessageId,
   OrchestratorMcpFailure,
   type Swarm,
@@ -8,6 +12,7 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -16,7 +21,7 @@ import { ProjectService } from "../project/ProjectService.ts";
 import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
-import { ThreadManagementService } from "./ThreadManagementService.ts";
+import { ACTIVE_RUN_STATUSES, ThreadManagementService } from "./ThreadManagementService.ts";
 import { ThreadLaunchService } from "./ThreadLaunchService.ts";
 import { cachedUsageLimits } from "./DelegatedTaskUsage.ts";
 import { invalid, type Host, type Snapshot } from "./SwarmEngine.ts";
@@ -39,9 +44,37 @@ export function branchName(swarmId: string, name: string) {
   return `swarm/${swarmId}/${name}`;
 }
 const encode = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
-const busy = (thread: { activeRunId: string | null; status: string }) =>
+const busy = (thread: Pick<OrchestrationV2ThreadShell, "activeRunId" | "status">) =>
   thread.activeRunId !== null ||
-  ["preparing", "queued", "starting", "running", "waiting"].includes(thread.status);
+  thread.status === "queued" ||
+  ACTIVE_RUN_STATUSES.some((status) => status === thread.status);
+
+// A completed parent can still own the checkout through a later queued run or a child.
+export function holdsWorktree(
+  thread: Pick<
+    OrchestrationV2ThreadShell,
+    | "activeRunId"
+    | "status"
+    | "activityRunStatus"
+    | "pendingBackgroundTasks"
+    | "runningSubagentCount"
+  >,
+  runs: readonly Pick<OrchestrationV2Run, "status" | "queueHeld">[],
+  subagents: readonly Pick<OrchestrationV2Subagent, "status">[],
+) {
+  return (
+    busy(thread) ||
+    thread.activityRunStatus != null ||
+    (thread.pendingBackgroundTasks?.length ?? 0) > 0 ||
+    (thread.runningSubagentCount ?? 0) > 0 ||
+    runs.some((run) =>
+      run.status === "queued"
+        ? !run.queueHeld
+        : ACTIVE_RUN_STATUSES.some((status) => status === run.status),
+    ) ||
+    subagents.some((task) => isOrchestrationV2WorkActive(task.status))
+  );
+}
 const isFailure = Schema.is(OrchestratorMcpFailure);
 const asFailure = (cause: { message: string }) =>
   isFailure(cause) ? cause : invalid(cause.message);
@@ -50,6 +83,7 @@ export const makeLocalHost = Effect.gen(function* () {
   const launchService = yield* ThreadLaunchService;
   const projects = yield* ProjectService;
   const git = yield* GitVcsDriver;
+  const fs = yield* FileSystem.FileSystem;
   const random = yield* SecureRandom.SecureRandom;
   const providers = yield* ProviderRegistry;
   const forwarding = yield* PeerForwarding;
@@ -262,6 +296,26 @@ export const makeLocalHost = Effect.gen(function* () {
         );
     }
   }, Effect.mapError(asFailure));
+  const working = Effect.fn("SwarmHost.working")(function* (
+    rootThread: OrchestrationV2ThreadShell,
+  ) {
+    const stack = [rootThread.id];
+    const seen = new Set<ThreadId>();
+    while (stack.length) {
+      const id = stack.pop()!;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const thread = id === rootThread.id ? rootThread : yield* threads.getThreadShell(id);
+      if (!thread || thread.deletedAt !== null) continue;
+      const { runs, subagents } = yield* threads.getThreadRecords(id, ["runs", "subagents"], {
+        runStatuses: [...ACTIVE_RUN_STATUSES, "queued"],
+      });
+      if (holdsWorktree(thread, runs, subagents)) return true;
+      for (const task of subagents)
+        if (task.origin === "app_owned" && task.childThreadId) stack.push(task.childThreadId);
+    }
+    return false;
+  }, Effect.mapError(asFailure));
   const inspect: Host["inspect"] = Effect.fn("SwarmHost.inspect")(function* (s, p) {
     const t = yield* shell(p.threadId);
     const worktreePath = p.worktreePath ?? t.worktreePath;
@@ -269,16 +323,19 @@ export const makeLocalHost = Effect.gen(function* () {
       name: p.name,
       worktreePath,
       branch: p.branch ?? t.branch,
-      working: busy(t),
+      working: yield* working(t),
       dirty: false,
       unmerged: false,
     };
     if (p.workspaceMode === "inherit" || !worktreePath) return check;
     const cwd = yield* root(s.projectId);
-    return yield* inspectWorktree(git, cwd, worktreePath, check, s);
+    return yield* inspectWorktree(git, fs, cwd, worktreePath, check, s);
   }, Effect.mapError(asFailure));
   const remove: Host["remove"] = Effect.fn("SwarmHost.remove")(function* (s, p, force) {
-    if (p.workspaceMode !== "worktree" || !p.worktreePath) return;
+    if (p.workspaceMode !== "worktree" || !p.worktreePath || !(yield* fs.exists(p.worktreePath)))
+      return;
+    if (!force && (yield* working(yield* shell(p.threadId))))
+      return yield* invalid("Swarm checkout ownership changed. Worktree retained.");
     const cwd = yield* root(s.projectId);
     if (
       p.worktreePath === cwd ||
@@ -292,6 +349,7 @@ export const makeLocalHost = Effect.gen(function* () {
 });
 export const inspectWorktree = Effect.fn("SwarmHost.inspectWorktree")(function* (
   git: GitVcsDriver["Service"],
+  fs: FileSystem.FileSystem,
   cwd: string,
   worktreePath: string,
   check: SwarmStranded,
@@ -300,6 +358,18 @@ export const inspectWorktree = Effect.fn("SwarmHost.inspectWorktree")(function* 
   const base = yield* git
     .resolveCommit({ cwd, revision: s.baseBranch })
     .pipe(Effect.orElseSucceed(() => ({ commitSha: s.baseCommit })));
+  if (!(yield* fs.exists(worktreePath))) {
+    const present =
+      check.branch !== null && (yield* git.listLocalBranchNames(cwd)).includes(check.branch);
+    const unmerged =
+      present &&
+      !!(yield* git.execute({
+        cwd,
+        operation: "Swarm.unmerged",
+        args: ["rev-list", "--max-count=1", "refs/heads/" + check.branch, "--not", base.commitSha],
+      })).stdout;
+    return { ...check, worktreePath: null, unmerged };
+  }
   const status = yield* git.execute({
     cwd: worktreePath,
     operation: "Swarm.status",

@@ -17,7 +17,7 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { EnvironmentAuth } from "../auth/EnvironmentAuth.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { type McpThreadInvocationScope } from "../mcp/McpInvocationContext.ts";
-import { makeBridge, route, type SwarmReply } from "../peer/SwarmLink.ts";
+import { makeBridge, route } from "../peer/SwarmLink.ts";
 import { invalid, makeEngine, type Actor } from "./SwarmEngine.ts";
 import { makeLocalHost } from "./SwarmHost.ts";
 import { ThreadManagementService } from "./ThreadManagementService.ts";
@@ -33,7 +33,7 @@ const make = Effect.gen(function* () {
   const followers = new Set<ThreadId>();
   const activity = new Map<ThreadId, number>();
   const follow = Effect.fn("Swarm.follow")(function* (swarm: Swarm, peer: SwarmPeer) {
-    let reply: SwarmReply | undefined;
+    let reply = yield* engine.lastReply(peer);
     let seen: number | undefined;
     while (true) {
       const current = yield* engine.details(swarm.swarmId);
@@ -42,27 +42,16 @@ const make = Effect.gen(function* () {
         !current.peers.some((p) => p.threadId === peer.threadId && p.state !== "killed")
       )
         return;
-      const snapshot = yield* bridge.host.snapshot(swarm, peer);
-      if (snapshot.updatedAt !== seen) {
-        yield* engine.reconcile(swarm.swarmId, peer.threadId);
-        seen = snapshot.updatedAt;
+      if (!reply) {
+        const snapshot = yield* bridge.host.snapshot(swarm, peer);
+        if (snapshot.updatedAt !== seen) {
+          yield* engine.reconcile(swarm.swarmId, peer.threadId);
+          seen = snapshot.updatedAt;
+        }
       }
       const { pending } = yield* bridge.exchange({ swarm, peer, operation: "watch", reply });
-      reply = undefined;
-      if (!pending) continue;
-      const { id, command } = pending;
-      const actor = { linked: peer };
-      const result = yield* Effect.result(
-        Effect.gen(function* () {
-          if (command.type === "post") return yield* engine.post(actor, command.input);
-          if (command.type === "read") return yield* engine.read(actor, command.input);
-          return yield* engine.manage(actor, { ...command.input, action: "status" });
-        }),
-      );
-      reply =
-        result._tag === "Failure"
-          ? { id, error: result.failure.message }
-          : { id, result: result.success };
+      if (reply && pending?.id !== reply.id) yield* engine.acknowledge(peer, reply.id);
+      reply = pending ? yield* engine.linkedRequest(peer, pending) : undefined;
     }
   });
   const register = Effect.fn("Swarm.register")(function* (swarm: Swarm, peer: SwarmPeer) {
@@ -102,8 +91,7 @@ const make = Effect.gen(function* () {
       );
     }
     const result = yield* engine.manage(actor, input);
-    if (result.swarm.status === "active" && result.swarm.stallTimeoutSeconds)
-      watched.add(result.swarm.swarmId);
+    if (result.swarm.status === "active") watched.add(result.swarm.swarmId);
     else watched.delete(result.swarm.swarmId);
     for (const p of result.peers) yield* register(result.swarm, p);
     if (input.action === "add") {
@@ -148,7 +136,7 @@ const make = Effect.gen(function* () {
     );
     for (const { id } of yield* engine.active()) {
       const current = yield* engine.details(id);
-      if (current.swarm.stallTimeoutSeconds) watched.add(id);
+      watched.add(id);
       for (const peer of current.peers) {
         yield* register(current.swarm, peer);
         if (localIds.has(peer.threadId))
