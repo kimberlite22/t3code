@@ -112,12 +112,14 @@ function Watchdog({
 
 function StrandedWork({
   result,
-  disabled,
+  busy,
+  canSettle,
   force,
   cancel,
 }: {
   result: SwarmDetails;
-  disabled: boolean;
+  busy: boolean;
+  canSettle: boolean;
   force: () => void;
   cancel: () => void;
 }) {
@@ -148,10 +150,15 @@ function StrandedWork({
         ))}
       </ul>
       <div className="flex gap-2 ps-6">
-        <Button size="sm" variant="destructive-outline" disabled={disabled} onClick={force}>
+        <Button
+          size="sm"
+          variant="destructive-outline"
+          disabled={busy || !canSettle}
+          onClick={force}
+        >
           <T>Force settle</T>
         </Button>
-        <Button size="sm" variant="ghost" onClick={cancel}>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={cancel}>
           <T>Cancel</T>
         </Button>
       </div>
@@ -216,7 +223,7 @@ function Workspace({
             <span className="truncate">{swarm.baseBranch}</span>
           </SharedTooltipTrigger>
         </div>
-        <Tabs.List aria-label={gt`Swarm`} className="no-drag flex h-full shrink-0 items-center">
+        <Tabs.List aria-label={gt`Swarm`} className="flex h-full shrink-0 items-center">
           <Tabs.Tab value="board" className={tabClass}>
             <T>Board</T>
           </Tabs.Tab>
@@ -224,7 +231,7 @@ function Workspace({
             <T>Overview</T>
           </Tabs.Tab>
         </Tabs.List>
-        <div className="no-drag flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           {active ? (
             <>
               <Watchdog
@@ -258,7 +265,8 @@ function Workspace({
       {active && warning && (
         <StrandedWork
           result={warning}
-          disabled={busy || !canSettle}
+          busy={busy}
+          canSettle={canSettle}
           force={() => void run({ action: "settle", force: true })}
           cancel={() => setWarning(null)}
         />

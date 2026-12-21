@@ -230,7 +230,7 @@ export function SwarmBoard({ environmentId, details, history, refresh }: BoardPr
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follow appended messages only while the reader is at the bottom
   useLayoutEffect(() => {
     const pane = scroll.current;
-    if (pane && follow.current) pane.scrollTop = pane.scrollHeight;
+    if (last !== undefined && pane && follow.current) pane.scrollTop = pane.scrollHeight;
   }, [last]);
   return (
     <>
