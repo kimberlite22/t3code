@@ -1,12 +1,18 @@
 import { AsyncResult, Atom } from "effect/reactivity";
 import type { ThreadMcpInsights } from "@t3tools/contracts";
-import { expect, it, vi } from "vite-plus/test";
+import { expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import "~/index.css";
 import { render } from "../../../test/render";
 import { ThreadDetailsMcp } from "./ThreadDetailsMcp";
 
 it("loads MCP only on expansion, drills into tool costs and refreshes the thread", async () => {
+  const root = document.documentElement;
+  const dark = root.classList.contains("dark");
+  root.classList.add("dark");
+  onTestFinished(() => {
+    root.classList.toggle("dark", dark);
+  });
   const activity = { calls: 3, errors: 1, inputBytes: 150, outputBytes: 850, estimatedTokens: 250 };
   const data = {
     discovery: "live",
@@ -43,7 +49,7 @@ it("loads MCP only on expansion, drills into tool costs and refreshes the thread
   const readCatalog = vi.fn((): ThreadMcpInsights => data);
   const queryAtom = Atom.make(() => AsyncResult.success(readCatalog()));
   await using screen = await render(
-    <div className="dark w-[280px] bg-popover text-foreground">
+    <div className="w-[280px] bg-popover text-foreground">
       <ThreadDetailsMcp queryAtom={queryAtom} />
     </div>,
   );
@@ -55,12 +61,24 @@ it("loads MCP only on expansion, drills into tool costs and refreshes the thread
   await expect.element(screen.getByText("Disabled")).toBeVisible();
   await screen.getByRole("button", { name: /github/ }).click();
   await expect
-    .element(screen.getByRole("table", { name: "Calls to github" }))
-    .toHaveTextContent("list_pull_requests");
+    .element(
+      screen
+        .getByRole("table", { name: "Calls to github" })
+        .getByRole("cell", { name: "list_pull_requests" }),
+    )
+    .toBeVisible();
   await expect.element(screen.getByText("150 B")).toBeVisible();
   await expect.element(screen.getByText("850 B")).toBeVisible();
-  await expect.element(region).toHaveTextContent("~250 tokens");
-  if (import.meta.env.VITE_MCP_SCREENSHOT) await region.screenshot();
+  expect(region.element().textContent).toContain("~250 tokens");
+  if (import.meta.env.VITE_MCP_SCREENSHOT) {
+    await Promise.allSettled(
+      region
+        .element()
+        .getAnimations({ subtree: true })
+        .map((animation) => animation.finished),
+    );
+    await region.screenshot();
+  }
   readCatalog.mockReturnValue({ ...data, servers: [] });
   await screen.getByRole("button", { name: "Refresh" }).click();
   await expect.element(screen.getByText("No MCP servers")).toBeVisible();

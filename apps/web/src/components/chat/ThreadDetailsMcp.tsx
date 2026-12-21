@@ -189,7 +189,7 @@ export function ThreadDetailsMcp({
           </span>
           <ChevronRightIcon aria-hidden className="group-aria-expanded/mcp:rotate-90" />
         </CollapsibleTrigger>
-        <CollapsiblePanel>
+        <CollapsiblePanel data-thread-details-server-overflow>
           <div className="flex items-center justify-between ps-2.5 text-xs">
             <Tooltip>
               <TooltipTrigger render={<span />}>
