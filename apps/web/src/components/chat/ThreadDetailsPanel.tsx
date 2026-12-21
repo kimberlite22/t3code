@@ -18,6 +18,7 @@ import GitActionsControl from "../GitActionsControl";
 import ProjectScriptsControl, { type ProjectScriptActionResult } from "../ProjectScriptsControl";
 import { T } from "gt-react";
 import { useState, type ComponentProps, type ReactNode } from "react";
+import { useChatCanvas } from "./ChatCanvasContext";
 import { ThreadDetailsCard } from "./ThreadDetailsCard";
 import { OpenInPicker } from "./OpenInPicker";
 import { ThreadDetailsMachineLoad } from "./ThreadDetailsMachineLoad";
@@ -119,6 +120,7 @@ const scratchWorkspaceRootAtomFamily = Atom.family((environmentId: EnvironmentId
 export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   const visible = useClientSettings(resolveThreadDetailsVisibility);
   const order = useClientSettings(resolveThreadDetailsOrder);
+  const usageBesideChat = useChatCanvas()?.usageCardPlacement != null;
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
   const t3File = useT3ProjectFileState(
     props.environmentId,
@@ -176,14 +178,22 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
       : {}),
   };
 
+  const threadUsage =
+    visible.threadUsage && !props.draftId && props.threadUsage ? (
+      <ThreadDetailsThreadUsage key={props.threadId} {...props.threadUsage} />
+    ) : null;
+
   return (
     <ThreadDetailsCard
       threadRef={{ environmentId: props.environmentId, threadId: props.threadId }}
       anchor={props.anchor}
       handle={props.handle}
-      contentKey={`${order.join()}:${THREAD_DETAILS_ITEMS.filter((item) => visible[item.id])
+      contentKey={`${usageBesideChat}:${order.join()}:${THREAD_DETAILS_ITEMS.filter(
+        (item) => visible[item.id],
+      )
         .map((item) => item.id)
         .join()}`}
+      usage={usageBesideChat ? threadUsage : null}
       onContextMenu={(event) => {
         // Popups the card opens bubble here through React; they, fields, links, and selected text
         // keep their own menus.
@@ -341,10 +351,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 showSideChats={visible.sideChats}
               />
             ) : null,
-          threadUsage:
-            visible.threadUsage && !props.draftId && props.threadUsage ? (
-              <ThreadDetailsThreadUsage key={props.threadId} {...props.threadUsage} />
-            ) : null,
+          threadUsage: usageBesideChat ? null : threadUsage,
           mcp:
             density === "full" && props.isServerThread && !props.draftId && visible.mcp ? (
               <ThreadDetailsMcp

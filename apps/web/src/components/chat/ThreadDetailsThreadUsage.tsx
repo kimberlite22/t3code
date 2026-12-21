@@ -1,151 +1,390 @@
 import { threadUsageRuns } from "@t3tools/client-runtime/state/orchestration-v2-projection";
-import type { OrchestrationV2DelegatedTaskUsage } from "@t3tools/contracts";
-import { useGT } from "gt-react";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2DelegatedTaskUsage,
+} from "@t3tools/contracts";
+import { isAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
+import { formatModelSlugName } from "@t3tools/shared/model";
+import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
+import { formatPercent } from "@t3tools/shared/usageFormat";
+import * as DateTime from "effect/DateTime";
+import { useGT, useMessages } from "gt-react";
 import { ChevronDownIcon } from "lucide-react";
+import { useState, type ReactNode } from "react";
 
+import { usePrimarySettings } from "../../hooks/useSettings";
 import { useFormattingLocale } from "../../i18n/I18nProvider";
+import { formatContextWindowTokens } from "../../lib/contextWindow";
 import { cn } from "../../lib/utils";
+import { formatDateTimeTimestamp } from "../../timestampFormat";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
-import { Table, TableBody, TableCell, TableRow } from "../ui/table";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { ThreadDetailsControl } from "./ThreadDetailsControl";
-import { THREAD_DETAILS_PANEL_CHEVRON_CLASS } from "./threadDetailsPanelStyles";
+import { ThreadDetailsControl, ThreadDetailsMoreButton } from "./ThreadDetailsControl";
+import {
+  THREAD_DETAILS_PANEL_CHEVRON_CLASS,
+  THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS,
+} from "./threadDetailsPanelStyles";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
+import { userMessagePreview } from "./timelineMinimapItems";
 
 type Tokens = OrchestrationV2DelegatedTaskUsage["tokens"];
 type Reading = OrchestrationV2DelegatedTaskUsage["subscription"]["windows"][number];
+type Run = ReturnType<typeof threadUsageRuns>[number];
 
-function QuotaReading({ reading }: { readonly reading: Reading }) {
+const RECENT_TURNS = 8;
+
+const FILL = {
+  cached: "bg-foreground/25",
+  fresh: "bg-foreground/55",
+  output: "bg-foreground",
+} as const;
+
+// Providers count cached tokens as part of the input.
+function tokenShares({ inputTokens, cachedInputTokens, outputTokens }: Tokens) {
+  const cached = Math.min(cachedInputTokens, inputTokens);
+  return { cached, fresh: inputTokens - cached, output: outputTokens };
+}
+
+/** `full` is the token count a bar across the whole row stands for, so turns compare by length. */
+function TokenBar({ tokens, full }: { readonly tokens: Tokens; readonly full: number }) {
+  if (tokens.totalTokens === 0) return null;
+  const shares = tokenShares(tokens);
+  return (
+    <span
+      aria-hidden
+      className="flex h-1.5 min-w-2 gap-0.5"
+      style={{ width: `${(tokens.totalTokens / full) * 100}%` }}
+    >
+      {(["cached", "fresh", "output"] as const)
+        .filter((kind) => shares[kind] > 0)
+        .map((kind) => (
+          <span
+            key={kind}
+            className={cn("min-w-0.5 first:rounded-s-xs last:rounded-e-xs", FILL[kind])}
+            style={{ flex: `${(shares[kind] / tokens.totalTokens) * 100} 1 0` }}
+          />
+        ))}
+    </span>
+  );
+}
+
+function Rows({ label, children }: { readonly label: string; readonly children: ReactNode }) {
+  return (
+    <ul
+      aria-label={label}
+      className="grid grid-cols-[1rem_minmax(0,1fr)_auto_auto] gap-x-2.5 gap-y-1 px-2.5 text-xs tabular-nums"
+    >
+      {children}
+    </ul>
+  );
+}
+
+function Row({
+  mark,
+  label,
+  change,
+  value,
+}: {
+  readonly mark?: ReactNode;
+  readonly label: ReactNode;
+  readonly change?: string | undefined;
+  readonly value: string;
+}) {
+  return (
+    <li className="col-span-full grid grid-cols-subgrid items-baseline">
+      <span className="flex justify-center self-center">{mark}</span>
+      <span className="truncate">{label}</span>
+      {change === undefined ? null : <span className="text-end">{change}</span>}
+      <span className={cn("truncate text-end", change === undefined && "col-span-2")}>{value}</span>
+    </li>
+  );
+}
+
+function TokenRows({ tokens }: { readonly tokens: Tokens }) {
   const gt = useGT();
   const locale = useFormattingLocale();
+  const shares = tokenShares(tokens);
+  const other = tokens.otherUsage;
+  const row = (label: ReactNode, count: number, fill?: string) => (
+    <Row
+      mark={fill ? <span className={cn("size-2 rounded-xs", fill)} /> : undefined}
+      label={label}
+      change={formatPercent(count / Math.max(1, tokens.totalTokens), undefined, locale)}
+      value={count.toLocaleString(locale)}
+    />
+  );
+  return (
+    <Rows label={gt`Tokens by type`}>
+      {row(gt`From cache`, shares.cached, FILL.cached)}
+      {row(gt`New input`, shares.fresh, FILL.fresh)}
+      {tokens.cacheCreationTokens > 0
+        ? row(<span className="ps-3">{gt`Saved to cache`}</span>, tokens.cacheCreationTokens)
+        : null}
+      {row(gt`Output`, shares.output, FILL.output)}
+      {tokens.reasoningTokens > 0
+        ? row(<span className="ps-3">{gt`Thinking`}</span>, tokens.reasoningTokens)
+        : null}
+      {/* Providers report these beside the turn's own counts, so no total here includes them. */}
+      {other ? (
+        <Row
+          label={gt`Subagents and compaction`}
+          value={`+${(other.inputTokens + other.outputTokens).toLocaleString(locale)}`}
+        />
+      ) : null}
+    </Rows>
+  );
+}
+
+function LimitRow({ reading }: { readonly reading: Reading }) {
+  const gt = useGT();
+  const locale = useFormattingLocale();
+  const format = (value: number) =>
+    value.toLocaleString(locale, { maximumFractionDigits: 1, useGrouping: false });
   const {
     beforeUsedPercent: before,
     afterUsedPercent: after,
     observedDeltaPercentagePoints: delta,
   } = reading;
-  const format = new Intl.NumberFormat(locale, { maximumFractionDigits: 10 });
-  const value = after ?? before;
+  const known = after ?? before;
+  if (reading.status === "available" && delta !== null && before !== null && after !== null) {
+    return (
+      <Row
+        label={reading.label}
+        change={`${delta > 0 ? "+" : ""}${format(delta)}%`}
+        value={gt`${{ before: format(before) }}% → ${{ after: format(after) }}%`}
+      />
+    );
+  }
   const status =
     reading.status === "reset"
-      ? gt`reset`
+      ? gt`Reset`
       : reading.status === "stale"
-        ? gt`stale`
-        : gt`unavailable`;
-  return (
-    <div className="flex flex-wrap justify-between gap-x-2 py-1">
-      <span className="min-w-0 break-words">{reading.label}</span>
-      <span className="ms-auto text-end tabular-nums">
-        {reading.status === "available" && delta !== null && before !== null && after !== null
-          ? gt`${{ before: format.format(before) }}% → ${{ after: format.format(after) }}% (${{ delta: (delta >= 0 ? "+" : "") + format.format(delta) }} pp)`
-          : value === null
-            ? status
-            : gt`${{ percent: format.format(value) }}% (${{ status }})`}
-      </span>
-    </div>
+        ? gt`Not updated`
+        : gt`Unavailable`;
+  return known === null ? (
+    <Row label={reading.label} value={status} />
+  ) : (
+    <Row label={reading.label} change={status} value={`${format(known)}%`} />
   );
 }
 
-function RunQuota({ run }: { readonly run: ReturnType<typeof threadUsageRuns>[number] }) {
+function TurnDetails({ run }: { readonly run: Run }) {
   const gt = useGT();
-  const subscription = run.usage?.subscription;
+  const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
+  const { tokens, subscription } = run.usage ?? {};
+  const models = tokens?.models ?? [run.modelSelection.model];
   const shared = subscription?.sharedThreadCount ?? 0;
   return (
-    <div className="px-2.5 py-1 text-xs text-foreground/90">
-      <div className="flex justify-between gap-2 font-medium">
-        <Tooltip>
-          <TooltipTrigger render={<span />}>{gt`Account quota`}</TooltipTrigger>
-          <TooltipPopup>{gt`Observed account change. Other activity on this account can affect the reading.`}</TooltipPopup>
-        </Tooltip>
-        <span>{gt`Run ${{ number: run.ordinal }}`}</span>
-      </div>
+    <div className="flex flex-col gap-2 pt-1 pb-2">
+      {tokens && tokens.status !== "unavailable" ? <TokenRows tokens={tokens} /> : null}
+      <Rows label={gt`Turn details`}>
+        <Row label={gt`Model`} value={models.map(formatModelSlugName).join(", ")} />
+        {run.startedAt ? (
+          <Row
+            label={gt`Started`}
+            value={formatDateTimeTimestamp(DateTime.formatIso(run.startedAt), timestampFormat)}
+          />
+        ) : null}
+      </Rows>
       {subscription?.windows.length ? (
-        subscription.windows.map((reading) => <QuotaReading key={reading.id} reading={reading} />)
-      ) : (
-        <div className="py-1">{gt`Unavailable`}</div>
-      )}
-      {shared > 0 && (
-        <div className="py-0.5">
-          {shared === 1
-            ? gt`Shared with 1 other thread`
-            : gt`Shared with ${{ shared }} other threads`}
+        <div className="flex flex-col gap-1">
+          <div className="ps-9 pe-2.5 text-xs font-medium">
+            <Tooltip>
+              <TooltipTrigger render={<span tabIndex={0} />}>{gt`Account limits`}</TooltipTrigger>
+              <TooltipPopup>
+                {gt`Observed account change. Other activity on this account can affect the reading.`}
+              </TooltipPopup>
+            </Tooltip>
+          </div>
+          <Rows label={gt`Account limits`}>
+            {subscription.windows.map((reading) => (
+              <LimitRow key={reading.id} reading={reading} />
+            ))}
+          </Rows>
+          {shared > 0 ? (
+            <div className="ps-9 pe-2.5 text-xs">
+              {shared === 1
+                ? gt`Shared with 1 other thread`
+                : gt`Shared with ${{ shared }} other threads`}
+            </div>
+          ) : null}
         </div>
-      )}
+      ) : null}
     </div>
   );
 }
 
-function Chevron() {
+function Turn({
+  run,
+  prompt,
+  full,
+  open,
+  onOpenChange,
+}: {
+  readonly run: Run;
+  readonly prompt: string | null;
+  readonly full: number;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const locale = useFormattingLocale();
+  const tokens = run.usage?.tokens;
+  const measured = tokens !== undefined && tokens.status !== "unavailable";
+  const preview = prompt === null ? null : userMessagePreview(prompt);
+  const running = run.completedAt === null;
+  const count = measured ? formatContextWindowTokens(tokens.totalTokens, locale) : "";
+  const summary = (
+    <span className="grid min-w-0 flex-1 gap-1.5 text-start">
+      <span className="flex items-baseline gap-2">
+        <span>{gt`Turn ${{ number: run.ordinal }}`}</span>
+        {run.startedAt && run.completedAt ? (
+          <span className="text-xs font-normal tabular-nums">
+            {formatDuration(
+              DateTime.toEpochMillis(run.completedAt) - DateTime.toEpochMillis(run.startedAt),
+              m,
+            )}
+          </span>
+        ) : null}
+        <span className="ms-auto tabular-nums">
+          {running
+            ? gt({ context: "turn in progress" })`Running`
+            : !measured
+              ? gt`Unavailable`
+              : tokens.status === "partial"
+                ? gt`${{ total: count }} (partial)`
+                : count}
+        </span>
+      </span>
+      {measured ? <TokenBar tokens={tokens} full={full} /> : null}
+      {preview ? <span className="truncate text-xs font-normal">{preview}</span> : null}
+    </span>
+  );
+  if (running) {
+    return (
+      <li
+        className={cn(
+          THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS,
+          "flex h-auto py-1.5 ps-9 text-start sm:h-auto",
+        )}
+      >
+        {summary}
+      </li>
+    );
+  }
   return (
-    <ChevronDownIcon
-      aria-hidden
-      className={cn(
-        THREAD_DETAILS_PANEL_CHEVRON_CLASS,
-        "-rotate-90 group-aria-expanded/usage:rotate-0",
-      )}
-    />
+    <li>
+      <Collapsible open={open} onOpenChange={onOpenChange}>
+        <CollapsibleTrigger
+          render={<ThreadDetailsControl multiline />}
+          className="group/turn items-start"
+        >
+          <ChevronDownIcon
+            aria-hidden
+            className={cn(
+              THREAD_DETAILS_PANEL_CHEVRON_CLASS,
+              "mt-0.5 -rotate-90 group-aria-expanded/turn:rotate-0",
+            )}
+          />
+          {summary}
+        </CollapsibleTrigger>
+        <CollapsiblePanel>
+          <TurnDetails run={run} />
+        </CollapsiblePanel>
+      </Collapsible>
+    </li>
   );
 }
 
 export function ThreadDetailsThreadUsage({
   threadTokens: tokens,
   runs,
+  messages,
 }: {
   readonly threadTokens: Tokens;
   readonly runs: Parameters<typeof threadUsageRuns>[0];
+  readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
 }) {
   const gt = useGT();
   const locale = useFormattingLocale();
-  const [latest, ...earlier] = threadUsageRuns(runs);
-  const rows = [
-    [gt`Input`, tokens.inputTokens],
-    [gt`Cached`, tokens.cachedInputTokens],
-    [gt`Cache creation`, tokens.cacheCreationTokens],
-    [gt`Output`, tokens.outputTokens],
-    [gt`Reasoning`, tokens.reasoningTokens],
-  ] as const;
-  const total = tokens.totalTokens.toLocaleString(locale);
+  const [opened, setOpened] = useState<Readonly<Record<string, boolean>>>({});
+  const [showsAll, setShowsAll] = useState(false);
+  const turns = threadUsageRuns(runs);
+  const latest = turns.find((run) => run.completedAt !== null);
+  const shown = showsAll ? turns : turns.slice(0, RECENT_TURNS);
+  const full = Math.max(1, ...shown.map((run) => run.usage?.tokens.totalTokens ?? 0));
+  const measured = tokens.status !== "unavailable";
+  const total = formatContextWindowTokens(tokens.totalTokens, locale);
+  const promptOf = (run: Run) => {
+    const message = messages.findLast((candidate) => candidate.id === run.userMessageId);
+    // Wake-ups and workflow scripts are written by T3 Code, not by whoever sent the turn.
+    return !message ||
+      message.notification ||
+      message.delegatedCompletion ||
+      message.workflowScript ||
+      isAttachmentOnlyBootstrapPrompt(message.text)
+      ? null
+      : message.text;
+  };
   return (
-    <ThreadDetailsSection headingId="thread-details-thread-usage-heading" title={gt`Thread usage`}>
-      {tokens.status === "unavailable" ? (
-        <div className="px-2.5 py-1 text-xs">{gt`Tokens unavailable`}</div>
-      ) : (
-        <Collapsible>
-          <CollapsibleTrigger render={<ThreadDetailsControl multiline />} className="group/usage">
-            {gt`Tokens`}
-            <span className="ms-auto min-w-0 text-end whitespace-normal tabular-nums">
-              {tokens.status === "partial" ? gt`${{ total }} (partial)` : total}
+    <ThreadDetailsSection
+      headingId="thread-details-thread-usage-heading"
+      title={gt`Thread usage`}
+      showHeading={false}
+    >
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-2 pb-1">
+          <div
+            className={cn(
+              THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS,
+              "flex items-center justify-between",
+            )}
+          >
+            <span>{gt`Thread usage`}</span>
+            <span className="tabular-nums">
+              {measured
+                ? tokens.status === "partial"
+                  ? gt`${{ total }} tokens (partial)`
+                  : gt`${{ total }} tokens`
+                : latest
+                  ? gt`Tokens unavailable`
+                  : null}
             </span>
-            <Chevron />
-          </CollapsibleTrigger>
-          <CollapsiblePanel data-thread-details-usage-list>
-            <Table aria-label={gt`Token breakdown`}>
-              <TableBody>
-                {rows.map(([label, count]) => (
-                  <TableRow key={label}>
-                    <TableCell>{label}</TableCell>
-                    <TableCell className="text-end">{count.toLocaleString(locale)}</TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </CollapsiblePanel>
-        </Collapsible>
-      )}
-      {latest && <RunQuota run={latest} />}
-      {earlier.length > 0 && (
-        <Collapsible>
-          <CollapsibleTrigger render={<ThreadDetailsControl />} className="group/usage">
-            <span className="me-auto">{gt`Earlier runs`}</span>
-            <span className="tabular-nums">{earlier.length.toLocaleString(locale)}</span>
-            <Chevron />
-          </CollapsibleTrigger>
-          <CollapsiblePanel data-thread-details-usage-list>
-            {earlier.map((run) => (
-              <RunQuota key={run.id} run={run} />
-            ))}
-          </CollapsiblePanel>
-        </Collapsible>
-      )}
+          </div>
+          {measured ? (
+            <>
+              <div className="px-2.5">
+                <TokenBar tokens={tokens} full={tokens.totalTokens} />
+              </div>
+              <TokenRows tokens={tokens} />
+            </>
+          ) : null}
+        </div>
+        {turns.length > 0 ? (
+          <div data-thread-details-usage-list>
+            <ul aria-label={gt`Usage by turn`} className="flex flex-col">
+              {shown.map((run) => (
+                <Turn
+                  key={run.id}
+                  run={run}
+                  prompt={promptOf(run)}
+                  full={full}
+                  open={opened[run.id] ?? run.id === latest?.id}
+                  onOpenChange={(open) => setOpened((current) => ({ ...current, [run.id]: open }))}
+                />
+              ))}
+            </ul>
+            {turns.length > RECENT_TURNS ? (
+              <ThreadDetailsMoreButton
+                expanded={showsAll}
+                remaining={turns.length - RECENT_TURNS}
+                onToggle={() => setShowsAll(!showsAll)}
+              />
+            ) : null}
+          </div>
+        ) : null}
+      </div>
     </ThreadDetailsSection>
   );
 }
