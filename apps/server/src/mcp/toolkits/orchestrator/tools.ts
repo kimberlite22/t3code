@@ -1,4 +1,10 @@
 import {
+  SwarmManage,
+  SwarmPost,
+  SwarmRead,
+  SwarmDetails,
+  SwarmMessage,
+  SwarmPage,
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
   OrchestrationV2StopWorkflowInput,
@@ -46,6 +52,7 @@ import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
+import { SwarmService } from "../../../orchestration-v2/SwarmService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
@@ -396,6 +403,50 @@ const EnvironmentUnlinkTool = Tool.make("t3_environment_unlink", {
   .annotate(Tool.Idempotent, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff);
 
+const swarm = {
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    SwarmService,
+  ],
+};
+export const OrchestratorSwarmToolkit = Toolkit.make(
+  Tool.make("swarm_manage", {
+    ...swarm,
+    description:
+      "Create a message swarm, add or kill peers, check status, configure stall alerts or settle with a worktree and usage report.",
+    parameters: SwarmManage,
+    success: SwarmDetails,
+  })
+    .annotate(Tool.Title, "Manage a swarm")
+    .annotate(Tool.Destructive, true)
+    .annotate(Tool.OpenWorld, true)
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
+  Tool.make("swarm_post", {
+    ...swarm,
+    description:
+      "Post to the swarm board. @name, @coordinator and @everyone wake other recipients with unread messages.",
+    parameters: SwarmPost,
+    success: SwarmMessage,
+  })
+    .annotate(Tool.Title, "Post to a swarm")
+    .annotate(Tool.Destructive, false)
+    .annotate(Tool.OpenWorld, true)
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
+  Tool.make("swarm_read", {
+    ...swarm,
+    description:
+      "Read swarm board messages in sequence and advance your read cursor. hasMore indicates another page.",
+    parameters: SwarmRead,
+    success: SwarmPage,
+  })
+    .annotate(Tool.Title, "Read a swarm board")
+    .annotate(Tool.Destructive, false)
+    .annotate(Tool.Readonly, false)
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
+);
 export const OrchestratorToolkit = Toolkit.make(
   OrchestratorCapabilitiesTool,
   DelegateTaskTool,

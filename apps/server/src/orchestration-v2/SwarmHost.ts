@@ -1,0 +1,298 @@
+import {
+  CommandId,
+  MessageId,
+  OrchestratorMcpFailure,
+  type Swarm,
+  type SwarmStranded,
+  type ThreadId,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
+import { ProjectService } from "../project/ProjectService.ts";
+import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
+import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
+import { ThreadManagementService } from "./ThreadManagementService.ts";
+import { ThreadLaunchService } from "./ThreadLaunchService.ts";
+import { cachedUsageLimits } from "./DelegatedTaskUsage.ts";
+import { invalid, type Host, type Snapshot } from "./SwarmEngine.ts";
+import {
+  providerOptionDescriptors,
+  refuseAgentModePick,
+  resolveRuntimeMode,
+} from "../mcp/delegatedTaskModes.ts";
+import {
+  modelCatalogSwitchedByOptions,
+  requireAdvertisedModel,
+  validateModelOptions,
+  withWorkspaceModels,
+} from "../mcp/OrchestratorMcpService.ts";
+import { PeerForwarding } from "../peer/PeerForwarding.ts";
+import { RemoteDelegation } from "../peer/RemoteDelegation.ts";
+import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
+
+export function branchName(swarmId: string, name: string) {
+  return `swarm/${swarmId}/${name}`;
+}
+const encode = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const isFailure = Schema.is(OrchestratorMcpFailure);
+const asFailure = (cause: { message: string }) =>
+  isFailure(cause) ? cause : invalid(cause.message);
+export const makeLocalHost = Effect.gen(function* () {
+  const threads = yield* ThreadManagementService;
+  const launchService = yield* ThreadLaunchService;
+  const projects = yield* ProjectService;
+  const git = yield* GitVcsDriver;
+  const random = yield* SecureRandom.SecureRandom;
+  const providers = yield* ProviderRegistry;
+  const forwarding = yield* PeerForwarding;
+  const remote = yield* RemoteDelegation;
+  const here = yield* (yield* ServerEnvironment).getEnvironmentId;
+  const root = Effect.fn("SwarmHost.root")(function* (projectId: Swarm["projectId"]) {
+    const p = yield* projects.getById(projectId);
+    if (Option.isNone(p)) return yield* invalid("Swarm project is missing.");
+    return p.value.workspaceRoot;
+  }, Effect.mapError(asFailure));
+  const shell = Effect.fn("SwarmHost.shell")(function* (threadId: ThreadId) {
+    const thread = yield* threads.getThreadShell(threadId);
+    if (!thread || thread.deletedAt !== null) return yield* invalid("Swarm thread is missing.");
+    return thread;
+  }, Effect.mapError(asFailure));
+  const base: Host["base"] = Effect.fn("SwarmHost.base")(function* (scope, requested) {
+    const thread = yield* shell(scope.thread.threadId);
+    const cwd = thread.worktreePath ?? (yield* root(thread.projectId));
+    const baseBranch = requested ?? (yield* git.readCurrentBranch(cwd)) ?? "HEAD";
+    const { commitSha } = yield* git.resolveCommit({ cwd, revision: requested ?? "HEAD" });
+    return {
+      projectId: thread.projectId,
+      baseCommit: commitSha,
+      baseBranch: baseBranch === "HEAD" ? commitSha : baseBranch,
+    };
+  }, Effect.mapError(asFailure));
+  const launch: Host["launch"] = Effect.fn("SwarmHost.launch")(function* (scope, s, input, from) {
+    const { thread: parent } = yield* threads.getThreadRecords(scope.thread.threadId, []);
+    const coordinator = yield* shell(s.coordinatorThreadId);
+    const { target, name, brief } = input;
+    const environmentId = target?.environmentId ?? here;
+    const linked = environmentId !== here;
+    if (from && from.environmentId !== environmentId)
+      return yield* invalid("inheritFrom must be on the target machine.");
+    if (!linked && target?.projectId && target.projectId !== s.projectId)
+      return yield* invalid("Local peers share the swarm project.");
+    const inherited = parent.modelSelection;
+    const instanceId = target?.providerInstanceId ?? inherited.instanceId;
+    const model =
+      target?.model ?? (instanceId === inherited.instanceId ? inherited.model : undefined);
+    if (!model) return yield* invalid("A different provider account requires target.model.");
+    const options =
+      target?.options ??
+      (instanceId === inherited.instanceId && model === inherited.model
+        ? inherited.options
+        : undefined) ??
+      [];
+    const branch = branchName(s.swarmId, name);
+    const inheritedPath = from ? from.worktreePath : linked ? null : coordinator.worktreePath;
+    if (from?.workspaceMode === "worktree" && !inheritedPath)
+      return yield* invalid("The peer worktree is not ready.");
+    const workspaceStrategy =
+      input.workspace !== "inherit"
+        ? { type: "worktree" as const, branch, baseRef: s.baseCommit, startFromOrigin: false }
+        : inheritedPath
+          ? { type: "existing_worktree" as const, worktreePath: inheritedPath }
+          : { type: "root" as const };
+    const title = `${s.title} / ${name}`;
+    const text = `Swarm ${s.swarmId}, @${name}. Board tools: swarm_post, swarm_read, swarm_manage. @coordinator or @everyone wakes recipients.\n${s.goal ? encode(s.goal) + "\n" : ""}${brief}`;
+    const key = `swarm:${s.swarmId}:${name}`;
+    const common = {
+      environmentId,
+      providerInstanceId: instanceId,
+      model,
+      options,
+      worktreePath: inheritedPath,
+      branch:
+        input.workspace === "inherit"
+          ? from
+            ? from.branch
+            : linked
+              ? null
+              : coordinator.branch
+          : branch,
+    };
+    if (linked) {
+      const projectId = yield* remote.resolveRemoteProject(
+        scope,
+        environmentId,
+        s.projectId,
+        target?.projectId,
+      );
+      const result = yield* forwarding.call(
+        scope,
+        ProjectToolkit.tools.t3_thread_launch,
+        environmentId,
+        {
+          projectId,
+          title,
+          modelSelection: { instanceId, model, options },
+          workspaceStrategy,
+          message: text,
+          clientRequestId: key,
+        },
+      );
+      return {
+        ...common,
+        threadId: result.threadId,
+        worktreePath: workspaceStrategy.type === "worktree" ? null : inheritedPath,
+      };
+    }
+    const provider = withWorkspaceModels(
+      yield* providers.getProviders,
+      inheritedPath ?? (yield* root(s.projectId)),
+    ).find((p) => p.instanceId === instanceId);
+    if (!provider) return yield* invalid("Unknown provider instance.");
+    yield* refuseAgentModePick({
+      callerRuntimeMode: parent.runtimeMode,
+      picked: options,
+      held: instanceId === inherited.instanceId ? inherited.options : undefined,
+      descriptors: providerOptionDescriptors(provider),
+    });
+    const catalog = modelCatalogSwitchedByOptions(provider, model, options);
+    if (target?.model && !catalog) yield* requireAdvertisedModel(provider, model);
+    const validated = yield* validateModelOptions(provider, model, options, catalog);
+    const modelSelection = { instanceId, model, options: validated ?? options };
+    const runtimeMode = yield* resolveRuntimeMode(parent.runtimeMode, undefined, {
+      modelSelection,
+      supportedRuntimeModes: provider.supportedRuntimeModes,
+    });
+    if (workspaceStrategy.type === "worktree")
+      yield* launchService.checkWorktreeBase({ projectId: s.projectId, workspaceStrategy });
+    const result = yield* launchService.launch({
+      commandId: CommandId.make(key),
+      projectId: s.projectId,
+      title,
+      titleRenamed: true,
+      modelSelection,
+      runtimeMode,
+      interactionMode: parent.interactionMode,
+      ...(parent.toolOverrides ? { toolOverrides: parent.toolOverrides } : {}),
+      workspaceStrategy,
+      initialMessage: { text, senderThreadId: parent.id, attachments: [] },
+      createdBy: "agent",
+      creationSource: "mcp",
+      ...(parent.linkOrigin ? { linkOrigin: parent.linkOrigin } : {}),
+    });
+    return {
+      ...common,
+      threadId: result.threadId,
+      options: modelSelection.options,
+      worktreePath: result.projection.thread.worktreePath,
+    };
+  }, Effect.mapError(asFailure));
+  const snapshot = Effect.fn("SwarmHost.snapshot")(function* (
+    threadId: ThreadId,
+  ): Effect.fn.Return<Snapshot, OrchestratorMcpFailure> {
+    const t = yield* shell(threadId);
+    const { threadTokens } = yield* threads
+      .getThreadRecords(threadId, ["threadTokens"])
+      .pipe(Effect.mapError(asFailure));
+    const quota = yield* cachedUsageLimits(providers, t.providerInstanceId);
+    return {
+      worktreePath: t.worktreePath,
+      branch: t.branch,
+      busy: t.activeRunId !== null || t.status === "queued",
+      runId: t.latestRunId,
+      updatedAt: DateTime.toEpochMillis(t.updatedAt),
+      failure:
+        t.status === "failed" || t.status === "interrupted" || t.status === "cancelled"
+          ? (t.lastError ?? `Turn ${t.status}`)
+          : null,
+      quota: quota ?? null,
+      tokens: {
+        input: threadTokens?.inputTokens ?? 0,
+        output: threadTokens?.outputTokens ?? 0,
+        total: threadTokens?.totalTokens ?? 0,
+        status: threadTokens?.status ?? "unavailable",
+      },
+    };
+  });
+  const send: Host["send"] = Effect.fn("SwarmHost.send")(function* (s, p, text, key) {
+    const threadId = p?.threadId ?? s.coordinatorThreadId;
+    yield* threads.sendToThread({
+      projectId: s.projectId,
+      threadId,
+      commandId: CommandId.make(key),
+      messageId: MessageId.make(key),
+      text,
+      attachments: [],
+      mode: "queue",
+      createdBy: "agent",
+      creationSource: "mcp",
+    });
+  }, Effect.mapError(asFailure));
+  const stop: Host["stop"] = Effect.fn("SwarmHost.stop")(function* (s, p) {
+    yield* threads.interruptThread({
+      projectId: s.projectId,
+      threadId: p.threadId,
+      commandId: CommandId.make(yield* random.uuidV4()),
+      reason: "Swarm peer stopped.",
+    });
+  }, Effect.mapError(asFailure));
+  const inspect: Host["inspect"] = Effect.fn("SwarmHost.inspect")(function* (s, p) {
+    const t = yield* shell(p.threadId);
+    const worktreePath = p.worktreePath ?? t.worktreePath;
+    const check: SwarmStranded = {
+      name: p.name,
+      worktreePath,
+      branch: p.branch ?? t.branch,
+      working: t.activeRunId !== null || t.status === "queued",
+      dirty: false,
+      unmerged: false,
+    };
+    if (p.workspaceMode === "inherit" || !worktreePath) return check;
+    const cwd = yield* root(s.projectId);
+    return yield* inspectWorktree(git, cwd, worktreePath, check, s);
+  }, Effect.mapError(asFailure));
+  const remove: Host["remove"] = Effect.fn("SwarmHost.remove")(function* (s, p, force) {
+    if (p.workspaceMode !== "worktree" || !p.worktreePath) return;
+    const cwd = yield* root(s.projectId);
+    if (
+      p.worktreePath === cwd ||
+      p.branch !== branchName(s.swarmId, p.name) ||
+      (yield* git.readCurrentBranch(p.worktreePath)) !== p.branch
+    )
+      return yield* invalid("Swarm checkout ownership changed. Worktree retained.");
+    yield* git.removeWorktree({ cwd, path: p.worktreePath, force });
+  }, Effect.mapError(asFailure));
+  return { here, base, launch, snapshot, shell, send, stop, inspect, remove };
+});
+export const inspectWorktree = Effect.fn("SwarmHost.inspectWorktree")(function* (
+  git: GitVcsDriver["Service"],
+  cwd: string,
+  worktreePath: string,
+  check: SwarmStranded,
+  s: Pick<Swarm, "baseBranch" | "baseCommit">,
+) {
+  const base = yield* git
+    .resolveCommit({ cwd, revision: s.baseBranch })
+    .pipe(Effect.orElseSucceed(() => ({ commitSha: s.baseCommit })));
+  const status = yield* git.execute({
+    cwd: worktreePath,
+    operation: "Swarm.status",
+    args: ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"],
+  });
+  const ahead = yield* git.execute({
+    cwd: worktreePath,
+    operation: "Swarm.unmerged",
+    args: [
+      "rev-list",
+      "--max-count=1",
+      "HEAD",
+      ...(check.branch ? ["refs/heads/" + check.branch] : []),
+      "--not",
+      base.commitSha,
+    ],
+  });
+  return { ...check, dirty: !!status.stdout, unmerged: !!ahead.stdout };
+}, Effect.mapError(asFailure));
