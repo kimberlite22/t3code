@@ -1,8 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, SwarmDetails, SwarmMessage } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ScopedThreadRef,
+  SwarmDetails,
+  SwarmMessage,
+} from "@t3tools/contracts";
+import { Link } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import {
   AtSignIcon,
+  ChevronDownIcon,
   CircleAlertIcon,
   GitCommitHorizontalIcon,
   InfoIcon,
@@ -15,11 +22,19 @@ import { cn } from "~/lib/utils";
 import { formatEnvironmentQueryError } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { buildThreadRouteParams } from "~/threadRoutes";
 import { formatFullTimestamp, formatShortTimestamp } from "~/timestampFormat";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Button } from "../ui/button";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import {
+  Menu,
+  MenuCheckboxItem,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
+} from "../ui/menu";
 import { Textarea } from "../ui/textarea";
 import { SwarmImage } from "./SwarmImage";
 import type { SwarmHistory } from "./useSwarmMessages";
@@ -35,7 +50,11 @@ function Message({
   message,
   details,
   environmentId,
-}: Pick<BoardProps, "details" | "environmentId"> & { message: SwarmMessage }) {
+  threads,
+}: Pick<BoardProps, "details" | "environmentId"> & {
+  message: SwarmMessage;
+  threads: ReadonlyMap<string, ScopedThreadRef>;
+}) {
   const gt = useGT();
   const timestamp = useClientSettings((s) => s.timestampFormat);
   const { seq, author, createdAt, kind, text } = message;
@@ -50,7 +69,7 @@ function Message({
     >
       <span className="text-end text-secondary-label tabular-nums">#{seq}</span>
       <div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 wrap-anywhere">
           <strong className="font-medium">{author}</strong>
           {kind === "error" && (
             <span className="flex items-center gap-1 text-destructive-foreground">
@@ -64,6 +83,12 @@ function Message({
               <T>System</T>
             </span>
           )}
+          {message.wake?.length ? (
+            <span>{gt`Wake ${{ names: message.wake.join(", ") }}`}</span>
+          ) : null}
+          {message.steer?.length ? (
+            <span>{gt`Steer ${{ names: message.steer.join(", ") }}`}</span>
+          ) : null}
           <SharedTooltipTrigger
             label={formatFullTimestamp(createdAt, timestamp)}
             render={
@@ -77,15 +102,24 @@ function Message({
           </SharedTooltipTrigger>
         </div>
         <p className="mt-1 whitespace-pre-wrap wrap-anywhere select-text">
-          {Array.from(parts.entries(), ([index, part]) =>
-            index % 2 ? (
+          {Array.from(parts.entries(), ([index, part]) => {
+            if (index % 2 === 0) return part;
+            const thread = threads.get(part.slice(1).toLowerCase());
+            return thread ? (
+              <Link
+                key={index}
+                to="/$environmentId/$threadId"
+                params={buildThreadRouteParams(thread)}
+                className="font-medium text-info-foreground underline-offset-2 hover:underline"
+              >
+                {part}
+              </Link>
+            ) : (
               <span key={index} className="font-medium text-info-foreground">
                 {part}
               </span>
-            ) : (
-              part
-            ),
-          )}
+            );
+          })}
         </p>
         {message.attachments?.length ? (
           <div className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-2">
@@ -127,6 +161,8 @@ function Message({
   );
 }
 
+type Delivery = "wake" | "steer";
+
 function Composer({ details, environmentId, refresh }: Omit<BoardProps, "history">) {
   const gt = useGT();
   const m = useMessages();
@@ -134,14 +170,33 @@ function Composer({ details, environmentId, refresh }: Omit<BoardProps, "history
   const permitted = useAtomValue(serverEnvironment.swarmPost.permissionAtom(environmentId));
   const canPost = permitted && details.swarm.status === "active";
   const [draft, setDraft] = useState("");
+  const [delivery, setDelivery] = useState<ReadonlyMap<string, Delivery>>(() => new Map());
   const [posting, setPosting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const field = useRef<HTMLTextAreaElement>(null);
-  const names = [
-    "everyone",
+  const recipients = [
     "coordinator",
     ...details.peers.filter((p) => p.state !== "killed").map((p) => p.name),
   ];
+  const everyone = delivery.get("everyone");
+  const selected = everyone ? ["everyone"] : recipients;
+  const targets = {
+    wake: selected.filter((name) => delivery.get(name) === "wake"),
+    steer: selected.filter((name) => delivery.get(name) === "steer"),
+  };
+  const toggle = (mode: Delivery, name: string, checked: boolean) => {
+    if (name === "everyone") {
+      setDelivery(checked ? new Map([["everyone", mode]]) : new Map());
+      return;
+    }
+    // Keep a broadcast until an individual exception needs an explicit roster.
+    const next = everyone
+      ? new Map(recipients.map((recipient) => [recipient, everyone] as const))
+      : new Map(delivery);
+    if (checked) next.set(name, mode);
+    else next.delete(name);
+    setDelivery(next);
+  };
   const insert = (name: string) => {
     const input = field.current;
     if (!input) return;
@@ -158,13 +213,17 @@ function Composer({ details, environmentId, refresh }: Omit<BoardProps, "history
     if (!canPost || !text || posting) return;
     setPosting(true);
     setError(null);
-    const result = await post({ environmentId, input: { swarmId: details.swarm.swarmId, text } });
+    const result = await post({
+      environmentId,
+      input: { swarmId: details.swarm.swarmId, text, ...targets },
+    });
     setPosting(false);
     if (result._tag === "Failure") {
       setError(formatEnvironmentQueryError(result.cause, m));
       return;
     }
     setDraft("");
+    setDelivery(new Map());
     refresh();
     field.current?.focus();
   };
@@ -176,47 +235,86 @@ function Composer({ details, environmentId, refresh }: Omit<BoardProps, "history
           {error}
         </div>
       )}
-      <div className="flex items-end gap-2">
-        <Menu>
-          <MenuTrigger
-            disabled={posting || !canPost}
-            render={<Button size="icon" variant="ghost" aria-label={gt`Mention`} />}
-          >
-            <AtSignIcon aria-hidden />
-          </MenuTrigger>
-          <MenuPopup align="start" side="top" finalFocus={field}>
-            {names.map((name) => (
-              <MenuItem key={name} onClick={() => insert(name)}>
-                @{name}
-              </MenuItem>
-            ))}
-          </MenuPopup>
-        </Menu>
-        <div className="flex-1">
-          <Textarea
-            ref={field}
-            rows={1}
-            placeholder={gt`Message the swarm`}
-            aria-label={gt`Message the swarm`}
-            readOnly={posting || !canPost}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                void send();
-              }
-            }}
-          />
+      <div className="flex flex-wrap items-end gap-2">
+        <div className="flex min-w-0 grow basis-72 items-end gap-2">
+          <Menu>
+            <MenuTrigger
+              disabled={posting || !canPost}
+              render={<Button size="icon" variant="ghost" aria-label={gt`Mention`} />}
+            >
+              <AtSignIcon aria-hidden />
+            </MenuTrigger>
+            <MenuPopup align="start" side="top" finalFocus={field}>
+              <p className="px-2 py-1 text-sm">
+                <T>Mentions don’t wake peers.</T>
+              </p>
+              <MenuSeparator />
+              {["everyone", "coordinator", ...details.peers.map((p) => p.name)].map((name) => (
+                <MenuItem key={name} onClick={() => insert(name)}>
+                  @{name}
+                </MenuItem>
+              ))}
+            </MenuPopup>
+          </Menu>
+          <div className="min-w-0 flex-1">
+            <Textarea
+              ref={field}
+              rows={1}
+              placeholder={gt`Message the swarm`}
+              aria-label={gt`Message the swarm`}
+              readOnly={posting || !canPost}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void send();
+                }
+              }}
+            />
+          </div>
         </div>
-        <Button
-          variant="outline"
-          disabled={!canPost || !draft.trim() || posting}
-          onClick={() => void send()}
-        >
-          <SendIcon aria-hidden />
-          <T>Send</T>
-        </Button>
+        <div className="ms-auto flex flex-wrap items-center justify-end gap-1">
+          {(["wake", "steer"] as const).map((mode) => (
+            <Menu key={mode}>
+              <MenuTrigger disabled={posting || !canPost} render={<Button variant="ghost" />}>
+                {mode === "wake" ? gt`Wake` : gt`Steer`}
+                {targets[mode].length > 0 && (
+                  <span className="max-w-32 truncate text-info-foreground">
+                    {targets[mode].join(", ")}
+                  </span>
+                )}
+                <ChevronDownIcon aria-hidden />
+              </MenuTrigger>
+              <MenuPopup side="top" align="end" finalFocus={field}>
+                <p className="max-w-64 px-2 py-1 text-sm">
+                  {mode === "wake"
+                    ? gt`Idle recipients start now. Busy recipients get the message after their turn.`
+                    : gt`Idle recipients start now. Busy recipients get the message between tool calls.`}
+                </p>
+                <MenuSeparator />
+                {["everyone", ...recipients].map((name) => (
+                  <MenuCheckboxItem
+                    key={name}
+                    checked={(everyone ?? delivery.get(name)) === mode}
+                    closeOnClick={false}
+                    onCheckedChange={(checked) => toggle(mode, name, checked)}
+                  >
+                    {name}
+                  </MenuCheckboxItem>
+                ))}
+              </MenuPopup>
+            </Menu>
+          ))}
+          <Button
+            variant="outline"
+            disabled={!canPost || !draft.trim() || posting}
+            onClick={() => void send()}
+          >
+            <SendIcon aria-hidden />
+            <T>Send</T>
+          </Button>
+        </div>
       </div>
     </div>
   );
@@ -227,6 +325,8 @@ export function SwarmBoard({ environmentId, details, history, refresh }: BoardPr
   const scroll = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const last = history.messages.at(-1)?.seq;
+  const threads = new Map<string, ScopedThreadRef>(details.peers.map((peer) => [peer.name, peer]));
+  threads.set("coordinator", { environmentId, threadId: details.swarm.coordinatorThreadId });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follow appended messages only while the reader is at the bottom
   useLayoutEffect(() => {
     const pane = scroll.current;
@@ -268,6 +368,7 @@ export function SwarmBoard({ environmentId, details, history, refresh }: BoardPr
             <Message
               key={message.id}
               message={message}
+              threads={threads}
               environmentId={environmentId}
               details={details}
             />

@@ -130,6 +130,8 @@ function message(
     createdAt: at(seq * 2),
     kind: "message",
     mentions: [],
+    wake: [],
+    steer: [],
     ...extra,
   };
 }
@@ -138,6 +140,7 @@ const board = [
     1,
     "coordinator",
     "@everyone Use the east bridge for the first pass. Check both zoom levels before review.",
+    { mentions: ["everyone"], wake: ["routing", "map", "review"] },
   ),
   message(
     2,
@@ -149,16 +152,24 @@ const board = [
     3,
     "map",
     "@routing The new path lines up with the bike lane. Here are the two zoom levels.",
-    { attachments: [{ image: mapPreview(1) }, { image: mapPreview(1.45) }] },
+    { mentions: ["routing"], attachments: [{ image: mapPreview(1) }, { image: mapPreview(1.45) }] },
   ),
-  message(4, "review", "@coordinator The bridge closure request timed out.", { kind: "error" }),
+  message(4, "review", "@coordinator The bridge closure request timed out.", {
+    kind: "error",
+    mentions: ["coordinator"],
+    wake: ["coordinator"],
+  }),
   message(
     5,
     "coordinator",
     "@coordinator routing is working without new run activity for 600 seconds. stallTimeoutSeconds=600. 0 disables stall alerts.",
-    { kind: "system" },
+    { kind: "system", mentions: ["coordinator"], wake: ["coordinator"] },
   ),
-  message(6, "user", "@map Keep the wider view. I can see the approach on both banks."),
+  message(6, "user", "@map Keep the wider view. I can see the approach on both banks.", {
+    mentions: ["map"],
+    wake: ["map"],
+    steer: ["routing"],
+  }),
   message(7, "routing", "Retrying the closure check with the latest map data."),
 ];
 function setup({
@@ -224,7 +235,14 @@ function setup({
   };
   const post = stack.use(
     vi.spyOn(serverEnvironment.swarmPost, "run").mockImplementation((_, { input }) => {
-      const next = message(messages.length + 1, "user", input.text);
+      const live = [
+        "coordinator",
+        ...current.peers.filter((p) => p.state !== "killed").map((p) => p.name),
+      ];
+      const next = message(messages.length + 1, "user", input.text, {
+        wake: input.wake?.includes("everyone") ? live : (input.wake ?? []),
+        steer: input.steer?.includes("everyone") ? live : (input.steer ?? []),
+      });
       append([next]);
       return Effect.succeed(next);
     }),
@@ -350,7 +368,81 @@ it("adds no empty group, opens a swarm and follows a remote peer to its thread",
   await expect.element(link).not.toBeInTheDocument();
 });
 
-it("shows attachments and alerts, posts a mention and protects stranded work", async () => {
+it("links roster references across environments without delivering a passive mention", async () => {
+  using fixture = setup({
+    initial: [
+      message(1, "routing", "@MAP Ask @coordinator about @everyone and @unknown. mail@map.dev", {
+        mentions: ["map", "coordinator", "everyone", "unknown"],
+      }),
+    ],
+  });
+  await using screen = await render(<Desktop />);
+  const messages = screen.getByRole("list", { name: "Messages" });
+  const remote = messages.getByRole("link", { name: "@MAP", exact: true });
+  await expect.element(remote).toHaveAttribute("href", "/studio/thread-map");
+  await expect
+    .element(messages.getByRole("link", { name: "@coordinator" }))
+    .toHaveAttribute("href", "/desktop/planner");
+  expect(messages.element().querySelectorAll("a")).toHaveLength(2);
+  await remote.click();
+  await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/studio/thread-map"));
+  const composer = screen.getByRole("textbox", { name: "Message the swarm" });
+  await screen.getByRole("button", { name: "Mention" }).click();
+  await page.getByRole("menuitem", { name: "@map", exact: true }).click();
+  await expect.element(composer).toHaveValue("@map ");
+  await composer.fill("@map and @everyone are references");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(composer).toHaveValue("");
+  expect(fixture.post).toHaveBeenCalledWith(expect.anything(), {
+    environmentId,
+    input: { swarmId, text: "@map and @everyone are references", wake: [], steer: [] },
+  });
+  await expect.element(messages.getByText(/^Wake |^Steer /)).not.toBeInTheDocument();
+});
+
+async function chooseRecipients(mode: "Wake" | "Steer", ...names: string[]) {
+  await page.getByRole("button", { name: mode }).click();
+  for (const name of names) {
+    await page.getByRole("menuitemcheckbox", { name, exact: true }).click();
+  }
+  await userEvent.keyboard("{Escape}");
+}
+
+it("excludes killed peers and moves an individual out of a broadcast without double delivery", async () => {
+  using fixture = setup();
+  await using screen = await render(<Desktop />);
+  const composer = screen.getByRole("textbox", { name: "Message the swarm" });
+  await screen.getByRole("button", { name: "Wake", exact: true }).click();
+  await expect
+    .element(page.getByRole("menuitemcheckbox", { name: "metrics" }))
+    .not.toBeInTheDocument();
+  await page.getByRole("menuitemcheckbox", { name: "everyone" }).click();
+  await expect.element(page.getByRole("menuitemcheckbox", { name: "coordinator" })).toBeChecked();
+  await userEvent.keyboard("{Escape}");
+  await chooseRecipients("Steer", "routing");
+  await composer.fill("Reroute the crossing");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(composer).toHaveValue("");
+  expect(fixture.post.mock.calls[0]?.[1].input).toEqual({
+    swarmId,
+    text: "Reroute the crossing",
+    wake: ["coordinator", "map", "review"],
+    steer: ["routing"],
+  });
+  await chooseRecipients("Steer", "everyone");
+  await composer.fill("Stop the rollout");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(composer).toHaveValue("");
+  expect(fixture.post.mock.calls[1]?.[1].input).toEqual({
+    swarmId,
+    text: "Stop the rollout",
+    wake: [],
+    steer: ["everyone"],
+  });
+  await expect.element(screen.getByText("Steer coordinator, routing, map, review")).toBeVisible();
+});
+
+it("shows attachments and alerts, posts explicit delivery and protects stranded work", async () => {
   const viewport = { width: window.innerWidth, height: window.innerHeight };
   const dark = document.documentElement.classList.contains("dark");
   const settings = getClientSettings();
@@ -369,7 +461,11 @@ it("shows attachments and alerts, posts a mention and protects stranded work", a
   await screen.getByRole("button", { name: "Peers in Route planner" }).click();
   const messages = screen.getByRole("list", { name: "Messages" });
   await expect.element(messages.getByText("@everyone", { exact: true })).toBeVisible();
-  await expect.element(messages.getByText("@routing", { exact: true })).toBeVisible();
+  await expect
+    .element(messages.getByRole("link", { name: "@routing" }))
+    .toHaveAttribute("href", "/desktop/thread-routing");
+  await expect.element(messages.getByText("Wake map", { exact: true })).toBeVisible();
+  await expect.element(messages.getByText("Steer routing", { exact: true })).toBeVisible();
   await expect.element(messages.getByText("ac4f372")).toBeVisible();
   await expect.element(messages.getByRole("link", { name: pr })).toHaveAttribute("href", pr);
   await expect.element(messages.getByText(/bridge closure request/)).toBeVisible();
@@ -380,17 +476,28 @@ it("shows attachments and alerts, posts a mention and protects stranded work", a
   await screen.getByRole("button", { name: "Mention" }).click();
   await page.getByRole("menuitem", { name: "@everyone" }).click();
   await expect.element(composer).toHaveValue("@everyone ");
+  await chooseRecipients("Wake", "routing");
+  await chooseRecipients("Steer", "map");
   await composer.fill("@everyone Please check the detour before merging.");
   await capture("board", screen.container);
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() =>
     expect(fixture.post).toHaveBeenCalledWith(expect.anything(), {
       environmentId,
-      input: { swarmId, text: "@everyone Please check the detour before merging." },
+      input: {
+        swarmId,
+        text: "@everyone Please check the detour before merging.",
+        wake: ["routing"],
+        steer: ["map"],
+      },
     }),
   );
   await expect.element(composer).toHaveValue("");
   await expect.element(messages.getByText(/Please check the detour/)).toBeVisible();
+  await expect.element(messages.getByText("Wake routing", { exact: true })).toBeVisible();
+  await expect.element(messages.getByText("Steer map", { exact: true })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Wake", exact: true })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Steer", exact: true })).toBeVisible();
 
   await screen.getByRole("tab", { name: "Overview" }).click();
   const table = screen.getByRole("table", { name: "Peers" });
@@ -408,6 +515,10 @@ it("shows attachments and alerts, posts a mention and protects stranded work", a
   await expect.element(table.getByRole("button", { name: "Kill metrics" })).not.toBeInTheDocument();
   const strip = screen.getByRole("region", { name: "Screenshots" });
   await vi.waitFor(() => expect(strip.element().querySelectorAll("img")).toHaveLength(2));
+  expect(strip.element().getBoundingClientRect().top).toBeCloseTo(
+    table.element().getBoundingClientRect().bottom,
+    0,
+  );
   await capture("overview", screen.container);
   const settle = screen.getByRole("button", { name: "Settle", exact: true });
   await settle.click();
@@ -447,6 +558,7 @@ it("keeps a failed draft through tab changes and temporary permission loss", asy
   );
   await using screen = await render(<Desktop />);
   const composer = screen.getByRole("textbox", { name: "Message the swarm" });
+  await chooseRecipients("Wake", "coordinator");
   await composer.fill("@map Check the crossing");
   await userEvent.keyboard("{Enter}");
   await expect.element(screen.getByRole("alert")).toHaveTextContent("Unknown swarm recipient");
@@ -459,6 +571,7 @@ it("keeps a failed draft through tab changes and temporary permission loss", asy
   await screen.getByRole("button", { name: "Send" }).click();
   await expect.element(composer).toHaveValue("");
   expect(fixture.post).toHaveBeenCalledTimes(2);
+  expect(fixture.post.mock.calls[1]?.[1].input.wake).toEqual(["coordinator"]);
 });
 
 it("changes the watchdog and kills only the named peer", async () => {

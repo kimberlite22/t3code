@@ -23974,5 +23974,11 @@
   "f1f55521bea76543": "Board",
   "29f0824614831f53": "Overview",
   "946196e49bad6204": "Settled",
-  "b344b80f26b4ed67": "Killed"
+  "b344b80f26b4ed67": "Killed",
+  "72dc99264c2d630d": ["Wake ", ["names"]],
+  "e59c0572f546d063": ["Steer ", ["names"]],
+  "6a80d673b6819ae7": "Wake",
+  "7f62e7a654ade18a": "Idle recipients start now. Busy recipients get the message after their turn.",
+  "33097245347327f9": "Idle recipients start now. Busy recipients get the message between tool calls.",
+  "2fe1d5ad6fa339c0": "Mentions don’t wake peers."
 }

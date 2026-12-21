@@ -119,33 +119,33 @@ export function SwarmOverview({ details, environmentId, history, kill, disabled 
     ),
   );
   return (
-    <>
-      <div className="min-h-0 flex-1 overflow-auto">
-        {goal?.summary || goal?.checklist?.length ? (
-          <section aria-label={gt`Goal`} className="grid gap-2 px-5 py-4 wrap-anywhere">
-            {goal.summary && <h2 className="font-medium whitespace-pre-wrap">{goal.summary}</h2>}
-            {goal.checklist?.length ? (
-              <ul className="grid gap-1">
-                {Array.from(goal.checklist.entries(), ([position, item]) => (
-                  <li key={position} className="flex items-start gap-2">
-                    {item.done ? (
-                      <CheckSquareIcon
-                        aria-label={gt`Done`}
-                        className="mt-0.5 size-4 shrink-0 text-success-foreground"
-                      />
-                    ) : (
-                      <SquareIcon
-                        aria-label={gt`Open`}
-                        className="mt-0.5 size-4 shrink-0 text-icon-muted"
-                      />
-                    )}
-                    {item.text}
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-          </section>
-        ) : null}
+    <div className="min-h-0 flex-1 overflow-y-auto">
+      {goal?.summary || goal?.checklist?.length ? (
+        <section aria-label={gt`Goal`} className="grid gap-2 px-5 py-4 wrap-anywhere">
+          {goal.summary && <h2 className="font-medium whitespace-pre-wrap">{goal.summary}</h2>}
+          {goal.checklist?.length ? (
+            <ul className="grid gap-1">
+              {Array.from(goal.checklist.entries(), ([position, item]) => (
+                <li key={position} className="flex items-start gap-2">
+                  {item.done ? (
+                    <CheckSquareIcon
+                      aria-label={gt`Done`}
+                      className="mt-0.5 size-4 shrink-0 text-success-foreground"
+                    />
+                  ) : (
+                    <SquareIcon
+                      aria-label={gt`Open`}
+                      className="mt-0.5 size-4 shrink-0 text-icon-muted"
+                    />
+                  )}
+                  {item.text}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </section>
+      ) : null}
+      <div className="overflow-x-auto">
         <table
           aria-label={gt`Peers`}
           className="w-full min-w-[54rem] table-fixed text-start wrap-anywhere [&_th]:px-2 [&_th]:py-2 [&_th]:text-start [&_th]:font-medium [&_td]:px-2 [&_td]:py-3 [&_tr>:first-child]:ps-5 [&_tr>:last-child]:pe-5"
@@ -201,30 +201,11 @@ export function SwarmOverview({ details, environmentId, history, kill, disabled 
             </tr>
           </tfoot>
         </table>
-        {(history.earlier || history.later) && (
-          <div className="flex gap-2 px-3 py-2">
-            {history.earlier && (
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={history.loadingEarlier}
-                onClick={history.earlier}
-              >
-                <T>Load earlier messages</T>
-              </Button>
-            )}
-            {history.later && (
-              <Button size="sm" variant="ghost" onClick={history.later}>
-                <T>Load later messages</T>
-              </Button>
-            )}
-          </div>
-        )}
       </div>
       {images.length > 0 && (
         <section
           aria-label={gt`Screenshots`}
-          className="flex shrink-0 items-center gap-3 overflow-x-auto bg-muted/40 px-5 py-3"
+          className="flex items-center gap-3 overflow-x-auto bg-muted/40 px-5 py-3"
         >
           {images.map(({ key, author, image }) => (
             <SwarmImage
@@ -237,6 +218,25 @@ export function SwarmOverview({ details, environmentId, history, kill, disabled 
           ))}
         </section>
       )}
-    </>
+      {(history.earlier || history.later) && (
+        <div className="flex gap-2 px-3 py-2">
+          {history.earlier && (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={history.loadingEarlier}
+              onClick={history.earlier}
+            >
+              <T>Load earlier messages</T>
+            </Button>
+          )}
+          {history.later && (
+            <Button size="sm" variant="ghost" onClick={history.later}>
+              <T>Load later messages</T>
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
