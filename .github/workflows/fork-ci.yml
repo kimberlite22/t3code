@@ -201,6 +201,7 @@ jobs:
         run: vp test run --config ../../vite.config.ts --dir . --passWithNoTests
 
       - name: Lint and typecheck changed files
+        if: ${{ !cancelled() }}
         run: vp exec effect-tsgo vp check --no-fmt $CHECK_FILES
 
   build-windows:

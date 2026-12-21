@@ -130,7 +130,9 @@ function Message({
 function Composer({ details, environmentId, refresh }: Omit<BoardProps, "history">) {
   const gt = useGT();
   const m = useMessages();
-  const post = useAtomCommand(serverEnvironment.swarmPost);
+  const post = useAtomCommand(serverEnvironment.swarmPost, { reportFailure: false });
+  const permitted = useAtomValue(serverEnvironment.swarmPost.permissionAtom(environmentId));
+  const canPost = permitted && details.swarm.status === "active";
   const [draft, setDraft] = useState("");
   const [posting, setPosting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -153,7 +155,7 @@ function Composer({ details, environmentId, refresh }: Omit<BoardProps, "history
   };
   const send = async () => {
     const text = draft.trim();
-    if (!text || posting) return;
+    if (!canPost || !text || posting) return;
     setPosting(true);
     setError(null);
     const result = await post({ environmentId, input: { swarmId: details.swarm.swarmId, text } });
@@ -166,6 +168,7 @@ function Composer({ details, environmentId, refresh }: Omit<BoardProps, "history
     refresh();
     field.current?.focus();
   };
+  if (!canPost && !draft) return null;
   return (
     <div className="shrink-0 border-t bg-muted/35 px-4 py-2.5">
       {error && (
@@ -176,7 +179,7 @@ function Composer({ details, environmentId, refresh }: Omit<BoardProps, "history
       <div className="flex items-end gap-2">
         <Menu>
           <MenuTrigger
-            disabled={posting}
+            disabled={posting || !canPost}
             render={<Button size="icon" variant="ghost" aria-label={gt`Mention`} />}
           >
             <AtSignIcon aria-hidden />
@@ -195,7 +198,7 @@ function Composer({ details, environmentId, refresh }: Omit<BoardProps, "history
             rows={1}
             placeholder={gt`Message the swarm`}
             aria-label={gt`Message the swarm`}
-            readOnly={posting}
+            readOnly={posting || !canPost}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
@@ -206,7 +209,11 @@ function Composer({ details, environmentId, refresh }: Omit<BoardProps, "history
             }}
           />
         </div>
-        <Button variant="outline" disabled={!draft.trim() || posting} onClick={() => void send()}>
+        <Button
+          variant="outline"
+          disabled={!canPost || !draft.trim() || posting}
+          onClick={() => void send()}
+        >
           <SendIcon aria-hidden />
           <T>Send</T>
         </Button>
@@ -217,7 +224,6 @@ function Composer({ details, environmentId, refresh }: Omit<BoardProps, "history
 
 export function SwarmBoard({ environmentId, details, history, refresh }: BoardProps) {
   const gt = useGT();
-  const canPost = useAtomValue(serverEnvironment.swarmPost.permissionAtom(environmentId));
   const scroll = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const last = history.messages.at(-1)?.seq;
@@ -253,7 +259,11 @@ export function SwarmBoard({ environmentId, details, history, refresh }: BoardPr
             <T>No messages yet</T>
           </p>
         )}
-        <ol aria-label={gt`Messages`} className="divide-y divide-border/60">
+        <ol
+          aria-label={gt`Messages`}
+          aria-busy={history.loadingLater || history.loadingEarlier}
+          className="divide-y divide-border/60"
+        >
           {history.messages.map((message) => (
             <Message
               key={message.id}
@@ -271,9 +281,7 @@ export function SwarmBoard({ environmentId, details, history, refresh }: BoardPr
           </div>
         )}
       </div>
-      {canPost && details.swarm.status === "active" && (
-        <Composer details={details} environmentId={environmentId} refresh={refresh} />
-      )}
+      <Composer details={details} environmentId={environmentId} refresh={refresh} />
     </>
   );
 }
