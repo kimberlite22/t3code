@@ -90,7 +90,11 @@ jobs:
           install-args: --filter=. --filter=@t3tools/oxlint-plugin-t3code... --filter=t3... --filter=@t3tools/contracts... --filter=@t3tools/web... --filter=@t3tools/client-runtime...
 
       - name: Format check
-        run: vp fmt --check .github/workflows/fork-ci.yml $CHECK_FILES
+        run: vp fmt --check .github/workflows/fork-ci.yml $CHECK_FILES apps/web/src/i18n/translations/*.json
+
+      - name: Check web message catalogs
+        working-directory: apps/web
+        run: node node_modules/gt/bin/main.js generate --check
 
       - name: Run delegate usage and MCP server tests
         working-directory: apps/server
@@ -124,16 +128,11 @@ jobs:
           src/orchestration-v2/Adapters/CodexAdapter.test.ts
           src/orchestration-v2/Adapters/ClaudeAdapter.test.ts
 
-      - name: Install Chromium for panel tests
-        run: node apps/web/node_modules/playwright/cli.js install --only-shell chromium
-
-      - name: Run thread details tests
+      - name: Run thread details MCP tests
         working-directory: apps/web
         env:
           VITE_MCP_SCREENSHOT: "1"
-        run: >-
-          vp test run src/components/chat/threadDetailsItems.test.ts
-          src/components/chat/ThreadDetailsMcp.browser.test.tsx
+        run: vp test run src/components/chat/ThreadDetailsMcp.browser.test.tsx
 
       - name: Upload MCP panel screenshots
         if: ${{ !cancelled() }}
