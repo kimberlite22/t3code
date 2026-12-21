@@ -588,11 +588,15 @@ it("shows usage by turn left of the chat, toggled with thread details, and in th
   await capture("closed");
   await act(() => useRightPanelStore.getState().setThreadPanelOpen(threadRef, "inline", true));
   await expect.element(latest).toBeVisible();
+  await expect.element(earlier).toHaveAttribute("aria-expanded", "true");
 
   // Without room beside the chat, usage moves into the details card instead of covering it.
   await screen.rerender(panel(1200));
   await expect.element(details.getByRole("button", { name: /Turn 3/ })).toBeVisible();
   await expect.element(page.getByRole("button", { name: /Turn 3/ })).toHaveLength(1);
+  await expect
+    .element(details.getByRole("button", { name: /Turn 2/ }))
+    .toHaveAttribute("aria-expanded", "true");
   await capture("narrow");
 });
 

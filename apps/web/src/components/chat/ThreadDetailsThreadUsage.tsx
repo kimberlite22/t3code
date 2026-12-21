@@ -10,7 +10,7 @@ import { formatPercent } from "@t3tools/shared/usageFormat";
 import * as DateTime from "effect/DateTime";
 import { useGT, useMessages } from "gt-react";
 import { ChevronDownIcon } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import { usePrimarySettings } from "../../hooks/useSettings";
 import { useFormattingLocale } from "../../i18n/I18nProvider";
@@ -93,7 +93,7 @@ function Row({
   return (
     <li className="col-span-full grid grid-cols-subgrid items-baseline">
       <span className="flex justify-center self-center">{mark}</span>
-      <span className={cn("truncate", change === undefined && "col-span-2")}>{label}</span>
+      <span className={cn("wrap-break-word", change === undefined && "col-span-2")}>{label}</span>
       {change === undefined ? null : <span className="text-end">{change}</span>}
       <span className="text-end">{value}</span>
     </li>
@@ -314,15 +314,21 @@ export function ThreadDetailsThreadUsage({
   threadTokens: tokens,
   runs,
   messages,
+  openTurns,
+  onTurnOpenChange,
+  showsAll,
+  onShowsAllChange,
 }: {
   readonly threadTokens: Tokens;
   readonly runs: Parameters<typeof threadUsageRuns>[0];
   readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
+  readonly openTurns: Readonly<Record<string, boolean>>;
+  readonly onTurnOpenChange: (runId: string, open: boolean) => void;
+  readonly showsAll: boolean;
+  readonly onShowsAllChange: (showsAll: boolean) => void;
 }) {
   const gt = useGT();
   const locale = useFormattingLocale();
-  const [opened, setOpened] = useState<Readonly<Record<string, boolean>>>({});
-  const [showsAll, setShowsAll] = useState(false);
   const turns = threadUsageRuns(runs);
   const latest = turns.find((run) => run.completedAt !== null);
   const shown = showsAll ? turns : turns.slice(0, RECENT_TURNS);
@@ -389,8 +395,8 @@ export function ThreadDetailsThreadUsage({
                   run={run}
                   prompt={promptOf(run)}
                   full={full}
-                  open={opened[run.id] ?? run.id === latest?.id}
-                  onOpenChange={(open) => setOpened((current) => ({ ...current, [run.id]: open }))}
+                  open={openTurns[run.id] ?? run.id === latest?.id}
+                  onOpenChange={(open) => onTurnOpenChange(run.id, open)}
                 />
               ))}
             </ul>
@@ -398,7 +404,7 @@ export function ThreadDetailsThreadUsage({
               <ThreadDetailsMoreButton
                 expanded={showsAll}
                 remaining={turns.length - RECENT_TURNS}
-                onToggle={() => setShowsAll(!showsAll)}
+                onToggle={() => onShowsAllChange(!showsAll)}
               />
             ) : null}
           </div>

@@ -106,7 +106,10 @@ interface ThreadDetailsPanelProps extends Pick<
   onUpdateProjectScript: ComponentProps<typeof ProjectScriptsControl>["onUpdateScript"];
   onDeleteProjectScript: (scriptId: string) => Promise<ProjectScriptActionResult>;
   usage: ThreadDetailsUsageInput;
-  threadUsage?: ComponentProps<typeof ThreadDetailsThreadUsage> | null;
+  threadUsage?: Pick<
+    ComponentProps<typeof ThreadDetailsThreadUsage>,
+    "threadTokens" | "runs" | "messages"
+  > | null;
   taskList: TaskListPlan | null;
 }
 
@@ -122,6 +125,9 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   const order = useClientSettings(resolveThreadDetailsOrder);
   const usageBesideChat = useChatCanvas()?.usageCardPlacement != null;
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
+  // Held here because usage remounts whenever it moves between the two cards or they close.
+  const [openTurns, setOpenTurns] = useState<Readonly<Record<string, boolean>>>({});
+  const [allTurnsThreadId, setAllTurnsThreadId] = useState<ThreadId | null>(null);
   const t3File = useT3ProjectFileState(
     props.environmentId,
     props.activeProjectScripts && visible.scripts ? props.gitCwd : null,
@@ -180,7 +186,16 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
 
   const threadUsage =
     visible.threadUsage && !props.draftId && props.threadUsage ? (
-      <ThreadDetailsThreadUsage key={props.threadId} {...props.threadUsage} />
+      <ThreadDetailsThreadUsage
+        key={props.threadId}
+        {...props.threadUsage}
+        openTurns={openTurns}
+        onTurnOpenChange={(runId, open) =>
+          setOpenTurns((current) => ({ ...current, [runId]: open }))
+        }
+        showsAll={allTurnsThreadId === props.threadId}
+        onShowsAllChange={(showsAll) => setAllTurnsThreadId(showsAll ? props.threadId : null)}
+      />
     ) : null;
 
   return (
