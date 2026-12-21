@@ -33,46 +33,28 @@ type Run = ReturnType<typeof threadUsageRuns>[number];
 
 const RECENT_TURNS = 8;
 
-const FILL = {
-  cached: "bg-foreground/25",
-  fresh: "bg-foreground/55",
-  output: "bg-foreground",
-} as const;
-
 // Providers count cached tokens as part of the input.
 function tokenShares({ inputTokens, cachedInputTokens, outputTokens }: Tokens) {
   const cached = Math.min(cachedInputTokens, inputTokens);
   return { cached, fresh: inputTokens - cached, output: outputTokens };
 }
 
-/** `full` is the token count a bar across the whole row stands for, so turns compare by length. */
-function TokenBar({ tokens, full }: { readonly tokens: Tokens; readonly full: number }) {
-  if (tokens.totalTokens === 0) return null;
-  const shares = tokenShares(tokens);
-  return (
+/** Bars share the accent colour, so a longer bar always means more tokens or more of a limit. */
+function Bar({ percent }: { readonly percent: number }) {
+  return percent > 0 ? (
     <span
       aria-hidden
-      className="flex h-1.5 min-w-2 gap-0.5"
-      style={{ width: `${(tokens.totalTokens / full) * 100}%` }}
-    >
-      {(["cached", "fresh", "output"] as const)
-        .filter((kind) => shares[kind] > 0)
-        .map((kind) => (
-          <span
-            key={kind}
-            className={cn("min-w-0.5 first:rounded-s-xs last:rounded-e-xs", FILL[kind])}
-            style={{ flex: `${(shares[kind] / tokens.totalTokens) * 100} 1 0` }}
-          />
-        ))}
-    </span>
-  );
+      className="block h-1.5 rounded-full bg-info forced-colors:bg-[Highlight]"
+      style={{ width: `max(${percent}%, 3px)` }}
+    />
+  ) : null;
 }
 
 function Rows({ label, children }: { readonly label: string; readonly children: ReactNode }) {
   return (
     <ul
       aria-label={label}
-      className="grid grid-cols-[1rem_minmax(0,1fr)_auto_auto] gap-x-2.5 gap-y-1 mx-px px-2.5 text-xs text-foreground/80 tabular-nums"
+      className="grid grid-cols-[minmax(4rem,auto)_minmax(0,1fr)_minmax(2.75rem,auto)] gap-x-2.5 text-xs text-foreground/80"
     >
       {children}
     </ul>
@@ -80,23 +62,54 @@ function Rows({ label, children }: { readonly label: string; readonly children: 
 }
 
 function Row({
-  mark,
   label,
-  change,
+  bar,
   value,
+  tooltip,
 }: {
-  readonly mark?: ReactNode;
   readonly label: ReactNode;
-  readonly change?: string | undefined;
+  readonly bar?: ReactNode;
   readonly value: string;
+  readonly tooltip?: ReactNode;
 }) {
-  return (
-    <li className="col-span-full grid grid-cols-subgrid items-baseline">
-      <span className="flex justify-center self-center">{mark}</span>
-      <span className={cn("wrap-break-word", change === undefined && "col-span-2")}>{label}</span>
-      {change === undefined ? null : <span className="text-end">{change}</span>}
-      <span className="text-end">{value}</span>
-    </li>
+  const className = "col-span-full grid min-h-5 grid-cols-subgrid items-center";
+  const content = (
+    <>
+      <span className={cn("wrap-break-word", !bar && value.length < 8 && "col-span-2")}>
+        {label}
+      </span>
+      {bar}
+      <span
+        className={cn(
+          "text-end text-foreground tabular-nums",
+          !bar && value.length >= 8 && "col-span-2",
+        )}
+      >
+        {value}
+      </span>
+    </>
+  );
+  return tooltip ? (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <li
+            tabIndex={0}
+            className={cn(
+              className,
+              "rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+            )}
+          />
+        }
+      >
+        {content}
+      </TooltipTrigger>
+      <TooltipPopup side="right" sideOffset={16}>
+        {tooltip}
+      </TooltipPopup>
+    </Tooltip>
+  ) : (
+    <li className={className}>{content}</li>
   );
 }
 
@@ -105,30 +118,44 @@ function TokenRows({ tokens }: { readonly tokens: Tokens }) {
   const locale = useFormattingLocale();
   const shares = tokenShares(tokens);
   const other = tokens.otherUsage;
-  const share = (label: string, count: number, fill: string) => (
-    <Row
-      mark={<span className={cn("size-2 rounded-xs", fill)} />}
-      label={label}
-      change={formatPercent(count / Math.max(1, tokens.totalTokens), 0, locale)}
-      value={count.toLocaleString(locale)}
-    />
-  );
-  const part = (label: string, count: number) =>
-    count > 0 ? (
-      <Row label={<span className="ps-3">{label}</span>} value={count.toLocaleString(locale)} />
-    ) : null;
+  const row = (label: string, count: number, part?: string | false) => {
+    const share = count / Math.max(1, tokens.totalTokens);
+    return (
+      <Row
+        label={label}
+        bar={<Bar percent={share * 100} />}
+        value={formatContextWindowTokens(count, locale)}
+        tooltip={
+          <div className="flex flex-col gap-0.5 tabular-nums">
+            <span>
+              {gt`${{ count: count.toLocaleString(locale) }} tokens, ${{ share: formatPercent(share, 1, locale) }}`}
+            </span>
+            {part ? <span>{part}</span> : null}
+          </div>
+        }
+      />
+    );
+  };
   return (
     <Rows label={gt`Tokens by type`}>
-      {share(gt`From cache`, shares.cached, FILL.cached)}
-      {share(gt`New input`, shares.fresh, FILL.fresh)}
-      {part(gt`Saved to cache`, tokens.cacheCreationTokens)}
-      {share(gt`Output`, shares.output, FILL.output)}
-      {part(gt`Thinking`, tokens.reasoningTokens)}
+      {row(gt`Cached`, shares.cached)}
+      {row(
+        gt`New input`,
+        shares.fresh,
+        tokens.cacheCreationTokens > 0 &&
+          gt`${{ count: tokens.cacheCreationTokens.toLocaleString(locale) }} saved to cache`,
+      )}
+      {row(
+        gt`Output`,
+        shares.output,
+        tokens.reasoningTokens > 0 &&
+          gt`${{ count: tokens.reasoningTokens.toLocaleString(locale) }} thinking`,
+      )}
       {/* Providers report these beside the turn's own counts, so no total here includes them. */}
       {other ? (
         <Row
           label={gt`Subagents and compaction`}
-          value={`+${(other.inputTokens + other.outputTokens).toLocaleString(locale)}`}
+          value={`+${formatContextWindowTokens(other.inputTokens + other.outputTokens, locale)}`}
         />
       ) : null}
     </Rows>
@@ -146,25 +173,54 @@ function LimitRow({ reading }: { readonly reading: Reading }) {
     observedDeltaPercentagePoints: delta,
   } = reading;
   const known = after ?? before;
-  if (reading.status === "available" && delta !== null && before !== null && after !== null) {
-    return (
-      <Row
-        label={reading.label}
-        change={`${delta > 0 ? "+" : ""}${format(delta)}%`}
-        value={gt`${{ before: format(before) }}% → ${{ after: format(after) }}%`}
-      />
-    );
-  }
-  const status =
-    reading.status === "reset"
-      ? gt`Reset`
-      : reading.status === "stale"
-        ? gt`Not updated`
-        : gt`Unavailable`;
-  return known === null ? (
-    <Row label={reading.label} value={status} />
-  ) : (
-    <Row label={reading.label} change={status} value={`${format(known)}%`} />
+  const added =
+    reading.status === "available" && delta !== null && before !== null && after !== null
+      ? { before, after, delta }
+      : null;
+  return (
+    <Row
+      label={reading.label}
+      bar={
+        known === null ? null : (
+          <span
+            aria-hidden
+            className="flex h-1.5 overflow-hidden rounded-full bg-foreground/10 forced-colors:outline"
+          >
+            <span
+              className="bg-foreground/35"
+              style={{ width: `${added ? Math.min(added.before, added.after) : known}%` }}
+            />
+            {added && added.delta > 0 ? (
+              <span
+                className="min-w-0.5 bg-info forced-colors:bg-[Highlight]"
+                style={{ width: `${added.delta}%` }}
+              />
+            ) : null}
+          </span>
+        )
+      }
+      value={
+        added
+          ? `${added.delta > 0 ? "+" : ""}${format(added.delta)}%`
+          : reading.status === "reset"
+            ? gt`Reset`
+            : reading.status === "stale"
+              ? gt`Not updated`
+              : gt`Unavailable`
+      }
+      tooltip={
+        known === null ? null : (
+          <div className="flex flex-col gap-0.5">
+            <span>
+              {added
+                ? gt`${{ before: format(added.before) }}% used before this turn, ${{ after: format(added.after) }}% after`
+                : gt`${{ percent: format(known) }}% used`}
+            </span>
+            <span>{gt`Counts everything on this account`}</span>
+          </div>
+        )
+      }
+    />
   );
 }
 
@@ -176,8 +232,25 @@ function TurnDetails({ run }: { readonly run: Run }) {
   const models = tokens?.models ?? [run.modelSelection.model];
   const shared = subscription?.sharedThreadCount ?? 0;
   return (
-    <div className="flex flex-col gap-2 pt-1 pb-2">
+    <div className="flex flex-col gap-3 mx-px ps-6 pe-2.5 pt-1 pb-3">
       {tokens && tokens.status !== "unavailable" ? <TokenRows tokens={tokens} /> : null}
+      {subscription?.windows.length ? (
+        <div className="flex flex-col gap-0.5 text-xs">
+          <span className="font-medium text-foreground">{gt`Account limits used`}</span>
+          <Rows label={gt`Account limits used`}>
+            {subscription.windows.map((reading) => (
+              <LimitRow key={reading.id} reading={reading} />
+            ))}
+          </Rows>
+          {shared > 0 ? (
+            <span className="text-foreground/80">
+              {shared === 1
+                ? gt`Includes 1 other thread`
+                : gt`Includes ${{ shared }} other threads`}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       <Rows label={gt`Turn details`}>
         {models.map((model, index) => (
           <Row
@@ -198,31 +271,16 @@ function TurnDetails({ run }: { readonly run: Run }) {
             )}
           />
         ) : null}
+        {run.startedAt && run.completedAt ? (
+          <Row
+            label={gt`Took`}
+            value={formatDuration(
+              DateTime.toEpochMillis(run.completedAt) - DateTime.toEpochMillis(run.startedAt),
+              m,
+            )}
+          />
+        ) : null}
       </Rows>
-      {subscription?.windows.length ? (
-        <div className="flex flex-col gap-1">
-          <div className="mx-px ps-9 pe-2.5 text-xs font-medium">
-            <Tooltip>
-              <TooltipTrigger render={<span tabIndex={0} />}>{gt`Account limits`}</TooltipTrigger>
-              <TooltipPopup>
-                {gt`Observed account change. Other activity on this account can affect the reading.`}
-              </TooltipPopup>
-            </Tooltip>
-          </div>
-          <Rows label={gt`Account limits`}>
-            {subscription.windows.map((reading) => (
-              <LimitRow key={reading.id} reading={reading} />
-            ))}
-          </Rows>
-          {shared > 0 ? (
-            <div className="mx-px ps-9 pe-2.5 text-xs text-foreground/80">
-              {shared === 1
-                ? gt`Shared with 1 other thread`
-                : gt`Shared with ${{ shared }} other threads`}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
     </div>
   );
 }
@@ -236,70 +294,62 @@ function Turn({
 }: {
   readonly run: Run;
   readonly prompt: string | null;
+  /** The token count a full-width bar stands for, so turns compare by length. */
   readonly full: number;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
 }) {
   const gt = useGT();
-  const m = useMessages();
   const locale = useFormattingLocale();
   const tokens = run.usage?.tokens;
   const measured = tokens !== undefined && tokens.status !== "unavailable";
-  const preview = prompt === null ? null : userMessagePreview(prompt);
   const running = run.completedAt === null;
-  const count = measured ? formatContextWindowTokens(tokens.totalTokens, locale) : "";
+  const status = running
+    ? gt({ context: "turn in progress" })`Running`
+    : !measured
+      ? gt`Unavailable`
+      : tokens.status === "partial"
+        ? gt`Partial count`
+        : null;
   const summary = (
-    <span className="grid min-w-0 flex-1 gap-1.5 text-start">
-      <span className="flex items-baseline gap-2">
-        <span>{gt`Turn ${{ number: run.ordinal }}`}</span>
-        {run.startedAt && run.completedAt ? (
-          <span className="text-xs font-normal tabular-nums">
-            {formatDuration(
-              DateTime.toEpochMillis(run.completedAt) - DateTime.toEpochMillis(run.startedAt),
-              m,
-            )}
-          </span>
-        ) : null}
-        <span className="ms-auto tabular-nums">
-          {running
-            ? gt({ context: "turn in progress" })`Running`
-            : !measured
-              ? gt`Unavailable`
-              : tokens.status === "partial"
-                ? gt`${{ total: count }} (partial)`
-                : count}
+    <span className="grid min-w-0 flex-1 gap-1 text-start">
+      <span className="flex min-w-0 items-center gap-2">
+        <span className="min-w-0 flex-1 truncate">
+          {(prompt === null ? null : userMessagePreview(prompt)) ||
+            gt`Turn ${{ number: run.ordinal }}`}
         </span>
+        {status ? <span className="shrink-0 text-xs font-normal">{status}</span> : null}
+        {running ? null : (
+          <ChevronDownIcon
+            aria-hidden
+            className={cn(
+              THREAD_DETAILS_PANEL_CHEVRON_CLASS,
+              "-me-0.5 -rotate-90 group-aria-expanded/turn:rotate-0",
+            )}
+          />
+        )}
       </span>
-      {measured ? <TokenBar tokens={tokens} full={full} /> : null}
-      {preview ? <span className="truncate text-xs font-normal">{preview}</span> : null}
+      {measured && !running ? (
+        <span className="flex items-center gap-2.5">
+          <span className="min-w-0 flex-1">
+            <Bar percent={(tokens.totalTokens / full) * 100} />
+          </span>
+          <span className="min-w-11 text-end text-xs font-normal text-foreground tabular-nums">
+            {formatContextWindowTokens(tokens.totalTokens, locale)}
+          </span>
+        </span>
+      ) : null}
     </span>
   );
   if (running) {
     return (
-      <li
-        className={cn(
-          THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS,
-          "flex h-auto py-1.5 ps-9 text-start sm:h-auto",
-        )}
-      >
-        {summary}
-      </li>
+      <li className={cn(THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS, "flex items-center")}>{summary}</li>
     );
   }
   return (
     <li>
       <Collapsible open={open} onOpenChange={onOpenChange}>
-        <CollapsibleTrigger
-          render={<ThreadDetailsControl multiline />}
-          className="group/turn items-start"
-        >
-          <ChevronDownIcon
-            aria-hidden
-            className={cn(
-              THREAD_DETAILS_PANEL_CHEVRON_CLASS,
-              "mt-0.5 -rotate-90 group-aria-expanded/turn:rotate-0",
-            )}
-          />
+        <CollapsibleTrigger render={<ThreadDetailsControl multiline />} className="group/turn">
           {summary}
         </CollapsibleTrigger>
         <CollapsiblePanel>
@@ -350,44 +400,44 @@ export function ThreadDetailsThreadUsage({
     <>
       <ThreadDetailsSection
         headingId="thread-details-thread-usage-heading"
-        title={gt`Thread usage`}
+        title={gt`Tokens in this thread`}
         showHeading={false}
       >
-        <div className="flex flex-col gap-2">
+        <div>
           <div
             className={cn(
               THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS,
               "flex items-center justify-between",
             )}
           >
-            <span>{gt`Thread usage`}</span>
-            <span className="tabular-nums">
+            <span>{gt`Tokens in this thread`}</span>
+            <span className="text-foreground tabular-nums">
               {measured
                 ? tokens.status === "partial"
-                  ? gt`${{ total }} tokens (partial)`
-                  : gt`${{ total }} tokens`
+                  ? gt`${{ total }} (partial)`
+                  : total
                 : latest
-                  ? gt`Tokens unavailable`
+                  ? gt`Unavailable`
                   : null}
             </span>
           </div>
           {measured ? (
-            <>
-              <div className="mx-px px-2.5">
-                <TokenBar tokens={tokens} full={tokens.totalTokens} />
-              </div>
+            <div className="mx-px px-2.5 pb-1">
               <TokenRows tokens={tokens} />
-            </>
+            </div>
           ) : null}
         </div>
       </ThreadDetailsSection>
       {turns.length > 0 ? (
         <ThreadDetailsSection
           headingId="thread-details-turn-usage-heading"
-          title={gt`Usage by turn`}
+          title={gt`Tokens per turn`}
           showHeading={false}
         >
           <div data-thread-details-usage-list>
+            <div className={cn(THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS, "flex items-center")}>
+              {gt`Tokens per turn`}
+            </div>
             <ul className="flex flex-col">
               {shown.map((run) => (
                 <Turn
@@ -395,7 +445,7 @@ export function ThreadDetailsThreadUsage({
                   run={run}
                   prompt={promptOf(run)}
                   full={full}
-                  open={openTurns[run.id] ?? run.id === latest?.id}
+                  open={openTurns[run.id] ?? false}
                   onOpenChange={(open) => onTurnOpenChange(run.id, open)}
                 />
               ))}

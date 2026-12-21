@@ -558,8 +558,8 @@ it("shows usage by turn left of the chat, toggled with thread details, and in th
   await using screen = await render(panel(1664));
   const details = page.getByRole("region", { name: "Thread details", exact: true });
   const card = page.getByRole("region", { name: "Thread usage", exact: true }).first();
-  const latest = card.getByRole("button", { name: /Turn 3/ });
-  const earlier = card.getByRole("button", { name: /Turn 2/ });
+  const latest = card.getByRole("button", { name: /Show more detail for each turn/ });
+  const earlier = card.getByRole("button", { name: /Move the usage panel to the left/ });
 
   await expect.element(card.getByText("Running")).toBeVisible();
   const [cardBox, chatBox, detailsBox] = [card, page.getByTestId("chat"), details].map((locator) =>
@@ -567,16 +567,17 @@ it("shows usage by turn left of the chat, toggled with thread details, and in th
   );
   expect(cardBox!.right).toBeLessThan(chatBox!.left);
   expect(chatBox!.right).toBeLessThan(detailsBox!.left);
-  await expect.element(details.getByText("Turn 3")).not.toBeInTheDocument();
+  await expect.element(details.getByText("Tokens per turn")).not.toBeInTheDocument();
 
-  // The latest finished turn starts open; earlier ones open on demand.
-  await expect.element(latest).toHaveAttribute("aria-expanded", "true");
-  await expect.element(card.getByText("44% → 46.5%")).toBeVisible();
-  await expect.element(card.getByText("+2.5%")).toBeVisible();
-  await expect.element(card.getByText("+89,200")).toBeVisible();
-  await expect.element(earlier).toHaveAccessibleName(/Move the usage panel to the left/);
-  await expect.element(earlier).toHaveAttribute("aria-expanded", "false");
+  // Turns compare by bar and total first; one opens to its token types and limits.
+  await expect.element(latest).toHaveAccessibleName(/440k/);
+  await expect.element(latest).toHaveAttribute("aria-expanded", "false");
   await capture("left");
+  await card.getByText("New input").hover();
+  await expect.element(page.getByText("200,302 tokens, 15.3%")).toBeVisible();
+  await latest.click();
+  await expect.element(card.getByText("+2.5%")).toBeVisible();
+  await expect.element(card.getByText("+89k")).toBeVisible();
   await earlier.click();
   await expect.element(card.getByText("Not updated")).toBeVisible();
   await capture("left-expanded");
@@ -584,18 +585,21 @@ it("shows usage by turn left of the chat, toggled with thread details, and in th
   // One toggle opens and closes both cards.
   await act(() => useRightPanelStore.getState().setThreadPanelOpen(threadRef, "inline", false));
   await expect.element(details).not.toBeInTheDocument();
-  await expect.element(page.getByText("Turn 3")).not.toBeInTheDocument();
+  await expect.element(page.getByText("Tokens per turn")).not.toBeInTheDocument();
   await capture("closed");
   await act(() => useRightPanelStore.getState().setThreadPanelOpen(threadRef, "inline", true));
   await expect.element(latest).toBeVisible();
   await expect.element(earlier).toHaveAttribute("aria-expanded", "true");
+  await card.getByText("5 hour").first().hover();
+  await expect.element(page.getByText("44% used before this turn, 46.5% after")).toBeVisible();
+  await capture("left-hover");
 
   // Without room beside the chat, usage moves into the details card instead of covering it.
   await screen.rerender(panel(1200));
-  await expect.element(details.getByRole("button", { name: /Turn 3/ })).toBeVisible();
-  await expect.element(page.getByRole("button", { name: /Turn 3/ })).toHaveLength(1);
+  const moved = page.getByRole("button", { name: /Move the usage panel to the left/ });
+  await expect.element(moved).toHaveLength(1);
   await expect
-    .element(details.getByRole("button", { name: /Turn 2/ }))
+    .element(details.getByRole("button", { name: /Move the usage panel to the left/ }))
     .toHaveAttribute("aria-expanded", "true");
   await capture("narrow");
 });
