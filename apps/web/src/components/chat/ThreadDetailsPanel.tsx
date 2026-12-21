@@ -189,6 +189,8 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
       <ThreadDetailsThreadUsage
         key={props.threadId}
         {...props.threadUsage}
+        environmentId={props.environmentId}
+        threadId={props.threadId}
         openTurns={openTurns}
         onTurnOpenChange={(runId, open) =>
           setOpenTurns((current) => ({ ...current, [runId]: open }))

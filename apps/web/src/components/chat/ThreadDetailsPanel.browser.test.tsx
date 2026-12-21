@@ -15,6 +15,7 @@ import {
   type AuthSessionState,
   type ScopedThreadRef,
   ThreadIssueLink,
+  type ThreadLimitShares,
   type ThreadPullRequestLink,
   type VcsRef,
 } from "@t3tools/contracts";
@@ -38,6 +39,7 @@ const state = vi.hoisted(() => ({
   hasServerThread: true,
   statusAtom: null as unknown,
   refsAtom: null as unknown,
+  limitSharesAtom: null as unknown,
 }));
 
 // The read of t3.json is a cache: a re-read is the only way to see what is on disk now.
@@ -141,6 +143,7 @@ vi.mock(import("~/state/server"), async (importOriginal) => {
     serverEnvironment: {
       ...actual.serverEnvironment,
       configValueAtom: (() => state.configAtom) as never,
+      threadLimitShares: (() => state.limitSharesAtom) as never,
     },
   };
 });
@@ -460,12 +463,7 @@ it("shows usage by turn left of the chat, toggled with thread details, and in th
     observedDeltaPercentagePoints: 2.5,
   } as const;
   const base = makeThreadProjectionFixture();
-  const turn = (
-    ordinal: number,
-    text: string,
-    share: number,
-    status: (typeof reading)["status"] | "stale" | "reset" | "unavailable" = "available",
-  ) => ({
+  const turn = (ordinal: number, text: string, share: number) => ({
     text,
     run: {
       id: RunId.make(`run-${ordinal}`),
@@ -491,11 +489,7 @@ it("shows usage by turn left of the chat, toggled with thread details, and in th
           providerInstanceId: ProviderInstanceId.make("codex"),
           sharedThreadCount: 2,
           windows: [
-            {
-              ...reading,
-              status,
-              ...(status === "available" ? {} : { observedDeltaPercentagePoints: null }),
-            },
+            reading,
             {
               ...reading,
               id: "weekly",
@@ -510,8 +504,8 @@ it("shows usage by turn left of the chat, toggled with thread details, and in th
     },
   });
   const finished = [
-    turn(1, "Find where token usage is drawn", 0.12, "reset"),
-    turn(2, "Move the **usage panel** to the left of the chat", 0.55, "stale"),
+    turn(1, "Find where token usage is drawn", 0.12),
+    turn(2, "Move the **usage panel** to the left of the chat", 0.55),
     turn(3, "Show more detail for each turn", 0.33),
   ];
   const running = turn(4, "Now check it on a narrow window", 0);
@@ -536,6 +530,45 @@ it("shows usage by turn left of the chat, toggled with thread details, and in th
       updatedAt: run.startedAt,
     })),
   };
+  state.limitSharesAtom = Atom.make(
+    AsyncResult.success<ThreadLimitShares>({
+      neededPercentagePoints: 3,
+      lookbackDays: 14,
+      accounts: [
+        {
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          plan: "Claude Max Subscription",
+          model: "claude-opus-5-6",
+          finishedTurns: 4,
+          countedTurns: 3,
+          windows: [
+            {
+              id: "session",
+              label: "5 hour",
+              kind: "session",
+              observedPercentagePoints: 28,
+              share: {
+                threadPercent: 21,
+                averageTurnPercent: 7,
+                tokensPerPercent: { mixed: 2.4e6, cached: 5e6, newInput: 125e3, output: 5e4 },
+              },
+            },
+            {
+              id: "weekly",
+              label: "Weekly",
+              kind: "weekly",
+              observedPercentagePoints: 1,
+              share: null,
+            },
+          ],
+        },
+      ],
+      turns: finished.map(({ run }, index) => ({
+        runId: run.id,
+        windows: [{ id: "session", percent: [2.4, 11.6, 6.9][index]! }],
+      })),
+    }),
+  );
   const capture = async (name: string) => {
     if (import.meta.env.VITE_THREAD_USAGE_SCREENSHOTS !== "1") return;
     await document.fonts.ready;
@@ -567,31 +600,40 @@ it("shows usage by turn left of the chat, toggled with thread details, and in th
   );
   expect(cardBox!.right).toBeLessThan(chatBox!.left);
   expect(chatBox!.right).toBeLessThan(detailsBox!.left);
-  await expect.element(details.getByText("Tokens per turn")).not.toBeInTheDocument();
+  await expect.element(details.getByText("Turns", { exact: true })).not.toBeInTheDocument();
 
-  // Turns compare by bar and total first; one opens to its token types and limits.
-  await expect.element(latest).toHaveAccessibleName(/440k/);
+  await expect.element(card.getByRole("row", { name: "This thread ~21%" })).toBeVisible();
+  await expect.element(card.getByRole("row", { name: "Average turn ~7.0%" })).toBeVisible();
+  await expect.element(card.getByRole("row", { name: "Only cached 5m" })).toBeVisible();
+  await expect
+    .element(card.getByText("Weekly needs 3% of use to estimate, 1% so far"))
+    .toBeVisible();
+  await expect.element(card.getByText(/Counts 3 of 4 turns/)).toBeVisible();
+
+  // Turns compare by bar, total and share first; one opens to its token types and limits.
+  await expect.element(latest).toHaveAccessibleName(/440k ?~6.9%/);
   await expect.element(latest).toHaveAttribute("aria-expanded", "false");
   await capture("left");
   await card.getByText("New input").hover();
   await expect.element(page.getByText("200,302 tokens, 15.3%")).toBeVisible();
   await latest.click();
-  await expect.element(card.getByText("+2.5%")).toBeVisible();
   await expect.element(card.getByText("+89k")).toBeVisible();
   await earlier.click();
-  await expect.element(card.getByText("Not updated")).toBeVisible();
+  await expect.element(card.getByText("~12%")).toHaveLength(2);
   await capture("left-expanded");
 
   // One toggle opens and closes both cards.
   await act(() => useRightPanelStore.getState().setThreadPanelOpen(threadRef, "inline", false));
   await expect.element(details).not.toBeInTheDocument();
-  await expect.element(page.getByText("Tokens per turn")).not.toBeInTheDocument();
+  await expect.element(page.getByText("Tokens in this thread")).not.toBeInTheDocument();
   await capture("closed");
   await act(() => useRightPanelStore.getState().setThreadPanelOpen(threadRef, "inline", true));
   await expect.element(latest).toBeVisible();
   await expect.element(earlier).toHaveAttribute("aria-expanded", "true");
-  await card.getByText("5 hour").first().hover();
-  await expect.element(page.getByText("44% used before this turn, 46.5% after")).toBeVisible();
+  await card.getByRole("listitem").getByText("5 hour").first().hover();
+  await expect
+    .element(page.getByText("The account was at 44% when this turn started"))
+    .toBeVisible();
   await capture("left-hover");
 
   // Without room beside the chat, usage moves into the details card instead of covering it.
