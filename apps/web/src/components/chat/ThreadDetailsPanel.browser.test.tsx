@@ -428,7 +428,7 @@ function ChatColumn() {
   return (
     <div
       data-testid="chat"
-      className="absolute inset-y-0 bg-muted/40"
+      className="absolute inset-y-0 bg-muted"
       style={{ left: chat?.left, width: chat?.width }}
     />
   );
@@ -474,12 +474,13 @@ it("shows usage by turn left of the chat, toggled with thread details, and in th
       userMessageId: MessageId.make(`message-${ordinal}`),
       modelSelection: base.thread.modelSelection,
       startedAt: DateTime.makeUnsafe(`2026-12-21T14:${10 + ordinal * 4}:00Z`),
-      completedAt: DateTime.makeUnsafe(`2026-12-21T14:${12 + ordinal * 4}:14Z`),
+      completedAt: DateTime.makeUnsafe(`2026-12-21T14:${10 + ordinal * 5}:${13 + ordinal * 11}Z`),
       usage: {
         tokens: {
           ...tokens,
           inputTokens: Math.round(tokens.inputTokens * share),
           cachedInputTokens: Math.round(tokens.cachedInputTokens * share),
+          cacheCreationTokens: Math.round(tokens.cacheCreationTokens * share),
           outputTokens: Math.round(tokens.outputTokens * share * 4),
           totalTokens:
             Math.round(tokens.inputTokens * share) + Math.round(tokens.outputTokens * share * 4),

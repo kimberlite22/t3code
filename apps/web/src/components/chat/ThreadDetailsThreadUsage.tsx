@@ -16,7 +16,7 @@ import { usePrimarySettings } from "../../hooks/useSettings";
 import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { formatContextWindowTokens } from "../../lib/contextWindow";
 import { cn } from "../../lib/utils";
-import { formatDateTimeTimestamp } from "../../timestampFormat";
+import { formatDayAwareTimestamp } from "../../timestampFormat";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ThreadDetailsControl, ThreadDetailsMoreButton } from "./ThreadDetailsControl";
@@ -72,7 +72,7 @@ function Rows({ label, children }: { readonly label: string; readonly children: 
   return (
     <ul
       aria-label={label}
-      className="grid grid-cols-[1rem_minmax(0,1fr)_auto_auto] gap-x-2.5 gap-y-1 px-2.5 text-xs tabular-nums"
+      className="grid grid-cols-[1rem_minmax(0,1fr)_auto_auto] gap-x-2.5 gap-y-1 mx-px px-2.5 text-xs text-foreground/80 tabular-nums"
     >
       {children}
     </ul>
@@ -93,9 +93,9 @@ function Row({
   return (
     <li className="col-span-full grid grid-cols-subgrid items-baseline">
       <span className="flex justify-center self-center">{mark}</span>
-      <span className="truncate">{label}</span>
+      <span className={cn("truncate", change === undefined && "col-span-2")}>{label}</span>
       {change === undefined ? null : <span className="text-end">{change}</span>}
-      <span className={cn("truncate text-end", change === undefined && "col-span-2")}>{value}</span>
+      <span className="text-end">{value}</span>
     </li>
   );
 }
@@ -105,25 +105,25 @@ function TokenRows({ tokens }: { readonly tokens: Tokens }) {
   const locale = useFormattingLocale();
   const shares = tokenShares(tokens);
   const other = tokens.otherUsage;
-  const row = (label: ReactNode, count: number, fill?: string) => (
+  const share = (label: string, count: number, fill: string) => (
     <Row
-      mark={fill ? <span className={cn("size-2 rounded-xs", fill)} /> : undefined}
+      mark={<span className={cn("size-2 rounded-xs", fill)} />}
       label={label}
-      change={formatPercent(count / Math.max(1, tokens.totalTokens), undefined, locale)}
+      change={formatPercent(count / Math.max(1, tokens.totalTokens), 0, locale)}
       value={count.toLocaleString(locale)}
     />
   );
+  const part = (label: string, count: number) =>
+    count > 0 ? (
+      <Row label={<span className="ps-3">{label}</span>} value={count.toLocaleString(locale)} />
+    ) : null;
   return (
     <Rows label={gt`Tokens by type`}>
-      {row(gt`From cache`, shares.cached, FILL.cached)}
-      {row(gt`New input`, shares.fresh, FILL.fresh)}
-      {tokens.cacheCreationTokens > 0
-        ? row(<span className="ps-3">{gt`Saved to cache`}</span>, tokens.cacheCreationTokens)
-        : null}
-      {row(gt`Output`, shares.output, FILL.output)}
-      {tokens.reasoningTokens > 0
-        ? row(<span className="ps-3">{gt`Thinking`}</span>, tokens.reasoningTokens)
-        : null}
+      {share(gt`From cache`, shares.cached, FILL.cached)}
+      {share(gt`New input`, shares.fresh, FILL.fresh)}
+      {part(gt`Saved to cache`, tokens.cacheCreationTokens)}
+      {share(gt`Output`, shares.output, FILL.output)}
+      {part(gt`Thinking`, tokens.reasoningTokens)}
       {/* Providers report these beside the turn's own counts, so no total here includes them. */}
       {other ? (
         <Row
@@ -170,6 +170,7 @@ function LimitRow({ reading }: { readonly reading: Reading }) {
 
 function TurnDetails({ run }: { readonly run: Run }) {
   const gt = useGT();
+  const m = useMessages();
   const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
   const { tokens, subscription } = run.usage ?? {};
   const models = tokens?.models ?? [run.modelSelection.model];
@@ -178,17 +179,29 @@ function TurnDetails({ run }: { readonly run: Run }) {
     <div className="flex flex-col gap-2 pt-1 pb-2">
       {tokens && tokens.status !== "unavailable" ? <TokenRows tokens={tokens} /> : null}
       <Rows label={gt`Turn details`}>
-        <Row label={gt`Model`} value={models.map(formatModelSlugName).join(", ")} />
+        {models.map((model, index) => (
+          <Row
+            key={model}
+            label={index === 0 ? gt`Model` : null}
+            value={formatModelSlugName(model)}
+          />
+        ))}
         {run.startedAt ? (
           <Row
             label={gt`Started`}
-            value={formatDateTimeTimestamp(DateTime.formatIso(run.startedAt), timestampFormat)}
+            value={formatDayAwareTimestamp(
+              DateTime.formatIso(run.startedAt),
+              timestampFormat,
+              undefined,
+              undefined,
+              m,
+            )}
           />
         ) : null}
       </Rows>
       {subscription?.windows.length ? (
         <div className="flex flex-col gap-1">
-          <div className="ps-9 pe-2.5 text-xs font-medium">
+          <div className="mx-px ps-9 pe-2.5 text-xs font-medium">
             <Tooltip>
               <TooltipTrigger render={<span tabIndex={0} />}>{gt`Account limits`}</TooltipTrigger>
               <TooltipPopup>
@@ -202,7 +215,7 @@ function TurnDetails({ run }: { readonly run: Run }) {
             ))}
           </Rows>
           {shared > 0 ? (
-            <div className="ps-9 pe-2.5 text-xs">
+            <div className="mx-px ps-9 pe-2.5 text-xs text-foreground/80">
               {shared === 1
                 ? gt`Shared with 1 other thread`
                 : gt`Shared with ${{ shared }} other threads`}
@@ -328,13 +341,13 @@ export function ThreadDetailsThreadUsage({
       : message.text;
   };
   return (
-    <ThreadDetailsSection
-      headingId="thread-details-thread-usage-heading"
-      title={gt`Thread usage`}
-      showHeading={false}
-    >
-      <div className="flex flex-col gap-2">
-        <div className="flex flex-col gap-2 pb-1">
+    <>
+      <ThreadDetailsSection
+        headingId="thread-details-thread-usage-heading"
+        title={gt`Thread usage`}
+        showHeading={false}
+      >
+        <div className="flex flex-col gap-2">
           <div
             className={cn(
               THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS,
@@ -354,16 +367,22 @@ export function ThreadDetailsThreadUsage({
           </div>
           {measured ? (
             <>
-              <div className="px-2.5">
+              <div className="mx-px px-2.5">
                 <TokenBar tokens={tokens} full={tokens.totalTokens} />
               </div>
               <TokenRows tokens={tokens} />
             </>
           ) : null}
         </div>
-        {turns.length > 0 ? (
+      </ThreadDetailsSection>
+      {turns.length > 0 ? (
+        <ThreadDetailsSection
+          headingId="thread-details-turn-usage-heading"
+          title={gt`Usage by turn`}
+          showHeading={false}
+        >
           <div data-thread-details-usage-list>
-            <ul aria-label={gt`Usage by turn`} className="flex flex-col">
+            <ul className="flex flex-col">
               {shown.map((run) => (
                 <Turn
                   key={run.id}
@@ -383,8 +402,8 @@ export function ThreadDetailsThreadUsage({
               />
             ) : null}
           </div>
-        ) : null}
-      </div>
-    </ThreadDetailsSection>
+        </ThreadDetailsSection>
+      ) : null}
+    </>
   );
 }
