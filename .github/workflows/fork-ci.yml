@@ -67,6 +67,7 @@ jobs:
         apps/server/src/persistence/Migrations/174_MessageSwarms.ts
         apps/server/src/persistence/Migrations/175_SwarmDelivery.ts
         apps/server/src/persistence/Migrations/176_SwarmSteering.ts
+        apps/server/src/persistence/reconcileV2PreviewMigration.test.ts
         apps/server/src/relay/AgentAwarenessRelay.ts
         apps/server/src/server.ts
         apps/server/src/ws.ts
@@ -137,6 +138,7 @@ jobs:
         run: >-
           vp test run src/orchestration-v2/SwarmEngine.test.ts
           src/mcp/toolkits/orchestrator/swarm.test.ts src/provider/AgentContextBudget.test.ts
+          src/persistence/reconcileV2PreviewMigration.test.ts
 
       - name: Test swarm tool presentation
         working-directory: packages/shared
