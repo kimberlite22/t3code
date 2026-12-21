@@ -1,9 +1,14 @@
+import "~/index.css";
+import type { ComponentProps } from "react";
+import * as DateTime from "effect/DateTime";
 import { RegistryContext } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
   AuthSourceControlWriteScope,
   EnvironmentId,
   ProjectId,
+  ProviderInstanceId,
+  RunId,
   ThreadId,
   type AuthSessionState,
   type ScopedThreadRef,
@@ -300,6 +305,7 @@ function Panel({
   forceNewWorktree = false,
   onMachines = false,
   withScripts = false,
+  threadUsage,
 }: {
   fixture: ReturnType<typeof setup>;
   draftId?: DraftId;
@@ -311,6 +317,7 @@ function Panel({
   forceNewWorktree?: boolean;
   onMachines?: boolean;
   withScripts?: boolean;
+  threadUsage?: ComponentProps<typeof ThreadDetailsPanel>["threadUsage"];
 }) {
   const noop = () => {};
   const scriptResult = async () => ({ ok: true }) as never;
@@ -368,6 +375,7 @@ function Panel({
           onAddProjectScript={scriptResult}
           onUpdateProjectScript={scriptResult}
           onDeleteProjectScript={scriptResult}
+          threadUsage={threadUsage ?? null}
           usage={{} as never}
           taskList={null}
         />
@@ -375,6 +383,103 @@ function Panel({
     </RegistryContext.Provider>
   );
 }
+
+it("shows observed quota separately from cumulative tokens and expands earlier readings", async () => {
+  using fixture = setup({ workspaceRoot: "/work/repo", folder: "/work/repo" });
+  const tokens = {
+    status: "complete",
+    inputTokens: 1300502,
+    cachedInputTokens: 1100200,
+    cacheCreationTokens: 123,
+    outputTokens: 7947,
+    reasoningTokens: 985,
+    totalTokens: 1308449,
+  } as const;
+  const reading = {
+    id: "weekly",
+    label: "Weekly",
+    kind: "weekly",
+    status: "available",
+    resetAt: "2026-12-24T00:00:00Z",
+    beforeUsedPercent: 44,
+    afterUsedPercent: 45,
+    beforeCheckedAt: "2026-12-21T14:00:00Z",
+    afterCheckedAt: "2026-12-21T14:10:00Z",
+    observedDeltaPercentagePoints: 1,
+  } as const;
+  const subscription = {
+    scope: "account",
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    sharedThreadCount: 2,
+    windows: [reading],
+  } as const;
+  const last = {
+    id: RunId.make("last"),
+    ordinal: 2,
+    startedAt: DateTime.makeUnsafe(reading.beforeCheckedAt),
+    completedAt: DateTime.makeUnsafe(reading.afterCheckedAt),
+    usage: { tokens, subscription },
+  };
+  const earlier = {
+    ...last,
+    id: RunId.make("earlier"),
+    ordinal: 1,
+    usage: {
+      tokens,
+      subscription: {
+        ...subscription,
+        sharedThreadCount: 1,
+        windows: (["stale", "reset", "unavailable"] as const).map((status) => ({
+          ...reading,
+          id: status,
+          status,
+          observedDeltaPercentagePoints: null,
+        })),
+      },
+    },
+  };
+  const capture = async (name: string) => {
+    if (import.meta.env.VITE_THREAD_USAGE_SCREENSHOTS !== "1") return;
+    await document.fonts.ready;
+    await page.screenshot({
+      element: page.getByRole("complementary"),
+      path: `__screenshots__/usage-${name}.png`,
+    });
+  };
+  await using screen = await render(
+    <div className="dark">
+      <Panel fixture={fixture} onMachines withScripts />
+    </div>,
+  );
+  await capture("before");
+  await screen.rerender(
+    <div className="dark">
+      <Panel
+        fixture={fixture}
+        onMachines
+        withScripts
+        threadUsage={{ runs: [earlier, last], threadTokens: tokens }}
+      />
+    </div>,
+  );
+  await expect.element(page.getByRole("heading", { name: "Thread usage" })).toBeInTheDocument();
+  await expect.element(page.getByText("44% → 45% (+1 pp)")).toBeInTheDocument();
+  await expect.element(page.getByText("Shared with 2 other threads")).toBeInTheDocument();
+  await expect.element(page.getByText("Run 1", { exact: true })).not.toBeInTheDocument();
+  await capture("after");
+  const toggle = page.getByRole("button", { name: /Tokens.*1,308,449/ });
+  await toggle.click();
+  await expect.element(page.getByRole("table", { name: "Token breakdown" })).toBeVisible();
+  for (const name of ["Input", "Cached", "Cache creation", "Output", "Reasoning"]) {
+    await expect.element(page.getByRole("cell", { name, exact: true })).toBeInTheDocument();
+  }
+  await toggle.click();
+  await page.getByRole("button", { name: /Earlier runs/ }).click();
+  for (const status of ["stale", "reset", "unavailable"]) {
+    await expect.element(page.getByText(`45% (${status})`)).toBeInTheDocument();
+  }
+  await expect.element(page.getByText("Shared with 1 other thread")).toBeInTheDocument();
+});
 
 it("updates the draft base branch instead of checking out a previous worktree when forceNewWorktree is set", async () => {
   const worktreePath = "/work/repo/.t3/worktrees/prev";

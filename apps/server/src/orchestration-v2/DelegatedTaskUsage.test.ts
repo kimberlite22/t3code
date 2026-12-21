@@ -107,6 +107,23 @@ describe("delegated usage", () => {
     });
   });
 
+  it("counts a steered turn once across attempts and ignores an in-flight turn", () => {
+    const steer = { ...retry, providerTurnId: first.providerTurnId };
+    const tokens = delegatedTokens(
+      [first, steer],
+      [
+        turn(first, complete),
+        { ...turn(retry, complete), status: "running" },
+        {
+          ...turn(first, complete),
+          id: ProviderTurnId.make("native"),
+          providerThreadId: ProviderThreadId.make("child"),
+        },
+      ],
+    );
+    assert.deepEqual(tokens, delegatedTokens([first], [turn(first, complete)]));
+  });
+
   it("distinguishes partial counts from context-window usage and a measured zero", () => {
     assert.equal(delegatedTokens([first], [turn(first)]).status, "unavailable");
     assert.equal(delegatedTokens([], []).status, "unavailable");
