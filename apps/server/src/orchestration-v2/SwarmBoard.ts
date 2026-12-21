@@ -1,11 +1,33 @@
 import type { SwarmMessage, SwarmPeer, SwarmTokens } from "@t3tools/contracts";
 
-export function mentions(text: string, explicit: readonly string[] = []) {
+export function mentions(text: string) {
   const names = Array.from(
     text.matchAll(/(?<![a-z0-9_@-])@([a-z0-9_-]{1,24})(?![a-z0-9_-])/gi),
     (m) => m[1]!,
   );
-  return [...new Set([...names, ...explicit].map((n) => n.trim().replace(/^@/, "").toLowerCase()))];
+  return [...new Set(names.map((n) => n.toLowerCase()))];
+}
+
+export function resolveDelivery(
+  live: readonly string[],
+  author: string | undefined,
+  wake: readonly string[] = [],
+  steer: readonly string[] = [],
+) {
+  const eligible = new Set(["coordinator", ...live]);
+  if (author !== undefined) eligible.delete(author);
+  const expand = (targets: readonly string[]) => {
+    const names = new Set<string>();
+    for (const target of targets) {
+      const name = target.trim().replace(/^@/, "").toLowerCase();
+      if (name === "everyone") {
+        for (const recipient of eligible) names.add(recipient);
+      } else if (eligible.has(name)) names.add(name);
+    }
+    return names;
+  };
+  const urgent = expand(steer);
+  return { wake: [...expand(wake)].filter((name) => !urgent.has(name)), steer: [...urgent] };
 }
 
 export function alerts(peer: SwarmPeer) {
@@ -54,7 +76,6 @@ export function wakeText(
     through = row.seq;
     text += rest;
   }
-  if (more)
-    text += `\nWake excerpt limited to 11500 characters. Full remaining messages in swarm_read afterSeq=${through}.`;
+  if (more) text += `\nRead the remaining messages with swarm_read afterSeq=${through}.`;
   return { text, through, offset: nextOffset };
 }

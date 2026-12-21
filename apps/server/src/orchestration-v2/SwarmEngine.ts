@@ -21,7 +21,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import { alerts, mentions, totals, wakeText } from "./SwarmBoard.ts";
+import { alerts, mentions, resolveDelivery, totals, wakeText } from "./SwarmBoard.ts";
 import type { SwarmRequest } from "../peer/SwarmLink.ts";
 import type { McpThreadInvocationScope } from "../mcp/McpInvocationContext.ts";
 
@@ -57,7 +57,14 @@ export interface Host {
     >
   >;
   snapshot: (s: Swarm, p: SwarmPeer) => Operation<Snapshot>;
-  send: (s: Swarm, p: SwarmPeer | undefined, text: string, key: string) => Operation<void>;
+  isBusy: (s: Swarm, p: SwarmPeer | undefined) => Operation<boolean>;
+  send: (
+    s: Swarm,
+    p: SwarmPeer | undefined,
+    text: string,
+    key: string,
+    mode: "queue" | "steer",
+  ) => Operation<void>;
   stop: (s: Swarm, p: SwarmPeer) => Operation<void>;
   inspect: (s: Swarm, p: SwarmPeer) => Operation<SwarmStranded>;
   remove: (s: Swarm, p: SwarmPeer, force: boolean) => Operation<void>;
@@ -189,22 +196,41 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
   const append = Effect.fn("Swarm.append")(
     function* (
       s: Swarm,
-      input: Pick<SwarmMessage, "author" | "mentions" | "kind" | "text" | "attachments">,
+      input: Pick<SwarmMessage, "author" | "kind" | "text" | "attachments"> &
+        Pick<SwarmPost, "wake" | "steer">,
       alert = false,
     ) {
       const id = s.swarmId;
-      const message: SwarmMessage = {
+      const live =
+        input.wake?.length || input.steer?.length
+          ? yield* sql<{ name: string }>`SELECT name FROM swarm_peers WHERE swarm_id=${id}
+            AND json_extract(payload,'$.state')!='killed' ORDER BY rowid`
+          : [];
+      // The watchdog speaks under the coordinator's name but originates on the server.
+      const sender = alert && input.kind === "system" ? undefined : input.author;
+      const message = {
         ...input,
+        mentions: mentions(input.text),
+        ...resolveDelivery(
+          live.map((p) => p.name),
+          sender,
+          input.wake,
+          input.steer,
+        ),
         swarmId: id,
         id: yield* random.uuidV4(),
         createdAt: yield* now,
         seq: (yield* latest(id)) + 1,
-      };
+      } satisfies SwarmMessage;
       yield* sql`INSERT INTO swarm_messages VALUES (${id},${message.seq},${message.id},${encode(message)})`;
       if (!alert)
         yield* sql`UPDATE message_swarms SET activity=${yield* Clock.currentTimeMillis},warned=0 WHERE id=${id}`;
-      if (input.mentions.length)
-        yield* sql`UPDATE swarm_inbox SET pending=${message.seq} WHERE swarm_id=${id} AND name!=${alert ? "" : input.author} AND (${input.mentions.includes("everyone") ? 1 : 0}=1 OR name IN (SELECT value FROM json_each(${encode(input.mentions)})))`;
+      if (message.wake.length || message.steer.length) {
+        yield* sql`UPDATE swarm_inbox SET pending=${message.seq},
+          steer_seq=CASE WHEN name IN (SELECT value FROM json_each(${encode(message.steer)}))
+            THEN ${message.seq} ELSE steer_seq END
+          WHERE swarm_id=${id} AND name IN (SELECT value FROM json_each(${encode([...message.wake, ...message.steer])}))`;
+      }
       return message;
     },
     (effect) => sql.withTransaction(effect).pipe(Effect.mapError(dbFailure)),
@@ -234,6 +260,7 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
     const result = yield* page({ ...input, afterSeq: input.afterSeq ?? row?.read_seq ?? 0 });
     if (row && result.messages.length && result.nextSeq > row.read_seq) {
       yield* sql`UPDATE swarm_inbox SET read_seq=${result.nextSeq},wake_offset=0,outgoing=NULL,retry_at=0,
+          steer_seq=CASE WHEN steer_seq<=${result.nextSeq} THEN 0 ELSE steer_seq END,
           pending=CASE WHEN pending<=${result.nextSeq} THEN 0 ELSE pending END
           WHERE swarm_id=${input.swarmId} AND name=${name}`.pipe(Effect.mapError(dbFailure));
     }
@@ -255,7 +282,7 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
       yield* sql`UPDATE swarm_peers SET last_failure=${runId} WHERE thread_id=${p.threadId}`;
       yield* append(s, {
         author: p.name,
-        mentions: targets,
+        wake: targets,
         kind: "error",
         text: `${targets.map((t) => "@" + t).join(" ")} ${p.name} failed on ${p.providerInstanceId} (${p.model}, ${p.environmentId}): ${error}`,
       });
@@ -272,33 +299,48 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
         name: string;
         read_seq: number;
         pending: number;
+        steer_seq: number;
         wake_offset: number;
         retry_at: number;
         outgoing: string | null;
-      }>`SELECT name, read_seq, pending, wake_offset, retry_at, outgoing FROM swarm_inbox
+      }>`SELECT name, read_seq, pending, steer_seq, wake_offset, retry_at, outgoing FROM swarm_inbox
          WHERE swarm_id=${id} AND pending>read_seq AND retry_at<=${yield* Clock.currentTimeMillis}`.pipe(
         Effect.mapError(dbFailure),
       );
       let again = false;
       for (const row of pending) {
         const p = peers.find((peer) => peer.name === row.name);
-        if (attempted.has(row.name) || p?.state === "killed" || p?.state === "working") continue;
+        const steering = row.steer_seq > row.read_seq;
+        if (attempted.has(row.name) || p?.state === "killed") continue;
         attempted.add(row.name);
+        const busy = yield* host.isBusy(s, p).pipe(Effect.result);
+        if (busy._tag === "Success" && busy.success && !steering) continue;
         // Keep the command id and exact excerpt together across uncertain transport outcomes.
         let wake;
         if (row.outgoing !== null)
           wake = yield* decodeWake(row.outgoing).pipe(Effect.mapError(dbFailure));
         else {
           const delta = yield* page({ swarmId: id, afterSeq: row.read_seq });
+          // A retried or paged steer must leave later wakes for the end of the turn.
+          const midTurn = steering && (busy._tag === "Failure" || busy.success);
+          const rows = midTurn
+            ? delta.messages.filter((m) => m.seq <= row.steer_seq)
+            : delta.messages;
+          const more = midTurn ? delta.nextSeq < row.steer_seq : delta.hasMore;
           wake = {
-            ...wakeText(id, row.name, delta.messages, delta.hasMore, row.wake_offset),
+            ...wakeText(id, row.name, rows, more, row.wake_offset),
             key: `swarm:${id}:${row.name}:${row.pending}:${row.read_seq}:${row.wake_offset}`,
           };
           yield* sql`UPDATE swarm_inbox SET outgoing=${encode(wake)} WHERE swarm_id=${id} AND name=${row.name}`.pipe(
             Effect.mapError(dbFailure),
           );
         }
-        const outcome = yield* host.send(s, p, wake.text, wake.key).pipe(Effect.result);
+        const outcome =
+          busy._tag === "Failure"
+            ? busy
+            : yield* host
+                .send(s, p, wake.text, wake.key, steering && busy.success ? "steer" : "queue")
+                .pipe(Effect.result);
         if (outcome._tag === "Failure") {
           yield* sql`UPDATE swarm_inbox SET retry_at=${(yield* Clock.currentTimeMillis) + 10_000} WHERE swarm_id=${id} AND name=${row.name}`.pipe(
             Effect.mapError(dbFailure),
@@ -314,7 +356,6 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
               {
                 kind: "error",
                 author: "coordinator",
-                mentions: [],
                 text: outcome.failure.message,
               },
               true,
@@ -330,6 +371,7 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
                 yield* sql`UPDATE swarm_peers SET activity=${yield* Clock.currentTimeMillis},warned=0 WHERE thread_id=${p.threadId}`;
               }
               yield* sql`UPDATE swarm_inbox SET pending=CASE WHEN pending<=${through} THEN 0 ELSE pending END,
+            steer_seq=CASE WHEN steer_seq<=${through} THEN 0 ELSE steer_seq END,
             read_seq=${through},wake_offset=${offset},outgoing=NULL,retry_at=0
             WHERE swarm_id=${id} AND name=${row.name}`;
             }),
@@ -351,7 +393,8 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
       author,
       kind: "message",
       text: input.text,
-      mentions: mentions(input.text, input.mentions),
+      wake: input.wake,
+      steer: input.steer,
       attachments: input.attachments,
     });
   });
@@ -473,7 +516,7 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
             {
               kind: "system",
               author: "coordinator",
-              mentions: targets,
+              wake: targets,
               text: `${targets.map((t) => "@" + t).join(" ")} ${detail} for ${Math.floor((time - activity) / 1000)} seconds. stallTimeoutSeconds=${timeout}. 0 disables stall alerts.`,
             },
             true,
@@ -511,7 +554,8 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
       JOIN message_swarms s ON s.id=i.swarm_id
       LEFT JOIN swarm_peers p ON p.swarm_id=i.swarm_id AND p.name=i.name
       WHERE s.status='active' AND i.pending>i.read_seq AND i.retry_at<=${time}
-        AND (p.name IS NULL OR json_extract(p.payload,'$.state') IN ('waiting','error'))`.pipe(
+        AND (p.name IS NULL OR json_extract(p.payload,'$.state') IN ('waiting','error')
+          OR (i.steer_seq>i.read_seq AND json_extract(p.payload,'$.state')='working'))`.pipe(
       Effect.mapError(dbFailure),
     );
     for (const { id } of ready) yield* retry(id);
@@ -620,7 +664,6 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
                 yield* append(s, {
                   author: who,
                   kind: "system",
-                  mentions: [],
                   text: `${name} joined using ${joined.providerInstanceId} (${joined.model}).`,
                 });
               }),
@@ -636,7 +679,6 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
           yield* append(s, {
             author: who,
             kind: "system",
-            mentions: [],
             text: `${peer.name} was stopped.`,
           });
           break;
@@ -680,7 +722,6 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
                 yield* append(s, {
                   author: who,
                   kind: "system",
-                  mentions: [],
                   text: `Settled. Tokens ${encode(summary.tokens)}\n${summary.peers.map((p) => p.name + " " + p.providerInstanceId + " " + encode({ tokens: p.tokens, accountQuota: p.quota })).join("\n")}`,
                 });
               }),

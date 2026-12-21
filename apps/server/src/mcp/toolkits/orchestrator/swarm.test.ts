@@ -27,6 +27,27 @@ it("accepts explicit routes and rejects unsafe or reserved roster names", () => 
   expect(decode({ action: "configure", stallTimeoutSeconds: 0 })._tag).toBe("Some");
   expect(decode({ action: "create", stallTimeoutSeconds: -1 })._tag).toBe("None");
 });
+it("advertises explicit delivery arrays and keeps references out of swarm_post input", () => {
+  const schema = advertisedJsonSchema(tools.swarm_post);
+  expect(schema).toMatchObject({
+    required: ["swarmId", "text"],
+    properties: {
+      wake: { type: "array", items: { type: "string" } },
+      steer: { type: "array", items: { type: "string" } },
+    },
+  });
+  expect(schema.properties).not.toHaveProperty("mentions");
+  const post = Schema.decodeUnknownOption(tools.swarm_post.parametersSchema);
+  expect(post({ swarmId: "s", text: "@everyone" })).toMatchObject({
+    _tag: "Some",
+    value: { text: "@everyone" },
+  });
+  expect(
+    post({ swarmId: "s", text: "Update", wake: ["everyone"], steer: ["@busy"] }),
+  ).toMatchObject({ _tag: "Some", value: { wake: ["everyone"], steer: ["@busy"] } });
+  expect(post({ swarmId: "s", text: "Update", steer: "everyone" })._tag).toBe("None");
+});
+
 it.effect("offers the three schemas through search with no direct registration", () =>
   Effect.gen(function* () {
     const entries = Object.values(tools).map((tool) => ({

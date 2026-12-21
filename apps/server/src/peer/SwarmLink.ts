@@ -211,14 +211,18 @@ export const makeBridge = Effect.fn("SwarmLink.make")(function* (local: Local) {
       const { snapshot } = yield* exchange({ operation: "snapshot", swarm, peer });
       return snapshot ?? (yield* invalid("No linked snapshot."));
     }),
-    send: (s, p, text, key) =>
+    isBusy: (s, p) =>
       !p || p.environmentId === local.here
-        ? local.send(s, p, text, key)
+        ? local.isBusy(s, p)
+        : host.snapshot(s, p).pipe(Effect.map((snapshot) => snapshot.busy)),
+    send: (s, p, text, key, mode) =>
+      !p || p.environmentId === local.here
+        ? local.send(s, p, text, key, mode)
         : call(
             s,
             p,
             "t3_thread_send",
-            { message: text, mode: "queue", clientRequestId: key },
+            { message: text, mode, clientRequestId: key },
             OrchestratorMcpThreadSendResult,
           ),
     stop: (s, p) =>

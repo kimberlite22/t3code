@@ -142,7 +142,7 @@ export const makeLocalHost = Effect.gen(function* () {
           ? { type: "existing_worktree" as const, worktreePath: inheritedPath }
           : { type: "root" as const };
     const title = `${s.title} / ${name}`;
-    const text = `Swarm ${s.swarmId}, @${name}. Board tools: swarm_post, swarm_read, swarm_manage. @coordinator or @everyone wakes recipients.\n${s.goal ? encode(s.goal) + "\n" : ""}${brief}`;
+    const text = `Swarm ${s.swarmId}, @${name}. Board tools: swarm_post, swarm_read, swarm_manage. @name in text is a reference only. In swarm_post, wake and steer start idle recipients now. For busy recipients, wake delivers after their turn and steer delivers between tool calls. Both accept peer names, coordinator or everyone.\n${s.goal ? encode(s.goal) + "\n" : ""}${brief}`;
     const key = `swarm:${s.swarmId}:${name}`;
     const common = {
       environmentId,
@@ -255,7 +255,10 @@ export const makeLocalHost = Effect.gen(function* () {
       },
     };
   });
-  const send: Host["send"] = Effect.fn("SwarmHost.send")(function* (s, p, text, key) {
+  const isBusy: Host["isBusy"] = Effect.fn("SwarmHost.isBusy")(function* (s, p) {
+    return busy(yield* shell(p?.threadId ?? s.coordinatorThreadId));
+  });
+  const send: Host["send"] = Effect.fn("SwarmHost.send")(function* (s, p, text, key, mode) {
     const threadId = p?.threadId ?? s.coordinatorThreadId;
     const limits = yield* shell(s.coordinatorThreadId);
     yield* threads
@@ -266,7 +269,7 @@ export const makeLocalHost = Effect.gen(function* () {
         messageId: MessageId.make(key),
         text,
         attachments: [],
-        mode: "queue",
+        mode,
         createdBy: "agent",
         creationSource: "mcp",
       })
@@ -345,7 +348,7 @@ export const makeLocalHost = Effect.gen(function* () {
       return yield* invalid("Swarm checkout ownership changed. Worktree retained.");
     yield* git.removeWorktree({ cwd, path: p.worktreePath, force });
   }, Effect.mapError(asFailure));
-  return { here, base, launch, snapshot, shell, send, stop, inspect, remove };
+  return { here, base, launch, snapshot, shell, isBusy, send, stop, inspect, remove };
 });
 export const inspectWorktree = Effect.fn("SwarmHost.inspectWorktree")(function* (
   git: GitVcsDriver["Service"],

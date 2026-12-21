@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import {
   EnvironmentId,
@@ -78,12 +79,18 @@ export const SwarmPeer = Schema.Struct({
   quota: Schema.NullOr(OrchestrationV2UsageLimits),
 });
 export type SwarmPeer = typeof SwarmPeer.Type;
+// Older rows record references but have no explicit delivery lists.
+const recipients = Schema.optional(Schema.Array(Schema.String)).pipe(
+  Schema.withDecodingDefault(Effect.succeed([])),
+);
 export const SwarmMessage = Schema.Struct({
   id,
   swarmId: id,
   seq: PositiveInt,
   author: Schema.String,
   mentions: Schema.Array(Schema.String),
+  wake: recipients,
+  steer: recipients,
   kind: Schema.Literals(["message", "system", "error"]),
   text: Schema.String,
   attachments: Schema.optional(attachments),
@@ -93,9 +100,16 @@ export type SwarmMessage = typeof SwarmMessage.Type;
 export const SwarmPost = Schema.Struct({
   swarmId: id,
   text: TrimmedNonEmptyString,
-  mentions: Schema.optional(
+  wake: Schema.optional(
     Schema.Array(TrimmedNonEmptyString).annotate({
-      description: "Additional wake targets, with or without @.",
+      description:
+        "Peer names, coordinator or everyone, with or without @. Idle recipients start now. Busy recipients receive the message after their turn.",
+    }),
+  ),
+  steer: Schema.optional(
+    Schema.Array(TrimmedNonEmptyString).annotate({
+      description:
+        "Same targets as wake. Idle recipients start now. Busy recipients receive the message between tool calls. Takes precedence over wake.",
     }),
   ),
   attachments: Schema.optional(

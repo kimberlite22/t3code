@@ -427,7 +427,7 @@ export const OrchestratorSwarmToolkit = Toolkit.make(
   Tool.make("swarm_post", {
     ...swarm,
     description:
-      "Post to the swarm board. @name, @coordinator and @everyone wake other recipients with unread messages.",
+      "Post to the swarm board. @mentions in text are references only. Delivery to other members requires wake or steer.",
     parameters: SwarmPost,
     success: SwarmMessage,
   })

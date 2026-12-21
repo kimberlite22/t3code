@@ -24,11 +24,13 @@ import { ProjectService } from "../project/ProjectService.ts";
 import * as Service from "./SwarmService.ts";
 import * as Adapters from "./ProviderAdapterRegistry.ts";
 import { ClaudeProviderCapabilities } from "./Adapters/ClaudeAdapter.ts";
+import { OrchestrationEffectWorkerV2 } from "./EffectWorker.ts";
 import { ThreadManagementService } from "./ThreadManagementService.ts";
 import * as ServerConfig from "../config.ts";
 import type { McpThreadInvocationScope } from "../mcp/McpInvocationContext.ts";
 import migration from "../persistence/Migrations/174_MessageSwarms.ts";
 import deliveryMigration from "../persistence/Migrations/175_SwarmDelivery.ts";
+import steeringMigration from "../persistence/Migrations/176_SwarmSteering.ts";
 import * as Git from "../vcs/GitVcsDriver.ts";
 import { invalid, makeEngine, type Host, type Snapshot } from "./SwarmEngine.ts";
 import { branchName, holdsWorktree, inspectWorktree } from "./SwarmHost.ts";
@@ -48,7 +50,8 @@ const owner = actor("owner");
 const setup = Effect.fn("SwarmTest.setup")(function* (timeout = 600) {
   yield* migration;
   yield* deliveryMigration;
-  const sent: Array<{ name: string; text: string }> = [];
+  yield* steeringMigration;
+  const sent: Array<{ name: string; text: string; mode: "queue" | "steer" }> = [];
   const removed: string[] = [];
   const stopped: string[] = [];
   const snapshots = new Map<string, Partial<Snapshot>>();
@@ -89,9 +92,11 @@ const setup = Effect.fn("SwarmTest.setup")(function* (timeout = 600) {
         },
         ...snapshots.get(p.name),
       }),
-    send: (_, p, text) =>
+    isBusy: (_, p) =>
+      Effect.succeed(snapshots.get(p?.name ?? "coordinator")?.busy ?? p?.state === "working"),
+    send: (_, p, text, _key, mode) =>
       Effect.sync(() => {
-        sent.push({ name: p?.name ?? "coordinator", text });
+        sent.push({ name: p?.name ?? "coordinator", text, mode });
       }),
     stop: (_, p) =>
       Effect.sync(() => {
@@ -132,51 +137,215 @@ const setup = Effect.fn("SwarmTest.setup")(function* (timeout = 600) {
   return { engine, host, sent, snapshots, removed, stopped, add, finish, swarmId, messages };
 });
 const layer = Layer.merge(NodeSqlite.layer({ filename: ":memory:" }), NodeCrypto.layerSecureRandom);
+it.effect("persists unread deltas and delivers explicit wakes once the current turn finishes", () =>
+  Effect.gen(function* () {
+    const { engine, host, sent, swarmId, add, finish } = yield* setup();
+    yield* add("one");
+    yield* add("two");
+    yield* finish("one");
+    yield* finish("two");
+    const quiet = yield* engine.post("user", {
+      swarmId,
+      text: "A quiet note @ONE @one @two @coordinator @everyone @all name@email.net",
+    });
+    expect(quiet).toMatchObject({
+      mentions: ["one", "two", "coordinator", "everyone", "all"],
+      wake: [],
+      steer: [],
+    });
+    yield* engine.tick();
+    expect(sent).toHaveLength(0);
+    const first = yield* engine.post("user", {
+      swarmId,
+      text: "@ONE start",
+      wake: ["@one", "ONE"],
+    });
+    expect(first).toMatchObject({ mentions: ["one"], wake: ["one"], steer: [] });
+    expect(sent[0]?.mode).toBe("queue");
+    expect(sent[0]?.text).not.toContain("swarm_read");
+    expect(sent.map((r) => r.name)).toEqual(["one"]);
+    expect(sent[0]?.text).toContain("A quiet note");
+    yield* engine.post("user", { swarmId, text: "next", wake: ["one"] });
+    yield* engine.post("user", { swarmId, text: "@one final", wake: ["one"] });
+    expect(sent).toHaveLength(1);
+    const restarted = yield* makeEngine(host);
+    yield* restarted.reconcile(swarmId, ThreadId.make("one"));
+    expect(sent).toHaveLength(2);
+    expect(sent[1]?.mode).toBe("queue");
+    expect(sent[1]?.text).toContain("next");
+    expect(sent[1]?.text).toContain("final");
+    expect(sent[1]?.text).not.toContain("start");
+    const broadcast = yield* restarted.post(actor("one"), {
+      swarmId,
+      text: "@everyone status",
+      wake: ["@everyone"],
+    });
+    expect(broadcast.wake).toEqual(["coordinator", "two"]);
+    expect(
+      sent
+        .slice(2)
+        .map((r) => r.name)
+        .sort(),
+    ).toEqual(["coordinator", "two"]);
+    yield* restarted.manage("user", { action: "kill", name: "two", swarmId });
+    const next = yield* restarted.post("user", {
+      swarmId,
+      text: "@everyone again",
+      wake: ["everyone"],
+    });
+    expect(next.wake).toEqual(["coordinator", "one"]);
+    yield* finish("one");
+    expect(sent.filter((r) => r.name === "two")).toHaveLength(1);
+    expect(sent.filter((r) => r.name === "coordinator")).toHaveLength(2);
+    expect(
+      (yield* restarted.manage(owner, { action: "status", swarmId })).peers.map((p) => p.state),
+    ).toEqual(["working", "killed"]);
+  }).pipe(Effect.provide(layer)),
+);
+it.effect("separates references from explicit delivery and round-trips the resolved roster", () =>
+  Effect.gen(function* () {
+    const { engine, host, swarmId, add, finish, sent } = yield* setup();
+    yield* add("writer");
+    yield* add("busy");
+    yield* add("idle");
+    yield* add("gone");
+    yield* finish("idle");
+    yield* engine.manage(owner, { swarmId, action: "kill", name: "gone" });
+    const note = yield* engine.post(actor("writer"), {
+      swarmId,
+      text: "Ask @coordinator about @busy and @everyone later.",
+    });
+    expect(note.mentions).toEqual(["coordinator", "busy", "everyone"]);
+    expect(sent).toHaveLength(0);
+    const target = yield* engine.post(actor("writer"), {
+      swarmId,
+      text: "Discuss @writer, not @gone",
+      wake: ["@everyone", "busy"],
+      steer: ["@BUSY", "busy", "@writer", "gone"],
+    });
+    expect(target).toMatchObject({
+      mentions: ["writer", "gone"],
+      wake: ["coordinator", "idle"],
+      steer: ["busy"],
+    });
+    expect(sent.map(({ name, mode }) => [name, mode]).sort()).toEqual([
+      ["busy", "steer"],
+      ["coordinator", "queue"],
+      ["idle", "queue"],
+    ]);
+    expect(sent.find((m) => m.name === "busy")?.text).toContain("Ask @coordinator");
+    const resumed = yield* makeEngine(host);
+    const result = yield* resumed.read(owner, { swarmId, afterSeq: note.seq });
+    expect(result.messages).toEqual([target]);
+    const again = yield* resumed.post(actor("writer"), {
+      swarmId,
+      text: "All live recipients",
+      wake: ["everyone"],
+      steer: ["@everyone"],
+    });
+    expect(again).toMatchObject({ mentions: [], wake: [], steer: ["coordinator", "busy", "idle"] });
+    expect(sent.filter((m) => m.name === "busy").at(-1)).toMatchObject({
+      mode: "steer",
+      text: expect.stringContaining("All live recipients"),
+    });
+    expect(sent.filter((m) => m.name === "busy").at(-1)?.text).not.toContain("Discuss");
+    expect(sent.some((m) => m.name === "writer" || m.name === "gone")).toBe(false);
+    const self = yield* resumed.post(owner, {
+      swarmId,
+      text: "My own note",
+      wake: ["@coordinator"],
+      steer: ["coordinator"],
+    });
+    expect(self).toMatchObject({ wake: [], steer: [] });
+    expect(sent).toHaveLength(6);
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect(
-  "persists unread deltas, queues busy mentions and isolates silent peers and senders",
+  "steers busy coordinators, waits to wake them, and starts an idle steer target immediately",
   () =>
     Effect.gen(function* () {
-      const { engine, host, sent, swarmId, add, finish } = yield* setup();
-      yield* add("one");
-      yield* add("two");
-      yield* finish("one");
-      yield* finish("two");
-      yield* engine.post("user", { swarmId, text: "A quiet note @all name@two.net" });
-      expect(sent).toHaveLength(0);
-      const first = yield* engine.post("user", {
-        swarmId,
-        text: "@ONE start",
-        mentions: ["@one", "ONE"],
-      });
-      expect(first.mentions).toEqual(["one"]);
-      expect(sent.map((r) => r.name)).toEqual(["one"]);
-      expect(sent[0]?.text).toContain("A quiet note");
-      yield* engine.post("user", { swarmId, text: "next", mentions: ["one"] });
-      yield* engine.post("user", { swarmId, text: "@one final" });
-      expect(sent).toHaveLength(1);
-      const restarted = yield* makeEngine(host);
-      yield* restarted.reconcile(swarmId, ThreadId.make("one"));
+      const { engine, swarmId, add, finish, sent, snapshots } = yield* setup(0);
+      yield* add("reader");
+      yield* finish("reader");
+      snapshots.set("coordinator", { busy: true });
+      yield* engine.post("user", { swarmId, text: "urgent", steer: ["@coordinator", "reader"] });
+      expect(sent).toContainEqual(expect.objectContaining({ name: "reader", mode: "queue" }));
+      expect(sent).toContainEqual(expect.objectContaining({ name: "coordinator", mode: "steer" }));
+      yield* engine.post("user", { swarmId, text: "after", wake: ["coordinator", "@reader"] });
+      yield* engine.tick();
       expect(sent).toHaveLength(2);
-      expect(sent[1]?.text).toContain("next");
-      expect(sent[1]?.text).toContain("final");
-      expect(sent[1]?.text).not.toContain("start");
-      yield* restarted.post(actor("one"), { swarmId, text: "@everyone status" });
-      expect(
-        sent
-          .slice(2)
-          .map((r) => r.name)
-          .sort(),
-      ).toEqual(["coordinator", "two"]);
-      yield* restarted.manage("user", { action: "kill", name: "two", swarmId });
-      yield* restarted.post("user", { swarmId, text: "@everyone again" });
-      yield* finish("one");
-      expect(sent.filter((r) => r.name === "two")).toHaveLength(1);
-      expect(sent.filter((r) => r.name === "coordinator")).toHaveLength(2);
-      expect(
-        (yield* restarted.manage(owner, { action: "status", swarmId })).peers.map((p) => p.state),
-      ).toEqual(["working", "killed"]);
+      snapshots.set("coordinator", { busy: false });
+      yield* engine.tick();
+      yield* finish("reader");
+      expect(sent.slice(2).map((m) => m.mode)).toEqual(["queue", "queue"]);
+      for (const item of sent.slice(2)) {
+        expect(item.text).toContain("after");
+        expect(item.text).not.toContain("urgent");
+      }
     }).pipe(Effect.provide(layer)),
 );
+
+it.effect(
+  "retries a failed steer with the original key, then keeps a later wake for the next turn",
+  () =>
+    Effect.gen(function* () {
+      const { engine, host, swarmId, add, sent, snapshots } = yield* setup(0);
+      yield* add("worker");
+      snapshots.set("worker", { busy: true });
+      const attempts: { key: string; text: string; mode: string }[] = [];
+      const send = host.send;
+      host.send = (s, p, text, key, mode) => {
+        if (p) attempts.push({ key, text, mode });
+        if (p && attempts.length === 1) return Effect.fail(invalid("temporary failure"));
+        return send(s, p, text, key, mode);
+      };
+      const urgent = yield* engine.post("user", { swarmId, text: "urgent", steer: ["worker"] });
+      expect(attempts[0]?.mode).toBe("steer");
+      expect((yield* engine.details(swarmId)).peers[0]?.lastReadSeq).toBe(0);
+      yield* engine.post("user", { swarmId, text: "next turn", wake: ["worker"] });
+      const resumed = yield* makeEngine(host);
+      yield* TestClock.adjust("10 seconds");
+      yield* resumed.tick();
+      yield* resumed.tick();
+      expect(attempts).toHaveLength(2);
+      expect(attempts[1]).toEqual(attempts[0]);
+      expect((yield* resumed.details(swarmId)).peers[0]?.lastReadSeq).toBe(urgent.seq);
+      snapshots.set("worker", { busy: false });
+      yield* resumed.reconcile(swarmId, ThreadId.make("worker"));
+      expect(sent.at(-1)).toMatchObject({
+        name: "worker",
+        mode: "queue",
+        text: expect.stringContaining("next turn"),
+      });
+      expect(sent.at(-1)?.text).not.toContain("urgent");
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect("continues a truncated steer while busy without steering a subsequent wake", () =>
+  Effect.gen(function* () {
+    const { engine, host, swarmId, add, sent } = yield* setup(0);
+    yield* add("busy");
+    yield* engine.read(actor("busy"), { swarmId });
+    const urgent = yield* engine.post("user", {
+      swarmId,
+      text: "begin " + "z".repeat(14000) + " end",
+      steer: ["busy"],
+    });
+    expect(sent[0]).toMatchObject({ mode: "steer", text: expect.stringContaining("swarm_read") });
+    const resumed = yield* makeEngine(host);
+    yield* resumed.post("user", { swarmId, text: "later", wake: ["busy"] });
+    yield* resumed.tick();
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toMatchObject({ mode: "steer", text: expect.stringContaining(" end") });
+    expect(sent[1]?.text).not.toContain("later");
+    expect(sent[1]?.text).not.toContain("swarm_read");
+    expect((yield* resumed.details(swarmId)).peers[0]?.lastReadSeq).toBe(urgent.seq);
+    yield* resumed.reconcile(swarmId, ThreadId.make("busy"));
+    expect(sent[2]).toMatchObject({ mode: "queue", text: expect.stringContaining("later") });
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect(
   "refuses impersonation and duplicate peers, orders concurrent posts and preserves oversized rows for reading",
   () =>
@@ -192,9 +361,15 @@ it.effect(
         concurrency: "unbounded",
       });
       const text = "@reader " + "x".repeat(17000);
-      yield* engine.post("user", { swarmId, text, attachments: [{ commit: "abcdef0" }] });
+      yield* engine.post("user", {
+        swarmId,
+        text,
+        wake: ["reader"],
+        attachments: [{ commit: "abcdef0" }],
+      });
       expect(sent[0]?.text.length).toBeLessThan(12000);
-      expect(sent[0]?.text).toContain("swarm_read");
+      expect(sent[0]?.text).toContain("Read the remaining messages with swarm_read afterSeq=4.");
+      expect(sent[0]?.text).not.toContain("11500");
       const page = yield* engine.read(actor("reader"), { swarmId });
       expect(page.messages.map((m) => m.text)).toEqual([text]);
       expect((yield* engine.page({ swarmId })).messages.map((m) => m.seq)).toEqual([1, 2, 3, 4, 5]);
@@ -216,6 +391,8 @@ it.effect(
       expect(errors).toHaveLength(1);
       expect(errors[0]).toMatchObject({
         mentions: ["coordinator", "lead"],
+        wake: ["coordinator", "lead"],
+        steer: [],
         text: expect.stringMatching(/worker.*account2.*reviewer.*Quota exhausted/),
       });
       expect(sent.map((s) => s.name).sort()).toEqual(["coordinator", "lead"]);
@@ -225,7 +402,11 @@ it.effect(
       });
       snapshots.set("lead", { failure: "Provider crashed" });
       yield* finish("lead");
-      expect((yield* messages()).at(-1)?.mentions).toEqual(["coordinator"]);
+      expect((yield* messages()).at(-1)).toMatchObject({
+        mentions: ["coordinator"],
+        wake: ["coordinator"],
+        steer: [],
+      });
     }).pipe(Effect.provide(layer)),
 );
 it.effect(
@@ -268,7 +449,12 @@ it.effect(
       yield* engine.tick();
       yield* engine.tick();
       expect(sent.map((s) => s.name).sort()).toEqual(["coordinator", "lead"]);
-      expect((yield* messages()).at(-1)?.text).toContain("stallTimeoutSeconds=5");
+      expect((yield* messages()).at(-1)).toMatchObject({
+        kind: "system",
+        wake: ["coordinator", "lead"],
+        steer: [],
+        text: expect.stringContaining("stallTimeoutSeconds=5"),
+      });
       yield* engine.activity(ThreadId.make("stuck"), yield* Clock.currentTimeMillis);
       yield* TestClock.adjust("5 seconds");
       yield* engine.tick();
@@ -282,7 +468,11 @@ it.effect(
       yield* engine.tick();
       yield* engine.tick();
       expect(sent.filter((s) => s.name === "coordinator")).toHaveLength(3);
-      expect((yield* messages()).at(-1)?.text).toContain("No peers");
+      expect((yield* messages()).at(-1)).toMatchObject({
+        wake: ["coordinator"],
+        steer: [],
+        text: expect.stringContaining("No peers"),
+      });
       yield* engine.post("user", { swarmId, text: "another episode" });
       yield* TestClock.adjust("5 seconds");
       yield* engine.tick();
@@ -306,14 +496,18 @@ it.effect(
       yield* finish("worker");
       const attempts: { key: string; text: string }[] = [];
       const send = host.send;
-      host.send = (s, p, text, key) => {
-        if (!p) return send(s, p, text, key);
+      host.send = (s, p, text, key, mode) => {
+        if (!p) return send(s, p, text, key, mode);
         attempts.push({ key, text });
         return attempts.length === 1
           ? Effect.fail(invalid("delivery uncertain"))
-          : send(s, p, text, key);
+          : send(s, p, text, key, mode);
       };
-      const trigger = yield* engine.post("user", { swarmId, text: "@worker check this" });
+      const trigger = yield* engine.post("user", {
+        swarmId,
+        text: "@worker check this",
+        wake: ["worker"],
+      });
       expect((yield* engine.details(swarmId)).peers[0]).toMatchObject({
         state: "error",
         lastReadSeq: 0,
@@ -342,14 +536,18 @@ it.effect(
       const { engine, host, swarmId, add, finish, sent } = yield* setup(0);
       const keys: string[] = [];
       const send = host.send;
-      host.send = (s, p, text, key) => {
+      host.send = (s, p, text, key, mode) => {
         keys.push(key);
-        return send(s, p, text, key);
+        return send(s, p, text, key, mode);
       };
       yield* add("reader");
       yield* finish("reader");
       for (let n = 1; n < 50; n++) yield* engine.post("user", { swarmId, text: "note " + n });
-      yield* engine.post("user", { swarmId, text: "@reader @coordinator oldest mention" });
+      yield* engine.post("user", {
+        swarmId,
+        text: "@reader @coordinator oldest mention",
+        wake: ["reader", "coordinator"],
+      });
       expect(sent).toHaveLength(2);
       expect(sent.every((s) => !s.text.includes("oldest mention"))).toBe(true);
       yield* engine.tick();
@@ -366,6 +564,7 @@ it.effect(
       const oversized = yield* engine.post("user", {
         swarmId,
         text: "first part " + "x".repeat(15000) + " @reader last part",
+        wake: ["reader"],
       });
       expect(sent[4]?.text).toContain("first part");
       expect(sent[4]?.text).not.toContain("last part");
@@ -379,6 +578,30 @@ it.effect(
       expect(sent).toHaveLength(6);
       expect(new Set(keys).size).toBe(6);
     }).pipe(Effect.provide(layer)),
+);
+
+it.effect("an idle recipient starts a new turn when a failed steer is retried", () =>
+  Effect.gen(function* () {
+    const { engine, host, swarmId, add, sent, snapshots } = yield* setup(0);
+    yield* add("recipient");
+    const send = host.send;
+    const modes: string[] = [];
+    host.send = (s, p, text, key, mode) => {
+      if (p) modes.push(mode);
+      if (p && modes.length === 1) return Effect.fail(invalid("turn ended"));
+      return send(s, p, text, key, mode);
+    };
+    yield* engine.post("user", { swarmId, text: "important", steer: ["recipient"] });
+    snapshots.set("recipient", { busy: false });
+    yield* TestClock.adjust("10 seconds");
+    yield* engine.tick();
+    expect(modes).toEqual(["steer", "queue"]);
+    expect(sent.at(-1)).toMatchObject({
+      name: "recipient",
+      mode: "queue",
+      text: expect.stringContaining("important"),
+    });
+  }).pipe(Effect.provide(layer)),
 );
 
 it.effect("an unwakeable coordinator does not rearm the quiet watchdog or flood the board", () =>
@@ -483,7 +706,10 @@ it.effect("replays linked post and read replies across transport loss and an own
     const peer = (yield* add("remote")).peers[0]!;
     const post = {
       id: "post",
-      command: { type: "post", input: { swarmId, text: "@coordinator only once" } },
+      command: {
+        type: "post",
+        input: { swarmId, text: "@coordinator only once", wake: ["coordinator"] },
+      },
     } as const;
     const original = yield* engine.linkedRequest(peer, post);
     const resumed = yield* makeEngine(host);
@@ -558,7 +784,7 @@ it.live(
 );
 
 it.live(
-  "launches a peer through ThreadLaunchService from the pinned commit after main advances",
+  "launches from the pinned commit and sends a mid-turn board update through the provider steer path",
   () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -566,14 +792,29 @@ it.live(
       const driver = ProviderDriverKind.make("claudeAgent");
       const instanceId = ProviderInstanceId.make("claudeAgent");
       const model = "reviewer";
-      const adapter = Support.makeScriptedProviderAdapter({
+      const turns: Support.ScriptedStartedTurn[] = [];
+      const steered: string[] = [];
+      const scripted = Support.makeScriptedProviderAdapter({
         driver,
         instanceId,
         model,
         cwd,
         capabilities: ClaudeProviderCapabilities,
-        turns: [],
+        turns,
       });
+      const adapter: typeof scripted = {
+        ...scripted,
+        openSession: (input) =>
+          scripted.openSession(input).pipe(
+            Effect.map((session) => ({
+              ...session,
+              steerTurn: ({ message }) =>
+                Effect.sync(() => {
+                  steered.push(message.text);
+                }),
+            })),
+          ),
+      };
       const services = Service.layer.pipe(
         Layer.provideMerge(
           Support.makeMcpTestBaseLayer({
@@ -659,6 +900,30 @@ it.live(
         expect((yield* git.resolveCommit({ cwd, revision: "HEAD" })).commitSha).not.toBe(
           swarm.baseCommit,
         );
+
+        const worker = yield* OrchestrationEffectWorkerV2;
+        yield* worker.drain();
+        yield* threads.streamStoredEventsFrom({ threadId, afterSequence: 0 }).pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "provider-turn.updated" && event.payload.status === "running",
+          ),
+          Stream.runHead,
+        );
+        const swarmId = swarm.swarmId;
+        yield* service.post("user", { swarmId, text: "A reference to @dev." });
+        yield* worker.drain();
+        expect(steered).toEqual([]);
+        yield* service.post("user", { swarmId, text: "Urgent board update", steer: ["dev"] });
+        yield* worker.drain();
+        expect(steered).toHaveLength(1);
+        expect(steered[0]).toContain("A reference to @dev.");
+        expect(steered[0]).toContain("Urgent board update");
+        yield* service.post("user", { swarmId, text: "After your turn", wake: ["dev"] });
+        yield* worker.drain();
+        expect(steered).toHaveLength(1);
+        expect(turns).toHaveLength(1);
+        expect((yield* threads.getThreadRecords(threadId, ["runs"])).runs).toHaveLength(1);
       }).pipe(Effect.provide(services));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
