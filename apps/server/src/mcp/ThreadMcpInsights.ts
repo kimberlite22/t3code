@@ -5,6 +5,7 @@ import {
   type ThreadMcpCatalogEntry,
   type ThreadMcpInsights,
 } from "@t3tools/contracts";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -12,7 +13,6 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { catalogEntry, parseMcpName } from "./McpFootprint.ts";
 import { listAgentTools } from "./resolveAgentTools.ts";
@@ -53,7 +53,10 @@ export function summarizeMcp(
   const known = [...entries.keys()];
   const totals = new Map<string, ReturnType<typeof activity>>();
   const tools = new Map<string, Map<string, ReturnType<typeof activity>>>();
-  for (const row of new Map(rows.map((row) => [row.id, row])).values()) {
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
     const call =
       row.server && row.tool
         ? { server: row.server, tool: row.tool }
@@ -106,15 +109,16 @@ export const make = Effect.gen(function* () {
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const settings = yield* ServerSettings.ServerSettingsService;
-  const registry = yield* ProviderRegistry.ProviderRegistry;
+  const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
 
   return Effect.fn("ThreadMcpInsights.read")(
     function* ({ threadId }: { threadId: ThreadId }) {
       const { thread, providerThreads } = yield* threads.getThreadRecords(threadId, [
         "providerThreads",
       ]);
+      const current = yield* settings.getSettings;
       const configured = listAgentTools({
-        settings: yield* settings.getSettings,
+        settings: current,
         projectId: thread.projectId,
         overrides: thread.toolOverrides,
         providers: [],
@@ -122,16 +126,13 @@ export const make = Effect.gen(function* () {
       const active = providerThreads.find(
         (provider) => provider.id === thread.activeProviderThreadId,
       );
-      const provider = (yield* registry.getProviders).find(
-        (candidate) =>
-          candidate.instanceId === (active?.providerInstanceId ?? thread.providerInstanceId),
+      const instanceId = active?.providerInstanceId ?? thread.providerInstanceId;
+      const failures = (yield* mcpSessions.startupFailures).filter(
+        (failure) =>
+          failure.instanceId === instanceId &&
+          (failure.projectId === null || failure.projectId === thread.projectId) &&
+          (!failure.signIn || failure.signIn.threadId === threadId),
       );
-      const failures =
-        provider?.mcpStartupFailures?.filter(
-          (failure) =>
-            (failure.projectId === null || failure.projectId === thread.projectId) &&
-            (!failure.signIn || failure.signIn.threadId === threadId),
-        ) ?? [];
       const runtime = active?.providerSessionId
         ? Option.getOrUndefined(yield* sessions.get(active.providerSessionId))
         : undefined;
@@ -150,7 +151,11 @@ export const make = Effect.gen(function* () {
       return {
         checkedAt: yield* Clock.currentTimeMillis,
         discovery: live.discovery,
-        servers: summarizeMcp(configured, failures, live.catalog, rows),
+        servers: summarizeMcp(configured, failures, live.catalog, rows).map((server) =>
+          server.enabled === null && current.disabledAgentMcpServers.includes(server.name)
+            ? { ...server, enabled: false }
+            : server,
+        ),
       } satisfies ThreadMcpInsights;
     },
     Effect.mapError(

@@ -17648,7 +17648,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   : status === "pending"
                     ? "starting"
                     : status,
-                tools?.map(({ name }) => ({ name })),
+                tools?.length,
               ),
             );
           }),

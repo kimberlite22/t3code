@@ -1,11 +1,11 @@
 import type { ThreadMcpInsights } from "@t3tools/contracts";
+import type { AsyncResult, Atom } from "effect/reactivity";
 import { T, useGT, Var } from "gt-react";
 import { CableIcon, ChevronRightIcon, RefreshCwIcon } from "lucide-react";
 import { Fragment, useId, useState } from "react";
 
 import { formatBytes } from "../../lib/formatBytes";
 import { useEnvironmentQuery } from "../../state/query";
-import type { AsyncResult, Atom } from "effect/reactivity";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../ui/table";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -42,7 +42,9 @@ function ServerRow({ server }: { server: Server }) {
       <CollapsibleTrigger render={<ThreadDetailsControl multiline />} className="group/server">
         <span className="grid min-w-0 flex-1 gap-1">
           <span className="flex items-baseline justify-between gap-2">
-            <span className="truncate">{server.name}</span>
+            <span className="min-w-0 text-start whitespace-normal [overflow-wrap:anywhere]">
+              {server.name}
+            </span>
             <span className="shrink-0 text-xs font-normal">{status}</span>
           </span>
           <span className="flex flex-wrap justify-between gap-x-2 text-xs font-normal tabular-nums">
@@ -173,11 +175,17 @@ export function ThreadDetailsMcp({
           <span>MCP</span>
           <span className="ms-auto flex gap-2 text-xs font-normal tabular-nums">
             {data?.discovery === "live" ? (
-              <T>
-                <Var>{active}</Var> active
-              </T>
+              <span>
+                <T>
+                  <Var>{active}</Var> active
+                </T>
+              </span>
             ) : null}
-            {calls !== undefined ? <CallCount count={calls} /> : null}
+            {calls !== undefined ? (
+              <span>
+                <CallCount count={calls} />
+              </span>
+            ) : null}
           </span>
           <ChevronRightIcon aria-hidden className="group-aria-expanded/mcp:rotate-90" />
         </CollapsibleTrigger>

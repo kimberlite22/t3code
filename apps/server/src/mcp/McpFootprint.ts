@@ -18,6 +18,7 @@ export function mcpCall(
 
 export function parseMcpName(name: string, servers: readonly string[]) {
   const claude = name.startsWith("mcp__");
+  if (!claude && !name.includes(".")) return undefined;
   let matched: { server: string; tool: string } | undefined;
   for (const server of servers) {
     const prefix = claude ? claudeMcpToolPrefix(server) : server + ".";
@@ -30,6 +31,7 @@ export function parseMcpName(name: string, servers: readonly string[]) {
     }
   }
   if (matched) return matched;
+  if (!/^[\w.-]+$/u.test(name)) return undefined;
   const parts = claude ? /^mcp__(.+?)__(.+)$/u.exec(name) : /^([^.]+)\.(.+)$/u.exec(name);
   return parts?.[1] && parts[2] ? { server: parts[1], tool: parts[2] } : undefined;
 }
@@ -38,6 +40,7 @@ export function catalogEntry(
   name: string,
   status: ThreadMcpCatalogEntry["status"],
   tools:
+    | number
     | readonly {
         readonly name: string;
         readonly description?: string | null;
@@ -46,7 +49,7 @@ export function catalogEntry(
     | undefined,
   toolsFailed = false,
 ): ThreadMcpCatalogEntry {
-  const definitions = toolsFailed ? undefined : tools;
+  const definitions = toolsFailed || typeof tools === "number" ? undefined : tools;
   const definitionBytes = definitions?.every((tool) => tool.inputSchema != null)
     ? definitions.reduce(
         (total, { name, description, inputSchema }) =>
@@ -57,7 +60,7 @@ export function catalogEntry(
   return {
     name,
     status,
-    toolCount: definitions?.length ?? null,
+    toolCount: typeof tools === "number" ? tools : (definitions?.length ?? null),
     definitionBytes,
     estimatedDefinitionTokens: definitionBytes === null ? null : Math.ceil(definitionBytes / 4),
     discoveryError: toolsFailed ? "tools" : status === "failed" ? "startup" : null,

@@ -5354,7 +5354,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                       item.server,
                       item.tool,
                       item.arguments,
-                      item.error ?? item.result,
+                      item.error && item.result
+                        ? { error: item.error, result: item.result }
+                        : (item.error ?? item.result),
                       item.error != null || item.status === "failed",
                     )
                   : null,

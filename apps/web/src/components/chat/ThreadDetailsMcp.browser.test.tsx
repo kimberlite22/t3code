@@ -51,7 +51,7 @@ it("loads MCP only on expansion, drills into tool costs and refreshes the thread
   const region = screen.getByRole("region", { name: "MCP" });
   if (import.meta.env.VITE_MCP_SCREENSHOT) await region.screenshot();
   await screen.getByRole("button", { name: "MCP" }).click();
-  await expect.element(screen.getByText("1 active")).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "MCP 1 active 3 calls" })).toBeVisible();
   await expect.element(screen.getByText("Disabled")).toBeVisible();
   await screen.getByRole("button", { name: /github/ }).click();
   await expect
@@ -59,7 +59,7 @@ it("loads MCP only on expansion, drills into tool costs and refreshes the thread
     .toHaveTextContent("list_pull_requests");
   await expect.element(screen.getByText("150 B")).toBeVisible();
   await expect.element(screen.getByText("850 B")).toBeVisible();
-  await expect.element(screen.getByText("~250 tokens")).toBeVisible();
+  await expect.element(region).toHaveTextContent("~250 tokens");
   if (import.meta.env.VITE_MCP_SCREENSHOT) await region.screenshot();
   readCatalog.mockReturnValue({ ...data, servers: [] });
   await screen.getByRole("button", { name: "Refresh" }).click();
