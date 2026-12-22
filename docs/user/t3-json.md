@@ -63,7 +63,7 @@ Add `"$schema": "https://t3.codes/schema/t3.json"` for editor autocomplete and v
 
 ## Project actions (`scripts`)
 
-Import `t3.json` scripts or define local actions in **Settings → Projects → Actions** (run them from the command palette, [keybindings](./keybindings.md) via `script.<id>.run`, or the thread details card once **Project scripts** is shown there).
+Import `t3.json` scripts or define local actions in **Settings → Projects → Actions** (run them from the thread details card or [keybindings](./keybindings.md) via `script.<id>.run`).
 
 | Field                 | Description                                                                                                                                                                                   |
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
