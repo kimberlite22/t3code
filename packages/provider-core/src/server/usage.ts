@@ -148,6 +148,8 @@ export type ProviderUsageReader<Config, R> =
   | (ProviderUsageRateModel & {
       readonly kind: "scan";
       readonly provider: UsageProviderKind;
+      /** Set when records come from this computer and name the session of the thread they belong to. */
+      readonly savesSessions?: true;
       /** Fails only when the whole usage read cannot go on; an unreadable source is a status. */
       readonly scan: (
         input: ProviderUsageScanInput<Config>,

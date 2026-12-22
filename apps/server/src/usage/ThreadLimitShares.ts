@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts";
 import type { UsageRecord } from "@t3tools/provider-core/server/usage";
 import { sumTurnTokens } from "@t3tools/shared/turnTokens";
+import { antigravityWindowLimitsModel } from "@t3tools/shared/usageLimits";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -35,6 +36,9 @@ const LOOKBACK_DAYS = 14;
 const NEEDED_PERCENTAGE_POINTS = 3;
 // Providers recompute a window's reset on each read, which moves it by seconds.
 const RESET_TOLERANCE_MS = 10 * 60_000;
+// Antigravity's readings waver by over a point both ways. Counting only the way up would make every
+// point look cheaper than it is; a larger drop is a reset.
+const WAVERING_PERCENTAGE_POINTS = 2;
 // Clients read the answer again after every turn, and a few threads have thousands of them.
 const LISTED_TURNS = 500;
 const PROMPT_LENGTH = 300;
@@ -95,8 +99,9 @@ function runCost(run: AccountRun, rates: RateTable): Cost | null {
   return { cached, newInput, output, total: cached + newInput + output + otherCost };
 }
 
-const counts = (window: Pick<Window, "modelIds">, run: AccountRun) =>
-  window.modelIds === undefined || window.modelIds.includes(run.model);
+const counts = (window: Pick<Window, "id" | "modelIds">, run: AccountRun) =>
+  (window.modelIds === undefined || window.modelIds.includes(run.model)) &&
+  antigravityWindowLimitsModel(window, run.model);
 
 /** Limit movement on one account, and what the turns running meanwhile cost. */
 function observeWindow(
@@ -120,7 +125,7 @@ function observeWindow(
     const from = series[index - 1];
     if (
       from === undefined ||
-      to.used < from.used ||
+      to.used < from.used - WAVERING_PERCENTAGE_POINTS ||
       Math.abs(to.resetAt - from.resetAt) > RESET_TOLERANCE_MS
     )
       continue;
@@ -430,21 +435,36 @@ export const make = Effect.gen(function* () {
       .sort((a, b) => a.startedAt - b.startedAt);
     if (unread.length === 0) return recovered;
     const sessions = new Map(
-      (yield* sql<{ readonly id: string; readonly sessionId: string | null }>`
+      (yield* sql<{
+        readonly id: string;
+        readonly driver: string | null;
+        readonly sessionId: string | null;
+      }>`
         SELECT provider_thread_id AS id,
+          json_extract(payload_json, '$.nativeThreadRef.driver') AS driver,
           json_extract(payload_json, '$.nativeThreadRef.nativeId') AS sessionId
         FROM orchestration_v2_projection_provider_threads
         WHERE provider_thread_id IN ${sql.in([
           ...new Set(unread.flatMap((run) => run.providerThreadId ?? [])),
         ])}
-      `).map((row) => [row.id, row.sessionId]),
+      `).map((row) => [row.id, row]),
     );
-    const waiting = Map.groupBy(unread, (run) => sessions.get(run.providerThreadId ?? "") ?? "");
+    const waiting = Map.groupBy(
+      unread,
+      (run) => sessions.get(run.providerThreadId ?? "")?.sessionId ?? "",
+    );
     waiting.delete("");
     const records =
       waiting.size === 0
         ? []
-        : yield* usage.readSessions(new Set(waiting.keys()), unread[0]!.startedAt);
+        : yield* usage.readSessions(
+            new Map(
+              [...sessions.values()].flatMap(({ sessionId, driver }) =>
+                sessionId === null || driver === null ? [] : [[sessionId, driver] as const],
+              ),
+            ),
+            unread[0]!.startedAt,
+          );
     const found = new Map(unread.map((run) => [run.id, [] as UsageRecord[]]));
     for (const record of records) {
       const queue = waiting.get(record.sessionId)!;

@@ -9,7 +9,6 @@ import {
 } from "@t3tools/contracts";
 import {
   type LimitPace,
-  type LimitPoolMember,
   type LimitPoolWindow,
   paceOf,
   paceRemainingPercent,
@@ -36,7 +35,6 @@ import { providerClients } from "../settings/providerDriverMeta";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { UsageAccessDialog } from "../usage/UsageAccessDialog";
-import { AccountChip, accountInitials } from "../usage/UsageLimitsPooled";
 import { readUsagePagePreferences, saveUsagePagePreferences } from "../usage/usagePagePreferences";
 import { formatContextWindowCompactionMessage } from "./compaction.logic";
 import { THREAD_DETAILS_PANEL_HEADING_CLASS } from "./threadDetailsPanelStyles";
@@ -101,6 +99,7 @@ export function ThreadDetailsUsage({
   const notice = limits && limitsNotice(limits, m);
   const windows =
     resolved?.kind === "pool" ? resolved.windows : notice ? [] : (limits?.windows ?? []);
+  // Weekly limits stay on the Usage page.
   const rows = [
     ...windows.map((window) => ({
       key: `${window.kind}:${window.id}`,
@@ -109,11 +108,11 @@ export function ThreadDetailsUsage({
       driver: "members" in window ? window.members[0]?.account.driver : provider?.driver,
     })),
     ...quotas.map((quota) => ({ ...quota, driver: provider?.driver })),
-  ];
+  ].filter(({ window }) => window.kind !== "weekly");
   const groups = Object.entries(
     groupBy(rows, ({ driver, accountLabel }) => JSON.stringify([driver, accountLabel])),
   );
-  if (!resolved && quotas.length === 0) return null;
+  if (rows.length === 0 && !notice && !limits?.needsUsageAccess) return null;
 
   return (
     <ThreadDetailsSection
@@ -167,21 +166,16 @@ export function ThreadDetailsUsage({
                 </h3>
                 <span className="truncate">{name}</span>
               </div>
-              {group.flatMap(({ key, window }) => {
-                const reading = limitReading(window, now, showUsed);
-                const props = { anchor: limitsRef, now, showUsed, accountLabel };
-                if (!reading.weeklyMembers) {
-                  return <LimitRow key={key} {...props} reading={reading} />;
-                }
-                return reading.weeklyMembers.map((member) => (
-                  <LimitRow
-                    key={JSON.stringify([key, member.account.key])}
-                    {...props}
-                    member={member}
-                    reading={limitReading(member.window, now, showUsed)}
-                  />
-                ));
-              })}
+              {group.map(({ key, window }) => (
+                <LimitRow
+                  key={key}
+                  anchor={limitsRef}
+                  now={now}
+                  showUsed={showUsed}
+                  accountLabel={accountLabel}
+                  reading={limitReading(window, now, showUsed)}
+                />
+              ))}
             </div>
           );
         })}
@@ -314,16 +308,7 @@ function limitReading(
   showUsed: boolean,
 ) {
   const pool = "members" in window ? window : null;
-  const weeklyMembers =
-    pool?.kind === "weekly" && pool.columns.length > 1
-      ? pool.columns.filter((column) => column.window !== null)
-      : null;
-  let left = pool ? pool.remainingPercent : remainingPercent(window);
-  if (weeklyMembers) {
-    // The Usage page weights some plans by capacity. Here each reporting account counts once.
-    const used = weeklyMembers.reduce((sum, member) => sum + member.window.usedPercent, 0);
-    left = Math.round(100 - used / weeklyMembers.length);
-  }
+  const left = pool ? pool.remainingPercent : remainingPercent(window);
   const displayed = usageLimitDisplayPercent(left, showUsed);
   const pace = pool ? pool.pace : paceOf(window, now);
   const timeLeft = pool ? pool.paceRemainingPercent : paceRemainingPercent(window, now);
@@ -333,7 +318,7 @@ function limitReading(
   const ahead =
     pace === "ahead" && left > 0 && untilReset !== null && left < untilReset && untilReset < 100;
   const tone = limitTone(left, ahead);
-  return { window, pool, weeklyMembers, left, displayed, pace, timeLeft, next, tone };
+  return { window, pool, left, displayed, pace, timeLeft, next, tone };
 }
 
 function limitValueColor(tone: UsageTone) {
@@ -347,14 +332,12 @@ function limitValueColor(tone: UsageTone) {
 function LimitRow({
   anchor,
   reading,
-  member,
   now,
   accountLabel,
   showUsed,
 }: {
   readonly anchor: RefObject<HTMLDivElement | null>;
   readonly reading: ReturnType<typeof limitReading>;
-  readonly member?: LimitPoolMember;
   readonly now: number;
   readonly accountLabel: string | undefined;
   readonly showUsed: boolean;
@@ -364,10 +347,7 @@ function LimitRow({
   const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
   const { window, pool, left, displayed, pace, timeLeft, next, tone } = reading;
   const accounts = pool?.members.length ?? 1;
-  const from = member ? poolSources({ members: [member] }) : pool && poolSources(pool);
-  const name = member?.account.displayName ?? member?.account.email;
-  const chip = name?.includes("@") ? name : null;
-  const identity = chip ? gt`Account ${{ initials: accountInitials(chip) }}` : name;
+  const from = pool && poolSources(pool);
   const sourceLabels = from
     ? [...from.hubs, ...(from.signedIn ? [gt`Signed-in accounts`] : [])]
     : [];
@@ -391,8 +371,7 @@ function LimitRow({
       : null,
     sourceLabels.length > 0 ? gt`From ${{ sources: sourceLabels.join(", ") }}` : null,
   ].filter((detail) => detail !== null);
-  const account = identity || accountLabel;
-  const details = account ? [account, ...timing] : timing;
+  const details = accountLabel ? [accountLabel, ...timing] : timing;
   const title = showUsed
     ? accounts > 1
       ? gt`${{ label: window.label }}: ${{ used: displayed }}% used across ${{ accounts }} accounts`
@@ -412,7 +391,7 @@ function LimitRow({
             aria-label={[
               accounts > 1 ? title : gt`${{ label: window.label }}: ${{ value: ariaValue }}`,
               ...timing,
-              ...(account ? [account] : []),
+              ...(accountLabel ? [accountLabel] : []),
             ].join(". ")}
             className="flex flex-col gap-1.5 rounded-md px-2.5 py-1.5 outline-none hover:bg-black/[0.035] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-black/[0.035] dark:hover:bg-white/[0.08] dark:data-popup-open:bg-white/[0.08]"
           />
@@ -421,7 +400,6 @@ function LimitRow({
         <span className="flex items-baseline justify-between gap-3 text-xs text-foreground/75">
           <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
             <span className="text-foreground">{window.label}</span>
-            {chip ? <AccountChip email={chip} /> : name ? <span>{name}</span> : null}
             {reset ? <span>{gt`resets in ${{ duration: reset.duration }}`}</span> : null}
           </span>
           <span className={cn("shrink-0 text-sm font-medium tabular-nums", limitValueColor(tone))}>

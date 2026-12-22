@@ -57,13 +57,12 @@ const run = (
         },
   limits,
 });
-const rates = parseRateTable({
-  model: {
-    input_cost_per_token: 1,
-    output_cost_per_token: 5,
-    cache_read_input_token_cost: 0.1,
-  },
-});
+const rate = {
+  input_cost_per_token: 1,
+  output_cost_per_token: 5,
+  cache_read_input_token_cost: 0.1,
+};
+const rates = parseRateTable({ model: rate, "claude-model": rate, "gemini-model": rate });
 const estimate = (runs: readonly AccountRun[]) =>
   estimateLimitShares({
     threadId: "mine",
@@ -111,6 +110,31 @@ it("learns only while every running turn has a token count and the window stays 
     .accounts[0]!.windows;
   assert.equal(early!.observedPercentagePoints, 2);
   assert.isNull(early!.share);
+
+  // Antigravity's readings waver, so 14% to 13% takes back what 10% to 14% had too much.
+  const [wavering] = estimate([
+    run("a", "mine", [0, 30], 10_000, [reading(0, 10), reading(10, 14), reading(20, 13)]),
+    run("b", "mine", [30, 40], 10_000, [reading(40, 16)]),
+  ]).accounts[0]!.windows;
+  assert.equal(wavering!.observedPercentagePoints, 6);
+});
+
+it("counts a turn only towards the limit of its own model family", () => {
+  const limits = (at: number, gemini: number, others: number) => ({
+    checkedAt: iso(at),
+    windows: [
+      { ...reading(at, gemini).windows[0]!, id: "gemini-weekly" },
+      { ...reading(at, others).windows[0]!, id: "3p-weekly" },
+    ],
+  });
+  const shares = estimate([
+    { ...run("a", "mine", [0, 20], 10_000, [limits(0, 10, 10)]), model: "claude-model" },
+    { ...run("b", "other", [0, 20], 10_000, [limits(20, 16, 14)]), model: "gemini-model" },
+  ]);
+  assert.deepEqual(
+    shares.accounts[0]!.windows.map(({ id, share }) => [id, share?.threadPercent]),
+    [["3p-weekly", 4]],
+  );
 });
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -123,7 +147,7 @@ it.effect("counts turns that were cut off from the provider's own session", () =
       INSERT INTO orchestration_v2_projection_provider_threads
         (provider_thread_id, thread_id, provider, status, updated_at, payload_json)
       VALUES ('provider-thread', 'mine', 'claudeAgent', 'idle', ${iso(0)},
-        ${encodeJson({ nativeThreadRef: { nativeId: "session" } })})
+        ${encodeJson({ nativeThreadRef: { driver: "claudeAgent", nativeId: "session" } })})
     `;
     const turn = Effect.fn(function* (ordinal: number, usedAtStart: number) {
       const [from, to] = [(ordinal - 1) * 20, ordinal * 20];
