@@ -48,6 +48,12 @@ const updates = (first: number, last: number) =>
     message(first + index, "map", `Update ${first + index}`),
   );
 
+async function capture(name: string) {
+  if (import.meta.env.VITE_SWARM_UI_SCREENSHOTS !== "1") return;
+  await document.fonts.ready;
+  await page.screenshot({ path: `__screenshots__/swarm-${name}.png`, animations: "disabled" });
+}
+
 let environments = 0;
 
 function setup({
@@ -71,7 +77,7 @@ function setup({
     worktreePath: `/work/${name}`,
     branch: `feat/${name}`,
     state,
-    lastError: null,
+    lastError: state === "error" ? "Request timed out" : null,
     lastReadSeq: 0,
     joinedAt: at(0),
     killedAt: state === "killed" ? at(12) : null,
@@ -94,7 +100,7 @@ function setup({
     },
     peers: [
       peer("routing", "working"),
-      peer("map", "waiting"),
+      peer("map", "error"),
       peer("review", "waiting"),
       peer("metrics", "killed"),
     ],
@@ -187,9 +193,9 @@ function setup({
   );
   const owned = stack.move();
   return {
-    panel: (
+    panel: (width = 480) => (
       <RegistryContext.Provider value={appAtomRegistry}>
-        <div style={{ width: 480, height: 700 }}>
+        <div style={{ width, height: 700 }}>
           <SwarmPanel threadRef={{ environmentId, threadId: coordinatorThreadId }} />
         </div>
       </RegistryContext.Provider>
@@ -204,8 +210,22 @@ function setup({
 }
 
 it("sends to everyone at once, and keeps a failed draft with the agents picked for it", async () => {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  const dark = document.documentElement.classList.contains("dark");
+  await using _restore = {
+    async [Symbol.asyncDispose]() {
+      document.documentElement.classList.toggle("dark", dark);
+      await page.viewport(viewport.width, viewport.height);
+    },
+  };
+  await page.viewport(1400, 720);
+  document.documentElement.classList.add("dark");
   using fixture = setup();
-  await using screen = await render(fixture.panel);
+  await using screen = await render(fixture.panel());
+  await expect.element(screen.getByText("Request timed out")).toBeVisible();
+  await capture("agents");
+  await screen.getByRole("button", { name: "Map" }).click();
+  await capture("map");
   await screen.getByRole("button", { name: /^Messages/ }).click();
   const field = screen.getByRole("textbox");
   await field.fill("Stop the rollout");
@@ -246,11 +266,14 @@ it("sends to everyone at once, and keeps a failed draft with the agents picked f
     { swarmId, text: "@map Check the crossing", wake: ["routing", "map"] },
     { swarmId, text: "@map Check the crossing", wake: ["routing", "map"] },
   ]);
+  await capture("messages");
+  await screen.rerender(fixture.panel(1400));
+  await capture("wide");
 });
 
 it("stops only the named agent and ends over unfinished work only when told to", async () => {
   using fixture = setup();
-  await using screen = await render(fixture.panel);
+  await using screen = await render(fixture.panel());
   await screen.getByRole("button", { name: "Details about review" }).click();
   const stop = screen.getByRole("button", { name: "Stop review" });
   await stop.click();
@@ -264,6 +287,7 @@ it("stops only the named agent and ends over unfinished work only when told to",
   const warning = screen.getByRole("alert");
   await expect.element(warning).toHaveTextContent("still working, uncommitted changes");
   await expect.element(warning).toHaveTextContent("branch not merged");
+  await capture("ending");
   await warning.getByRole("button", { name: "Keep it running" }).click();
   await expect.element(warning).not.toBeInTheDocument();
 
@@ -282,7 +306,7 @@ it("stops only the named agent and ends over unfinished work only when told to",
 
 it("keeps the history while it grows and offers no changes without permission", async () => {
   using fixture = setup({ initial: updates(1, 51), readOnly: true });
-  await using screen = await render(fixture.panel);
+  await using screen = await render(fixture.panel());
   await screen.getByRole("button", { name: "Details about review" }).click();
   await expect.element(screen.getByText("feat/review")).toBeVisible();
   await expect.element(screen.getByRole("button", { name: /^Stop/ })).not.toBeInTheDocument();
