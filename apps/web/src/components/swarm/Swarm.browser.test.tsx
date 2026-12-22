@@ -211,15 +211,12 @@ function setup({
 
 it("sends to everyone at once, and keeps a failed draft with the agents picked for it", async () => {
   const viewport = { width: window.innerWidth, height: window.innerHeight };
-  const dark = document.documentElement.classList.contains("dark");
   await using _restore = {
     async [Symbol.asyncDispose]() {
-      document.documentElement.classList.toggle("dark", dark);
       await page.viewport(viewport.width, viewport.height);
     },
   };
   await page.viewport(1400, 720);
-  document.documentElement.classList.add("dark");
   using fixture = setup();
   await using screen = await render(fixture.panel());
   await expect.element(screen.getByText("Request timed out")).toBeVisible();
@@ -285,8 +282,8 @@ it("stops only the named agent and ends over unfinished work only when told to",
   };
   await end();
   const warning = screen.getByRole("alert");
-  await expect.element(warning).toHaveTextContent("still working, uncommitted changes");
-  await expect.element(warning).toHaveTextContent("branch not merged");
+  await expect.element(warning.getByText("still working, uncommitted changes")).toBeVisible();
+  await expect.element(warning.getByText("branch not merged")).toBeVisible();
   await capture("ending");
   await warning.getByRole("button", { name: "Keep it running" }).click();
   await expect.element(warning).not.toBeInTheDocument();

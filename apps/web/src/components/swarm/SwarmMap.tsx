@@ -104,7 +104,11 @@ export function SwarmMap({
   return (
     <figure className="mx-auto w-full max-w-2xl">
       <figcaption className="px-3 pt-1 pb-2">
-        <T>Who writes to whom. Thicker lines mean more messages.</T>
+        {drawn.length === 0 ? (
+          <T>No one has messaged anyone yet</T>
+        ) : (
+          <T>Who writes to whom. Thicker lines mean more messages.</T>
+        )}
       </figcaption>
       <div className="relative aspect-6/5">
         <svg
@@ -190,11 +194,6 @@ export function SwarmMap({
             </div>
           );
         })}
-        {drawn.length === 0 ? (
-          <p className="absolute inset-x-0 bottom-3 text-center text-sm text-secondary-label">
-            <T>No one has messaged anyone yet</T>
-          </p>
-        ) : null}
       </div>
     </figure>
   );
