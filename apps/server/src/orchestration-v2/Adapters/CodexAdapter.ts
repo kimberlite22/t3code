@@ -56,6 +56,7 @@ import {
   mcpServerVariableRecord,
   OrchestrationV2ProviderGoal,
   parseGoalCommand,
+  stripAppendedSkillBlocks,
   ProviderMcpSignInError,
   ProviderSetupError,
   type ServerProviderAuth,
@@ -9499,7 +9500,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             command: OrchestrationV2GoalCommand,
           ) {
             yield* rejectIfRetired;
-            if (command.type === "set") yield* validateCodexGoalObjective(command.objective);
+            const goalObjective =
+              command.type === "set" ? stripAppendedSkillBlocks(command.objective) : undefined;
+            if (goalObjective !== undefined) yield* validateCodexGoalObjective(goalObjective);
             const threadId = yield* getNativeThreadId(turnInput.providerThread);
             rootProviderThreads.set(threadId, turnInput.providerThread);
             const readGoal = client
@@ -9535,13 +9538,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               goalsByNativeThread.set(threadId, providerGoalFromCodex(goal));
               return yield* completeGoalCommandTurn(turnInput, null);
             }
-            if (command.type === "set") {
+            if (command.type === "set" && goalObjective !== undefined) {
               goalUpdatesHeld.add(threadId);
               if (current !== null) yield* client.request("thread/goal/clear", { threadId });
               // Keep paused until our turn starts so Codex cannot start one first.
               const { goal } = yield* client.request("thread/goal/set", {
                 threadId,
-                objective: command.objective,
+                objective: goalObjective,
                 status: "paused",
               });
               goalsByNativeThread.set(threadId, providerGoalFromCodex(goal));

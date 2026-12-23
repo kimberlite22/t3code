@@ -1,7 +1,10 @@
 import type { ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { isSkillDisabled } from "@t3tools/shared/agentTools";
-import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
+import {
+  SKILL_MENTION_PATTERN,
+  SKILL_TRAILING_BOUNDARY,
+} from "@t3tools/shared/composerInlineTokens";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -19,6 +22,12 @@ const LOADS_OWN_SKILLS: ReadonlySet<string> = new Set([
   "pi",
 ]);
 
+/** A slash skill opening a `/goal` objective, such as `/goal /orchestrate ...`. */
+const GOAL_LEADING_SLASH_SKILL_PATTERN = new RegExp(
+  `^\\/([a-zA-Z0-9][a-zA-Z0-9_-]*(?::[a-zA-Z0-9_-]+)*)${SKILL_TRAILING_BOUNDARY}`,
+  "u",
+);
+
 /** Services are optional so the orchestration core keeps running without providers in tests. */
 export const makePickedSkillText = Effect.gen(function* () {
   const fileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
@@ -29,18 +38,25 @@ export const makePickedSkillText = Effect.gen(function* () {
   /**
    * The files of the skills `text` names that the provider will not load itself, ready to append to
    * the prompt; empty when there are none. No provider has heard of a shared skill, Codex drops a
-   * name that two files use, and Claude expands only the last of its skills in a message.
+   * name that two files use, Claude expands only the last of its skills in a message, and `/goal`
+   * occupies the slash slot so skills inside its objective are always inlined.
    */
   return Effect.fn("pickedSkillText")(function* (input: {
     readonly threadId: ThreadId;
     readonly instanceId: ProviderInstanceId;
     readonly cwd: string | null;
     readonly text: string;
+    readonly inlineGoalSkills?: boolean;
   }) {
     const { cwd, instanceId } = input;
-    const names = [...input.text.matchAll(SKILL_MENTION_PATTERN)].flatMap(
-      (match) => match[2] ?? [],
-    );
+    const inlineGoalSkills = input.inlineGoalSkills === true;
+    const leadingSlash = inlineGoalSkills
+      ? GOAL_LEADING_SLASH_SKILL_PATTERN.exec(input.text.trimStart())?.[1]
+      : undefined;
+    const names = [
+      ...(leadingSlash === undefined ? [] : [leadingSlash]),
+      ...[...input.text.matchAll(SKILL_MENTION_PATTERN)].flatMap((match) => match[2] ?? []),
+    ];
     if (
       names.length === 0 ||
       cwd === null ||
@@ -66,6 +82,7 @@ export const makePickedSkillText = Effect.gen(function* () {
       const matches = own.filter((skill) => skill.name === name);
       const skill = matches[0] ?? shared.find((candidate) => candidate.name === name);
       const loaded =
+        !inlineGoalSkills &&
         matches.length === 1 &&
         LOADS_OWN_SKILLS.has(provider?.driver ?? "") &&
         (provider?.driver !== "claudeAgent" || name === lastOwn);

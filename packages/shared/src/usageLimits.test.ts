@@ -20,6 +20,7 @@ import {
   exhaustedUsageWindow,
   paceOf,
   paceRemainingPercent,
+  planMonthlyPriceUsd,
   usageLimitDisplayPercent,
   resolveNewThreadModelSelection,
   unshownFailedHubAccounts,
@@ -1319,5 +1320,15 @@ describe("sameUsageLimitCommandCoverage", () => {
     ];
     expect(sameUsageLimitCommandCoverage(withCodex, withCodexLater)).toBe(true);
     expect(sameUsageLimitCommandCoverage(withCodex, [{ ...base, accounts: [] }])).toBe(false);
+  });
+});
+
+describe("planMonthlyPriceUsd", () => {
+  it("maps Google AI plans to their list prices without pricing free starter quota", () => {
+    expect(planMonthlyPriceUsd("Google AI Plus", [])).toBe(5);
+    expect(planMonthlyPriceUsd("Google AI Pro", [])).toBe(20);
+    expect(planMonthlyPriceUsd("Google AI Ultra", [])).toBe(200);
+    expect(planMonthlyPriceUsd("Antigravity Starter Quota", [])).toBeNull();
+    expect(planMonthlyPriceUsd("Google account", [])).toBeNull();
   });
 });

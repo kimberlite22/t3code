@@ -1179,4 +1179,40 @@ it.layer(makeLayerTest(true))("Antigravity periodic health checks", (it) => {
       expect(auth.at(-1)).toBe("unauthenticated");
     }),
   );
+
+  it.effect("reads Google AI plan labels from ACP session tier metadata", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      yield* harness.initialize;
+
+      const withTier = (tier: { readonly id: string; readonly name: string }) => ({
+        ...started,
+        sessionSetupResult: {
+          ...sessionSetupResult,
+          _meta: { antigravity: { tier } },
+        },
+      });
+
+      yield* harness.provider.onSessionStarted(
+        withTier({ id: "g1-ultra-tier", name: "Google AI Ultra" }),
+      );
+      expect((yield* harness.provider.snapshot.getSnapshot).auth.label).toBe("Google AI Ultra");
+
+      yield* harness.provider.onSessionStarted(
+        withTier({ id: "g1-plus-tier", name: "Antigravity Starter Quota" }),
+      );
+      expect((yield* harness.provider.snapshot.getSnapshot).auth.label).toBe("Google AI Plus");
+
+      yield* harness.provider.onSessionStarted(
+        withTier({ id: "workspace-starter", name: "Antigravity Starter Quota" }),
+      );
+      expect((yield* harness.provider.snapshot.getSnapshot).auth.label).toBe(
+        "Antigravity Starter Quota",
+      );
+
+      yield* harness.provider.onSignedOut;
+      yield* harness.provider.onSessionStarted(started);
+      expect((yield* harness.provider.snapshot.getSnapshot).auth.label).toBe("Google account");
+    }),
+  );
 });

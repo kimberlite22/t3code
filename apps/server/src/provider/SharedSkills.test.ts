@@ -101,7 +101,12 @@ it.layer(NodeServices.layer)("SharedSkills", (it) => {
         path: file,
         enabled: true,
       });
-      const textFor = (driver: string, skills: ReadonlyArray<ServerProviderSkill>, text: string) =>
+      const textFor = (
+        driver: string,
+        skills: ReadonlyArray<ServerProviderSkill>,
+        text: string,
+        inlineGoalSkills?: boolean,
+      ) =>
         Effect.gen(function* () {
           const pickedSkillText = yield* makePickedSkillText;
           return yield* pickedSkillText({
@@ -109,6 +114,7 @@ it.layer(NodeServices.layer)("SharedSkills", (it) => {
             instanceId,
             cwd: here,
             text,
+            ...(inlineGoalSkills === undefined ? {} : { inlineGoalSkills }),
           });
         }).pipe(
           Effect.provideService(SharedSkills.SharedSkills, shared),
@@ -137,6 +143,21 @@ it.layer(NodeServices.layer)("SharedSkills", (it) => {
       );
       assert.include(both, "Review here.");
       assert.notInclude(both, "Deploy it.");
+      // `/goal` occupies the slash slot, so a leading `/skill` or `$skill` in its objective is inlined.
+      assert.include(
+        yield* textFor(
+          "claudeAgent",
+          [{ ...native(own), userInvocationOnly: true }],
+          "/review the branch",
+          true,
+        ),
+        "Review here.",
+      );
+      assert.include(
+        yield* textFor("codex", [native(own)], "$review the branch", true),
+        "Review here.",
+      );
+      assert.equal(yield* textFor("claudeAgent", [native(own)], "/review/path.ts", true), "");
 
       // A session that starts reports the folder itself; the picker keeps the shared skills.
       const merged = ProviderRegistry.mergeProviderSnapshot(

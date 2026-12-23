@@ -2824,6 +2824,7 @@ const make = Effect.gen(function* () {
     );
 
   // Hosts that cannot pin a write to a commit still refuse a head that already moved.
+  // Pre-write verification runs interactively so a background-read pause does not block a merge or review.
   const pinnedHead = (
     project: SupportedProject,
     input: { readonly number: number; readonly expectedHeadSha?: string | undefined },
@@ -2840,6 +2841,7 @@ const make = Effect.gen(function* () {
             number: input.number,
           })
           .pipe(
+            Effect.provideService(SourceControlRateLimit.Interactive, true),
             Effect.mapError(toPullRequestError(operation)),
             Effect.flatMap((current) =>
               typeof current.headSha === "string" && isHeadSha(current.headSha, expected)
@@ -5006,6 +5008,7 @@ const make = Effect.gen(function* () {
         merged?.mergedAt != null
           ? merged
           : yield* summaryUncached({ ...input, repository }).pipe(
+              Effect.provideService(SourceControlRateLimit.Interactive, true),
               Effect.map((reread) => (reread.state === "merged" ? reread : merged)),
               Effect.catch((error) =>
                 Effect.logWarning("failed to confirm pull request merge", { error }).pipe(

@@ -1846,7 +1846,8 @@ export const layer: Layer.Layer<
         session.driver === "codex" ||
         session.driver === "claudeAgent" ||
         session.providerSession.capabilities.turns.supportsNativeGoals === true;
-      const goalCommand = goalDriver && parseGoalCommand(providerMessage) !== null;
+      const parsedGoalCommand = goalDriver ? parseGoalCommand(providerMessage) : null;
+      const goalCommand = parsedGoalCommand !== null;
       const followUp = resumeSource ?? run;
       const opensThread =
         followUp.ordinal === 1 &&
@@ -1872,14 +1873,22 @@ export const layer: Layer.Layer<
       }).pipe(Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore));
       const { promptAttachments, carriedSteerMessageIds } = prompt;
       const skillText =
-        slashCommand || goalCommand || isProviderCommand(providerMessage)
-          ? ""
-          : yield* pickedSkillText({
+        parsedGoalCommand?.type === "set"
+          ? yield* pickedSkillText({
               threadId,
               instanceId: run.providerInstanceId,
               cwd: resolvedRuntimePolicy.cwd,
-              text: prompt.writtenText,
-            });
+              text: parsedGoalCommand.objective,
+              inlineGoalSkills: true,
+            })
+          : slashCommand || goalCommand || isProviderCommand(providerMessage)
+            ? ""
+            : yield* pickedSkillText({
+                threadId,
+                instanceId: run.providerInstanceId,
+                cwd: resolvedRuntimePolicy.cwd,
+                text: prompt.writtenText,
+              });
       const promptText = prompt.promptText + skillText;
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
       const userText =

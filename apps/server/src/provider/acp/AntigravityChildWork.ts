@@ -37,7 +37,11 @@ const PLANNER_TOOL_CALLS = 7;
 const STEP_INVOKE_SUBAGENT = 143;
 const INVOKE_SPECS = 9;
 const INVOKE_RESULTS = 10;
+const PLANNER_RESPONSE_STEP_TYPE = 15;
 const INVOKE_SUBAGENT_STEP_TYPE = 127;
+const PENDING_STEP_STATUS = 1;
+const RUNNING_STEP_STATUS = 2;
+const DONE_STEP_STATUS = 3;
 
 // One open reads at most this much; past any bound the batch view stays as it was.
 const MAX_STEP_BYTES = 1024 * 1024;
@@ -1918,10 +1922,69 @@ export const readAntigravityExecutedModel = Effect.fn("readAntigravityExecutedMo
   },
 );
 
+async function hasInFlightTrajectoryStep(profileRoot: string, sessionId: string): Promise<boolean> {
+  const databasePath = (
+    await antigravityManagedPath(
+      profileRoot,
+      ["antigravity-acp", "conversations", `${sessionId}.db`],
+      "file",
+    )
+  )?.path;
+  if (databasePath === undefined) return false;
+  const database = new NodeSqlite.DatabaseSync(databasePath, { readOnly: true });
+  try {
+    database.exec("PRAGMA busy_timeout = 100");
+    const hasSteps =
+      database
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps'")
+        .get() !== undefined;
+    if (!hasSteps) return false;
+    const columns = new Set(
+      database
+        .prepare("SELECT name FROM pragma_table_info('steps')")
+        .all()
+        .flatMap((column) => (typeof column.name === "string" ? [column.name] : [])),
+    );
+    const hasStatus = columns.has("status");
+    const hasFormat = columns.has("step_format");
+    const row = database
+      .prepare(
+        `SELECT idx, step_type AS type, ${hasStatus ? "status" : "NULL"} AS status,
+           ${hasFormat ? "step_format" : "NULL"} AS format
+         FROM steps ORDER BY idx DESC LIMIT 1`,
+      )
+      .get();
+    if (typeof row?.type !== "number") return false;
+    const status = typeof row.status === "number" ? row.status : null;
+    if (status === PENDING_STEP_STATUS || status === RUNNING_STEP_STATUS) return true;
+    if (
+      row.type === PLANNER_RESPONSE_STEP_TYPE &&
+      status === DONE_STEP_STATUS &&
+      hasFormat &&
+      row.format === 0 &&
+      typeof row.idx === "number"
+    ) {
+      const full = database
+        .prepare(
+          "SELECT step_payload AS payload FROM steps WHERE idx = ? AND length(step_payload) <= ?",
+        )
+        .get(row.idx, MAX_STEP_BYTES);
+      return (
+        full?.payload instanceof Uint8Array &&
+        antigravityPlannerStepHasToolCalls(full.payload) === true
+      );
+    }
+    return false;
+  } finally {
+    database.close();
+  }
+}
+
 /**
- * True when `agy` has a high-priority wake queued in the session's inbox or already dequeued as
- * the trailing `SYSTEM_MESSAGE` step in `transcript.jsonl` with no `PLANNER_RESPONSE` yet.
- * Fails closed when records are missing, linked, or unreadable.
+ * True when `agy` has a high-priority wake queued in the session's inbox, already dequeued as
+ * the trailing `SYSTEM_MESSAGE` step in `transcript.jsonl` with no `PLANNER_RESPONSE` yet, or
+ * an active/tool-calling step in its trajectory database. Fails closed when records are missing,
+ * linked, or unreadable.
  */
 export const readAntigravityPendingReply = Effect.fn("readAntigravityPendingReply")(
   function* (input: { readonly profileDirectory: string; readonly sessionId: string }) {
@@ -1930,6 +1993,7 @@ export const readAntigravityPendingReply = Effect.fn("readAntigravityPendingRepl
       const profileRoot = await antigravityProfileRoot(input.profileDirectory);
       if (profileRoot === undefined) return false;
       if (await hasUnreadWakingInboxMessage(profileRoot, input.sessionId)) return true;
+      if (await hasInFlightTrajectoryStep(profileRoot, input.sessionId)) return true;
       const lastStep = await readLastTranscriptLine(profileRoot, input.sessionId);
       if (lastStep === undefined || lastStep.type !== "SYSTEM_MESSAGE") return false;
       return (

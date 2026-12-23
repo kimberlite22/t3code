@@ -3775,6 +3775,33 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 
+  it.effect("keeps a post-settle continuation open past 2 minutes while a planner step runs", () =>
+    Effect.gen(function* () {
+      const profile = yield* makeAgyProfile("t3-agy-open-reply-running-");
+      const agy = yield* openRunningCommand(
+        { WaitMsBeforeAsync: 10000 },
+        { profileDirectory: profile.dir },
+      );
+      const turn = yield* agy.thread.startTurn("render");
+      yield* agy.awaitPromptSettled();
+
+      yield* profile.writePlannerStep(0, { status: 2 });
+      yield* agy.send(u.cmdDone(agy.command, "render done"));
+      yield* TestClock.adjust("2 minutes");
+      yield* TestClock.adjust("30 seconds");
+      assert.lengthOf(agy.harness.terminals(), 0);
+
+      yield* profile.writePlannerStep(0, { status: 3 });
+      yield* agy.send(u.msg("Final assets are ready."));
+      yield* agy.send(AGY_USAGE);
+      yield* TestClock.adjust("3 seconds");
+
+      const terminal = yield* turn.awaitTerminal();
+      assert.equal(terminal.status, "completed");
+      assert.include(agy.harness.assistantText(turn), "Final assets are ready.");
+    }).pipe(Effect.provide(layerSession)),
+  );
+
   // regression: #47620 Stop on an unsettled prompt recycles the desynchronized agy process
   it.effect("recycles the Antigravity runtime after Stop on an unsettled prompt", () =>
     Effect.gen(function* () {

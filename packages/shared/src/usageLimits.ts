@@ -787,6 +787,9 @@ const PLAN_MONTHLY_PRICE_USD: Record<string, number> = {
   "ChatGPT Pro 100 Subscription": 100,
   "ChatGPT Pro 200 Subscription": 200,
   "ChatGPT Pro 500 Subscription": 500,
+  "Google AI Plus": 5,
+  "Google AI Pro": 20,
+  "Google AI Ultra": 200,
 };
 const OPENCODE_GO_MONTHLY_PRICE_USD = 10;
 

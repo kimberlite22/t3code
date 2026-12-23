@@ -477,7 +477,13 @@ export const AntigravityDriver: ProviderDriver<
       cachedStatus?.instanceId === instanceId &&
       cachedStatus.driver === DRIVER &&
       cachedStatus.auth.type === auth.authMethod
-        ? { version: cachedStatus.version, slashCommands: cachedStatus.slashCommands }
+        ? {
+            version: cachedStatus.version,
+            slashCommands: cachedStatus.slashCommands,
+            ...(cachedStatus.auth.status === "authenticated" && cachedStatus.auth.label
+              ? { authLabel: cachedStatus.auth.label }
+              : {}),
+          }
         : undefined;
     for (const directory of [
       directories.runtimeTemp,
