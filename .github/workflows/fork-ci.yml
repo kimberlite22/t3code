@@ -128,6 +128,8 @@ jobs:
         packages/contracts/src/swarm.ts
         packages/provider-core/src/server/ProviderAdapter.ts
         packages/shared/src/t3McpToolPresentation.ts
+        scripts/run-web-tests-ci.test.ts
+        scripts/run-web-tests-ci.ts
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -235,6 +237,19 @@ jobs:
           (cd scripts && vp exec e2e-web install chromium)
           vp run scenarios --target web scenarios/thread-opens-by-link.e2e.ts
 
+      - name: Build web app
+        if: ${{ !cancelled() }}
+        run: vp run --filter @t3tools/web build
+
+      - name: Upload built web app
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: t3code-web-dist
+          path: apps/web/dist
+          retention-days: 7
+          if-no-files-found: error
+
       - name: Lint and typecheck changed files
         if: ${{ !cancelled() }}
         run: vp exec effect-tsgo vp check --no-fmt $CHECK_FILES
@@ -272,7 +287,7 @@ jobs:
     name: Web tests ${{ matrix.shard }}
     if: github.repository != 'pingdotgg/t3code'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -294,7 +309,7 @@ jobs:
         run: node apps/web/node_modules/playwright/cli.js install --with-deps --only-shell chromium
 
       - name: Test
-        run: vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: node scripts/run-web-tests-ci.ts --timeout-seconds 480 --retries 1 --shard ${{ matrix.shard }}/${{ strategy.job-total }}
 
   package-tests:
     name: Package, desktop and mobile tests, workspace lint
@@ -392,3 +407,12 @@ jobs:
             release/*.blockmap
             release/*.yml
           if-no-files-found: error
+
+      - name: Summarize installer delivery
+        shell: bash
+        run: |
+          cat <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          ### Windows Fork Installer
+
+          Uploaded `t3code-fork-win-x64`. On `main`, the T3 Fork start window picks this build up and installs it automatically on its next start (no manual installer download needed).
+          EOF
