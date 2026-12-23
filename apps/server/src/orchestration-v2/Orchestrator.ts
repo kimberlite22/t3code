@@ -5952,7 +5952,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
           ),
         );
-      const latestRunCompletedAt = shell?.latestRunCompletedAt ?? null;
+      // While a run is active the thread turns unread when that run ends, unless it is visited again.
+      const latestRunCompletedAt =
+        shell?.latestRunCompletedAt ?? (shell != null && shell.activeRunId !== null ? now : null);
       if (latestRunCompletedAt === null) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
