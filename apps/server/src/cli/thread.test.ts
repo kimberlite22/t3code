@@ -1188,6 +1188,18 @@ it.effect("list --worktree queries owning threads and prints links in JSON and t
       String((yield* TestConsole.logLines).at(-1)),
       `${matchedThread.threadId}  ${matchedThread.status.padEnd(11)}  ${matchedThread.link}`,
     );
+
+    const conflictExit = yield* Command.runWith(threadCommand, { version: "0.0.0" })([
+      "list",
+      "--worktree",
+      wtDir,
+      "--project",
+      "project-1",
+      "--base-dir",
+      baseDir,
+    ]).pipe(provideLookup, Effect.exit);
+    assert.strictEqual(conflictExit._tag, "Failure");
+    assert.strictEqual(seen.length, 2);
   }).pipe(
     Effect.scoped,
     Effect.provide(

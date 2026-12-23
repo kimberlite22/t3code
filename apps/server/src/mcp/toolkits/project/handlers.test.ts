@@ -1130,11 +1130,13 @@ it.effect("t3_project_update persists scripts and fails when effective settings 
       });
       const failed = yield* droppedHarness.call("t3_project_update", {
         projectId: droppedHarness.projectId,
+        title: "Renamed Project",
         scripts,
       });
       expect(failed.at(-1)?.result).toMatchObject({
         code: "orchestration_error",
-        message: "Project scripts did not persist: requested 2 script(s), but effective settings hold 0.",
+        message:
+          "Project scripts did not persist: requested 2 script(s), but effective settings hold 0. Non-script fields in this update were already saved.",
       });
     }),
   ),

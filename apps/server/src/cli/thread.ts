@@ -308,10 +308,14 @@ export const WorktreeThreadsLookup = Context.Reference<WorktreeThreadsLookupFn>(
 
 const lookupThreadsByWorktree = Effect.fn("cli.thread.lookupThreadsByWorktree")(function* (flags: {
   readonly baseDir: Option.Option<string>;
+  readonly project: Option.Option<string>;
   readonly json: boolean;
   readonly worktree: string;
   readonly includeArchived: boolean;
 }) {
+  if (Option.isSome(flags.project)) {
+    return yield* new ThreadUsageError({ detail: "Pass either --worktree or --project, not both." });
+  }
   const path = yield* Path.Path;
   const resolvedWorktree = path.resolve(
     yield* HostProcess.WorkingDirectory,
@@ -1153,8 +1157,10 @@ const decodeThreadId = (value: string) =>
 const threadListCommand = Command.make("list", {
   ...projectLocationFlags,
   project: Flag.String("project").pipe(
-    Flag.withDescription("Project id or a path inside the project. Defaults to this directory."),
-    Flag.withDefault("."),
+    Flag.withDescription(
+      "Project id or a path inside the project. Defaults to this directory. Cannot be combined with --worktree.",
+    ),
+    Flag.optional,
   ),
   worktree: Flag.String("worktree").pipe(
     Flag.withDescription(
@@ -1173,6 +1179,7 @@ const threadListCommand = Command.make("list", {
     Option.isSome(flags.worktree)
       ? lookupThreadsByWorktree({
           baseDir: flags.baseDir,
+          project: flags.project,
           json: flags.json,
           worktree: flags.worktree.value,
           includeArchived: flags.includeArchived,
@@ -1183,7 +1190,9 @@ const threadListCommand = Command.make("list", {
               : Effect.forEach(
                   threads,
                   (thread) =>
-                    Console.log(`${thread.threadId}  ${thread.status.padEnd(11)}  ${thread.link}`),
+                    Console.log(
+                      `${thread.threadId}  ${thread.status.padEnd(11)}  ${thread.link}`,
+                    ),
                   { discard: true },
                 ),
           ),
@@ -1192,7 +1201,10 @@ const threadListCommand = Command.make("list", {
       : withThreadTools(
           flags,
           Effect.fn("cli.thread.list")(function* (tools) {
-            const project = yield* resolveProject(tools, flags.project);
+            const project = yield* resolveProject(
+              tools,
+              Option.getOrElse(flags.project, () => "."),
+            );
             const threads: Array<OrchestratorMcpThreadListItem> = [];
             let cursor: number | null = 0;
             while (cursor !== null) {

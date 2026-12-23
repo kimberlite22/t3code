@@ -995,9 +995,18 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         .pipe(Effect.mapError(projectFailure));
       const saved = (yield* withSavedProjectSettings)(updated);
       if (input.scripts !== undefined && !sameProjectScripts(saved.scripts, input.scripts)) {
+        const otherFieldsSaved = Object.entries(input).some(
+          ([key, value]) =>
+            key !== "environmentId" &&
+            key !== "projectId" &&
+            key !== "scripts" &&
+            value !== undefined,
+        );
         return yield* new OrchestratorMcpFailure({
           code: "orchestration_error",
-          message: `Project scripts did not persist: requested ${input.scripts.length} script(s), but effective settings hold ${saved.scripts.length}.`,
+          message:
+            `Project scripts did not persist: requested ${input.scripts.length} script(s), but effective settings hold ${saved.scripts.length}.` +
+            (otherFieldsSaved ? " Non-script fields in this update were already saved." : ""),
         });
       }
       return saved;
