@@ -48,7 +48,11 @@
         "setup-worktree.ts",
         "sign-macos.ts",
         "prepare-server-compile-cache.cjs",
+        "ci-active-files-reporter.mjs",
+        "run-web-tests-ci.ts",
+        "smoke-built-server.ts",
         "smoke-desktop-app.ts",
+        "verify-provider-skills.ts",
         "verify-windows-desktop-artifact.ts",
       ],
       // The `t3` npm package's files: copied into the package, never imported.

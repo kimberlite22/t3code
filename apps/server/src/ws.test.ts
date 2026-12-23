@@ -1736,9 +1736,10 @@ it.live.each([
 
 it.live("logs the cause and closes the socket when startRpcServer fails", () =>
   Effect.gen(function* () {
+    const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
     const logged: Array<string> = [];
     const logger = Logger.make((options) => {
-      logged.push(JSON.stringify(options.message));
+      logged.push(encodeUnknownJson(options.message));
     });
     const services = Layer.mergeAll(
       overrideService(EnvironmentAuth.EnvironmentAuth, {
@@ -1811,7 +1812,7 @@ it.live("logs the cause and closes the socket when startRpcServer fails", () =>
         (entry) =>
           entry.includes("WebSocket RPC server failed") && entry.includes("missing rpc service"),
       ),
-      JSON.stringify(logged),
+      encodeUnknownJson(logged),
     );
   }).pipe(Effect.scoped),
 );
