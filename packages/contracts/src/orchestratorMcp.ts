@@ -145,6 +145,18 @@ export const OrchestratorMcpTarget = Schema.Struct({
     }),
   ),
   projectId: Schema.optional(
+    ProjectId.annotate({
+      description:
+        "With `environmentId`: its project to run in. Default: the one with this project's repository.",
+    }),
+  ),
+});
+export type OrchestratorMcpTarget = typeof OrchestratorMcpTarget.Type;
+
+// create_threads takes the same target but stays in this project.
+const OrchestratorMcpDelegateTarget = Schema.Struct({
+  ...OrchestratorMcpTarget.fields,
+  projectId: Schema.optional(
     // Described on the plain string: a description on the branded id is left out of JSON Schema.
     Schema.String.annotate({
       description:
@@ -152,7 +164,6 @@ export const OrchestratorMcpTarget = Schema.Struct({
     }).pipe(Schema.decodeTo(ProjectId)),
   ),
 });
-export type OrchestratorMcpTarget = typeof OrchestratorMcpTarget.Type;
 
 export const OrchestratorMcpRuntimeMode = Schema.Union([Schema.Literal("inherit"), RuntimeMode]);
 export type OrchestratorMcpRuntimeMode = typeof OrchestratorMcpRuntimeMode.Type;
@@ -198,7 +209,10 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   task: OrchestratorMcpPrompt,
   // Some providers send the whole target object as JSON text.
   target: Schema.optional(
-    Schema.Union([OrchestratorMcpTarget, Schema.fromJsonString(OrchestratorMcpTarget)]),
+    Schema.Union([
+      OrchestratorMcpDelegateTarget,
+      Schema.fromJsonString(OrchestratorMcpDelegateTarget),
+    ]),
   ),
   title: Schema.optional(OrchestratorMcpTitle),
   role: Schema.optional(OrchestratorMcpTaskRole),
