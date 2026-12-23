@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
+  GitManagerError,
   GitRefName,
   ProjectId,
   ProviderInstanceId,
@@ -1484,6 +1485,105 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
         expect(error.message).toContain("(site, api)");
       }),
     );
+
+    describe("pull_request_create with a repository", () => {
+      const clone = (id: string, workspaceRoot: string) => ({
+        ...makeProject(),
+        id: ProjectId.make(id),
+        workspaceRoot,
+      });
+      const opensFrom = (opened: Array<unknown>, branchAt: string) => ({
+        createPullRequest: (
+          input: Parameters<GitManager.GitManager["Service"]["createPullRequest"]>[0],
+        ) =>
+          Effect.suspend(() => {
+            opened.push([input.cwd, input.projectId, input.headBranch]);
+            return input.cwd === branchAt
+              ? Effect.succeed({
+                  status: "created" as const,
+                  url: "https://github.com/acme/web/pull/43",
+                  number: 43,
+                  baseBranch: "main",
+                  headBranch: "tools",
+                  title: input.title,
+                })
+              : Effect.fail(
+                  new GitManagerError({
+                    operation: "createPullRequest",
+                    cwd: input.cwd,
+                    reason: "branch-missing",
+                    detail: "This repository has no local branch tools. Nothing was pushed.",
+                  }),
+                );
+          }),
+      });
+      const args = { title: "Add tools", body: "Adds tools.", repository: "acme/web" };
+
+      it.effect("opens it from the clone that holds the head branch", () =>
+        Effect.gen(function* () {
+          const opened: Array<unknown> = [];
+          const harness = yield* makeHarness({
+            pullRequests: {
+              checkoutsOf: () =>
+                Effect.succeed([clone("project-web", "/web"), clone("project-web-2", "/web2")]),
+            },
+            git: opensFrom(opened, "/web2"),
+          });
+          const result = yield* harness.call("pull_request_create", { ...args, head: "tools" });
+          expect(result).toMatchObject({ repository: "acme/web", number: 43, created: true });
+          expect(opened).toEqual([
+            ["/web", "project-web", "tools"],
+            ["/web2", "project-web-2", "tools"],
+          ]);
+        }),
+      );
+
+      it.effect("opens it from the thread's folder of a project that holds several", () =>
+        Effect.gen(function* () {
+          const opened: Array<unknown> = [];
+          const harness = yield* makeHarness({
+            project: {
+              ...makeProject(null),
+              trackedFolders: [
+                { path: "/workspace/project/site", name: "site", discovered: true },
+                { path: "/workspace/project/api", name: "api", discovered: true },
+              ],
+            },
+            pullRequests: {
+              checkoutsOf: () => Effect.succeed([clone(PROJECT_ID, "/workspace/project/api")]),
+            },
+            git: opensFrom(opened, "/workspace/project/api"),
+          });
+          yield* harness.call("pull_request_create", args);
+          expect(opened).toEqual([["/workspace/project/api", PROJECT_ID, undefined]]);
+        }),
+      );
+
+      it.effect("pushes nothing without a head branch in a repository of another project", () =>
+        Effect.gen(function* () {
+          const harness = yield* makeHarness({
+            pullRequests: {
+              checkoutsOf: () => Effect.succeed([clone("project-web", "/web")]),
+            },
+            git: { createPullRequest: () => Effect.die("must not push") },
+          });
+          const error = yield* Effect.flip(harness.call("pull_request_create", args));
+          expect(error.message).toContain("needs head");
+        }),
+      );
+
+      it.effect("pushes nothing when no project is a checkout of the repository", () =>
+        Effect.gen(function* () {
+          const harness = yield* makeHarness({
+            git: { createPullRequest: () => Effect.die("must not push") },
+          });
+          const error = yield* Effect.flip(
+            harness.call("pull_request_create", { ...args, head: "tools" }),
+          );
+          expect(error.message).toContain("PRs open in acme/web");
+        }),
+      );
+    });
 
     describe("pull_request_create and the repository's push hooks", () => {
       const opened = (title: string) => ({

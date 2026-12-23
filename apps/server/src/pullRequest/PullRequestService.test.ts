@@ -320,6 +320,17 @@ it.effect(
       assert.deepStrictEqual(detailCwds, ["/ws/api"]);
       // A pull request named by number alone has no one repository to default to.
       assert.notExists((yield* service.addressedProject("p1" as ProjectId))?.repositoryIdentity);
+      // Every checkout of a repository is found, tracked by a workspace or a project of its own.
+      assert.deepStrictEqual(
+        (yield* service.checkoutsOf("Acme/API")).map(({ id, workspaceRoot }) => [
+          id,
+          workspaceRoot,
+        ]),
+        [
+          ["p1", "/ws/api"],
+          ["p2", "/api"],
+        ],
+      );
     }),
 );
 
