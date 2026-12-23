@@ -487,6 +487,19 @@ it.effect(
     }).pipe(Effect.provide(layer)),
 );
 
+it.effect("tick skips held swarms so copied dev databases do not wake peers on boot", () =>
+  Effect.gen(function* () {
+    const { engine, swarmId, add, finish, sent } = yield* setup(5);
+    yield* add("worker");
+    yield* finish("worker");
+    yield* TestClock.adjust("10 seconds");
+    yield* engine.tick(new Set([swarmId]));
+    expect(sent).toEqual([]);
+    yield* engine.tick();
+    expect(sent.map((item) => item.name)).toEqual(["coordinator"]);
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect(
   "retries the original wake after a dispatch failure and restart even with alerts disabled",
   () =>

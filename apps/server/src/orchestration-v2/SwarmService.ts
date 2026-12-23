@@ -10,11 +10,13 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { EnvironmentAuth } from "../auth/EnvironmentAuth.ts";
+import * as ServerConfig from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { type McpThreadInvocationScope } from "../mcp/McpInvocationContext.ts";
 import { makeBridge, route } from "../peer/SwarmLink.ts";
@@ -28,7 +30,10 @@ const make = Effect.gen(function* () {
   const local = yield* makeLocalHost;
   const bridge = yield* makeBridge(local);
   const engine = yield* makeEngine(bridge.host);
+  const config = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const devHoldOnStart = Option.isSome(config) && config.value.devUrl !== undefined;
   const watched = new Set<string>();
+  const held = new Set<string>();
   const localIds = new Map<ThreadId, string>();
   const followers = new Set<ThreadId>();
   const activity = new Map<ThreadId, number>();
@@ -82,6 +87,12 @@ const make = Effect.gen(function* () {
   const linked = Effect.fn("Swarm.linked")(function* (actor: McpThreadInvocationScope) {
     return (yield* local.shell(actor.thread.threadId)).linkOrigin !== undefined;
   });
+  const release = Effect.fn("Swarm.release")(function* (swarmId: string) {
+    if (!held.delete(swarmId)) return;
+    const current = yield* engine.details(swarmId);
+    if (current.swarm.status === "active") watched.add(swarmId);
+    for (const peer of current.peers) yield* register(current.swarm, peer);
+  });
   const manage = Effect.fn("Swarm.manageThread")(function* (actor: Actor, input: SwarmManage) {
     if (actor !== "user" && !("linked" in actor) && (yield* linked(actor))) {
       if (input.action === "status" && input.swarmId)
@@ -90,9 +101,13 @@ const make = Effect.gen(function* () {
         "Linked peers can read status and use the board. Roster changes run on the swarm owner.",
       );
     }
+    if (input.swarmId && input.action !== "status") yield* release(input.swarmId);
     const result = yield* engine.manage(actor, input);
     if (result.swarm.status === "active") watched.add(result.swarm.swarmId);
-    else watched.delete(result.swarm.swarmId);
+    else {
+      watched.delete(result.swarm.swarmId);
+      held.delete(result.swarm.swarmId);
+    }
     for (const p of result.peers) yield* register(result.swarm, p);
     if (input.action === "add") {
       const peer = result.peers.find((p) => p.name === input.name);
@@ -109,6 +124,7 @@ const make = Effect.gen(function* () {
   ) {
     if (actor !== "user" && (yield* linked(actor)))
       return yield* bridge.post(actor.thread.threadId, input);
+    yield* release(input.swarmId);
     return yield* engine.post(actor, input);
   });
   const read = Effect.fn("Swarm.readThread")(function* (
@@ -136,6 +152,11 @@ const make = Effect.gen(function* () {
     );
     for (const { id } of yield* engine.active()) {
       const current = yield* engine.details(id);
+      if (devHoldOnStart) {
+        // Hold pre-existing swarms on dev startup so copied databases never wake real providers.
+        held.add(id);
+        continue;
+      }
       watched.add(id);
       for (const peer of current.peers) {
         yield* register(current.swarm, peer);
@@ -148,7 +169,7 @@ const make = Effect.gen(function* () {
         activity.delete(id);
         yield* engine.activity(id, time);
       }
-      if (watched.size) yield* engine.tick();
+      if (watched.size) yield* engine.tick(held);
     }).pipe(
       Effect.ignoreCause({ log: true }),
       Effect.repeat(Schedule.spaced("1 second")),
