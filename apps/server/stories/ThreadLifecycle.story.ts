@@ -386,6 +386,27 @@ describe("Spec: Thread Lifecycle (Settle and Archive)", () => {
     );
   });
 
+  it.effect("marking a thread unread during its run leaves it unread when the run ends", () => {
+    const story = Story.make({ name: "lifecycle-mark-unread-running" });
+    const t1 = Thread.ref("mark-unread-running");
+    return story(
+      Story.runningTurn(t1, "finish a turn"),
+      Story.advance("5 minutes"),
+      Story.when(Thread.markUnread(t1)),
+      Story.advance("5 minutes"),
+      Story.emit(Provider.assistantMessage(t1, "Done")),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.shell(t1, (shell) => {
+        assert.isNotNull(shell.lastVisitedAt);
+        assert.isNotNull(shell.latestRunCompletedAt);
+        assert.isTrue(
+          DateTime.toEpochMillis(shell.lastVisitedAt!) <
+            DateTime.toEpochMillis(shell.latestRunCompletedAt!),
+        );
+      }),
+    );
+  });
+
   it.effect(
     "exposes only interruptible active runs and clears stale rate limits once a later turn succeeds",
     () => {
