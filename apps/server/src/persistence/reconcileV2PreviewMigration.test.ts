@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Migrator from "effect/sql/Migrator";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { forkMigrationManifest } from "./ForkMigrations.ts";
 import { migrationManifest, runMigrations } from "./Migrations.ts";
 import PullRequestFilesViewed from "./Migrations/053_PullRequestFilesViewed.ts";
 import RemoveRedundantProjectionIndexes from "./Migrations/056_RemoveRedundantProjectionIndexes.ts";
@@ -151,11 +152,6 @@ describe("V2 preview upgrade", () => {
         [170, "TaskFolderBaseBranch"],
         [171, "DeletedThreadWorktreeIndex"],
         [172, "PullRequestWatchCandidateIndex"],
-        [173, "RunUsageIndexes"],
-        [174, "MessageSwarms"],
-        [175, "SwarmDelivery"],
-        [176, "SwarmSteering"],
-        [177, "SwarmPeerLineage"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -165,6 +161,13 @@ describe("V2 preview upgrade", () => {
       assert.deepStrictEqual(
         history.map((row) => [row.migration_id, row.name] as const),
         migrationManifest,
+      );
+      const forkHistory = yield* sql<{ readonly migration_id: number; readonly name: string }>`
+        SELECT migration_id, name FROM fork_sql_migrations ORDER BY migration_id
+      `;
+      assert.deepStrictEqual(
+        forkHistory.map((row) => [row.migration_id, row.name] as const),
+        forkMigrationManifest,
       );
       assert.deepStrictEqual(
         yield* sql`SELECT created_at FROM effect_sql_migrations WHERE migration_id = 55`,
@@ -201,6 +204,13 @@ describe("V2 preview upgrade", () => {
       assert.deepStrictEqual(
         history.map((row) => [row.migration_id, row.name] as const),
         migrationManifest,
+      );
+      const forkHistory = yield* sql<{ readonly migration_id: number; readonly name: string }>`
+        SELECT migration_id, name FROM fork_sql_migrations ORDER BY migration_id
+      `;
+      assert.deepStrictEqual(
+        forkHistory.map((row) => [row.migration_id, row.name] as const),
+        forkMigrationManifest,
       );
       const columns = yield* sql<{
         readonly name: string;

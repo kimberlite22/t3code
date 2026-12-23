@@ -3,16 +3,18 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { runForkMigrations } from "../ForkMigrations.ts";
 import { runMigrations } from "../Migrations.ts";
-import migration from "./177_SwarmPeerLineage.ts";
+import migration from "./005_SwarmPeerLineage.ts";
 
 const at = "2026-12-01T00:00:00.000Z";
 
-it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))("177_SwarmPeerLineage", (it) => {
+it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))("005_SwarmPeerLineage", (it) => {
   it.effect("moves existing peers and their children under the coordinator, out of search", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 176 });
+      yield* runMigrations({ toMigrationInclusive: 172 });
+      yield* runForkMigrations({ toMigrationInclusive: 4 });
       const thread = (id: string, payload: string) => sql`
         INSERT INTO orchestration_v2_projection_threads (
           thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
@@ -70,7 +72,7 @@ it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))("177_SwarmPeerLineage
       `.pipe(Effect.map((rows) => rows.map((row) => row.message_id)));
       assert.deepEqual(yield* searched, ["orphan-peer", "peer", "root"]);
 
-      yield* runMigrations({ toMigrationInclusive: 177 });
+      yield* runForkMigrations({ toMigrationInclusive: 5 });
       const state = sql<{ readonly id: string; readonly payload: string }>`
         SELECT thread_id AS id, payload_json AS payload
         FROM orchestration_v2_projection_threads ORDER BY thread_id

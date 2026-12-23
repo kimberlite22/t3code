@@ -5,7 +5,11 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import packageJson from "../../package.json" with { type: "json" };
-import { recordedMigrations } from "../persistence/databaseMigrationHead.ts";
+import {
+  recordedForkMigrations,
+  recordedMigrations,
+} from "../persistence/databaseMigrationHead.ts";
+import { checkForkMigrationHistory } from "../persistence/ForkMigrations.ts";
 import {
   BUILD_MIGRATION_HEAD,
   checkMigrationHistory,
@@ -106,6 +110,19 @@ export function runServicePreflight(input: {
   if ("message" in recorded) return { status: "blocked", version, reason: recorded.message };
   const { reason, latest = 0 } = checkMigrationHistory(recorded);
   if (reason) return { status: "blocked", version, reason };
+  const recordedFork = recordedForkMigrations(input.databasePath);
+  if (recordedFork === null) {
+    return {
+      status: "blocked",
+      version,
+      reason: `Could not read this database to confirm t3@${version} supports it.`,
+    };
+  }
+  if ("message" in recordedFork) {
+    return { status: "blocked", version, reason: recordedFork.message };
+  }
+  const forkCheck = checkForkMigrationHistory(recordedFork);
+  if (forkCheck.reason) return { status: "blocked", version, reason: forkCheck.reason };
 
   const { trial } = input;
   if (trial === undefined || latest >= BUILD_MIGRATION_HEAD) {
