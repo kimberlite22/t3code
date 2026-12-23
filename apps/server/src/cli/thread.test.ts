@@ -4,7 +4,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { ProjectId, RunId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -33,6 +33,7 @@ import {
   ThreadToolSessionConnector,
   type ThreadTools,
   waitForRun,
+  WorktreeThreadsLookup,
 } from "./thread.ts";
 
 const provideToolSession = (call: McpToolSession["call"]) =>
@@ -1124,4 +1125,78 @@ it.live("resolves a path inside a git worktree of the project's repository to th
     yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
     assert.deepStrictEqual(yield* resolveFrom([sample], path.join(worktree, "pkg")), sample);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("list --worktree queries owning threads and prints links in JSON and text modes", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-worktree-" });
+    const wtDir = path.join(baseDir, "wt", "feature");
+    yield* persistServerRuntimeState({
+      path: path.join(baseDir, "userdata", "server-runtime.json"),
+      state: yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: 3_773,
+      }),
+    });
+    const seen: Array<{ worktreePath: string; includeArchived: boolean }> = [];
+    const matchedThread = {
+      threadId: ThreadId.make("thread-wt-1"),
+      projectId: ProjectId.make("project-1"),
+      title: "Fix overlap",
+      link: "[Fix overlap](t3-thread://v2/env-1/thread-wt-1)",
+      status: "running" as const,
+      branch: "t3/fix-overlap",
+      worktreePath: wtDir,
+      parentThreadId: ThreadId.make("thread-parent"),
+      relationshipToParent: "subagent" as const,
+      archived: false,
+      settled: false,
+      updatedAt: "2026-01-02T00:00:00.000Z",
+    };
+    const provideLookup = Effect.provideService(WorktreeThreadsLookup, (input) => {
+      seen.push({ worktreePath: input.worktreePath, includeArchived: input.includeArchived });
+      return Effect.succeed({
+        environmentId: EnvironmentId.make("env-1"),
+        threads: [matchedThread],
+      });
+    });
+
+    yield* Command.runWith(threadCommand, { version: "0.0.0" })([
+      "list",
+      "--worktree",
+      wtDir,
+      "--include-archived",
+      "--json",
+      "--base-dir",
+      baseDir,
+    ]).pipe(provideLookup);
+
+    assert.deepStrictEqual(seen, [{ worktreePath: path.resolve(wtDir), includeArchived: true }]);
+    const listed = JSON.parse(String((yield* TestConsole.logLines).at(-1)));
+    assert.deepStrictEqual(listed, [matchedThread]);
+
+    yield* Command.runWith(threadCommand, { version: "0.0.0" })([
+      "list",
+      "--worktree",
+      wtDir,
+      "--base-dir",
+      baseDir,
+    ]).pipe(provideLookup);
+    assert.strictEqual(
+      String((yield* TestConsole.logLines).at(-1)),
+      `${matchedThread.threadId}  ${matchedThread.status.padEnd(11)}  ${matchedThread.link}`,
+    );
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        NetService.layer,
+        ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+      ),
+    ),
+  ),
 );

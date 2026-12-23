@@ -64,7 +64,10 @@ import {
 import {
   DpopFailureReason,
   AuthSessionId,
+  EnvironmentId,
   ForwardCompatibleOptional,
+  IsoDateTime,
+  ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
@@ -97,6 +100,7 @@ import { SecretReference } from "./secretReference.ts";
 import {
   OrchestrationV2ShellHttpSnapshot,
   OrchestrationV2ShellResumable,
+  OrchestrationV2ShellThreadStatus,
   OrchestrationV2ThreadBoundedSnapshot,
   OrchestrationV2ThreadDetailSnapshot,
   OrchestrationV2ThreadHistoryPage,
@@ -819,6 +823,37 @@ export const EnvironmentOrchestrationThreadHistoryQuery = Schema.Struct({
   compactItemBodies: Schema.optionalKey(Schema.String),
 });
 
+export const EnvironmentOrchestrationWorktreeThreadsQuery = Schema.Struct({
+  worktreePath: TrimmedNonEmptyString,
+  includeArchived: Schema.optionalKey(Schema.Literals(["0", "1"])),
+});
+export type EnvironmentOrchestrationWorktreeThreadsQuery =
+  typeof EnvironmentOrchestrationWorktreeThreadsQuery.Type;
+
+export const EnvironmentOrchestrationWorktreeThread = Schema.Struct({
+  threadId: ThreadId,
+  projectId: ProjectId,
+  title: Schema.String,
+  link: Schema.String,
+  status: OrchestrationV2ShellThreadStatus,
+  branch: Schema.NullOr(Schema.String),
+  worktreePath: Schema.NullOr(Schema.String),
+  parentThreadId: Schema.NullOr(ThreadId),
+  relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
+  archived: Schema.Boolean,
+  settled: Schema.Boolean,
+  updatedAt: IsoDateTime,
+});
+export type EnvironmentOrchestrationWorktreeThread =
+  typeof EnvironmentOrchestrationWorktreeThread.Type;
+
+export const EnvironmentOrchestrationWorktreeThreadsResponse = Schema.Struct({
+  environmentId: EnvironmentId,
+  threads: Schema.Array(EnvironmentOrchestrationWorktreeThread),
+});
+export type EnvironmentOrchestrationWorktreeThreadsResponse =
+  typeof EnvironmentOrchestrationWorktreeThreadsResponse.Type;
+
 const EnvironmentOrchestrationThreadHistoryErrors = [
   EnvironmentRequestInvalidError,
   EnvironmentScopeRequiredError,
@@ -867,6 +902,14 @@ class EnvironmentOrchestrationHttpApi extends HttpApiGroup.make("orchestration")
       query: EnvironmentOrchestrationThreadHistoryQuery,
       success: OrchestrationV2ThreadHistoryPage,
       error: EnvironmentOrchestrationThreadHistoryErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("worktreeThreads", "/api/orchestration/worktree-threads", {
+      headers: OptionalBearerHeaders,
+      query: EnvironmentOrchestrationWorktreeThreadsQuery,
+      success: EnvironmentOrchestrationWorktreeThreadsResponse,
+      error: EnvironmentOrchestrationSnapshotErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   ) {}
 

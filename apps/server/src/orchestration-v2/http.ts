@@ -3,10 +3,15 @@ import {
   EnvironmentHttpApi,
   OrchestrationV2ThreadBoundedSnapshot,
   type OrchestrationProjectShell,
+  type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import { dedupeHistoryPageBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
+import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
@@ -76,6 +81,7 @@ export const layer = HttpApiBuilder.group(
     const projectStore = yield* ProjectStore.ProjectStoreV2;
     const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
     const digest = yield* Digest.Digest;
+    const fileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
 
     const enrichProjectShells = Effect.fn("http.orchestration.enrichProjectShells")(
       (projects: ReadonlyArray<OrchestrationProjectShell>) =>
@@ -389,6 +395,58 @@ export const layer = HttpApiBuilder.group(
                 }),
               ),
             );
+        }),
+      )
+      .handle(
+        "worktreeThreads",
+        Effect.fn("environment.orchestration.worktreeThreads")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.identifier);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          const includeArchived = args.query.includeArchived === "1";
+          const requestedPath = args.query.worktreePath;
+          const resolvedPath = Option.isSome(fileSystem)
+            ? yield* fileSystem.value
+                .realPath(requestedPath)
+                .pipe(Effect.orElseSucceed(() => requestedPath))
+            : requestedPath;
+          const candidates =
+            resolvedPath === requestedPath ? [requestedPath] : [requestedPath, resolvedPath];
+          const snapshots = yield* Effect.forEach(candidates, (worktreePath) =>
+            Effect.flatten(threadManagement.readShellSnapshot({ worktreePath })),
+          ).pipe(
+            traceLocalHandlerWork,
+            Effect.catch((cause) =>
+              failEnvironmentInternal("orchestration_snapshot_failed", cause),
+            ),
+          );
+          const byId = new Map<OrchestrationV2ThreadShell["id"], OrchestrationV2ThreadShell>();
+          for (const snapshot of snapshots) {
+            for (const thread of snapshot.threads) byId.set(thread.id, thread);
+            if (includeArchived) {
+              for (const thread of snapshot.archivedThreads) byId.set(thread.id, thread);
+            }
+          }
+          const environmentId = yield* environment.getEnvironmentId;
+          const threads = [...byId.values()]
+            .toSorted(
+              (left, right) =>
+                DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt),
+            )
+            .map((shell) => ({
+              threadId: shell.id,
+              projectId: shell.projectId,
+              title: shell.title,
+              link: formatThreadLink({ environmentId, threadId: shell.id }, shell.title),
+              status: shell.status,
+              branch: shell.branch,
+              worktreePath: shell.worktreePath,
+              parentThreadId: shell.lineage.parentThreadId,
+              relationshipToParent: shell.lineage.relationshipToParent,
+              archived: shell.archivedAt !== null,
+              settled: shell.settledOverride === "settled" || shell.settledAt !== null,
+              updatedAt: DateTime.formatIso(shell.updatedAt),
+            }));
+          return { environmentId, threads };
         }),
       );
   }),
