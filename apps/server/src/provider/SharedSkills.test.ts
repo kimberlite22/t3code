@@ -69,6 +69,7 @@ it.layer(NodeServices.layer)("SharedSkills", (it) => {
         path.join(...folder, ".agents", "skills");
 
       const own = yield* writeSkill(skillsOf(here), "review", "Review here.");
+      const longSkill = yield* writeSkill(skillsOf(here), "long-skill", "x".repeat(5_000));
       yield* writeSkill(skillsOf(home), "review", "Review personal.");
       yield* writeSkill(skillsOf(home), "study", "Study.");
       const deploy = yield* writeSkill(skillsOf(other), "deploy", "Deploy it.");
@@ -88,13 +89,14 @@ it.layer(NodeServices.layer)("SharedSkills", (it) => {
       assert.deepEqual(
         listed.map(({ name, shared }) => [name, shared?.project]),
         [
+          ["long-skill", undefined],
           ["review", undefined],
           ["study", undefined],
           ["deploy", "Other"],
           ["phone", "Other"],
         ],
       );
-      assert.equal(listed[0]?.path, own);
+      assert.equal(listed.find((skill) => skill.name === "review")?.path, own);
 
       const native = (file: string, name = "review"): ServerProviderSkill => ({
         name,
@@ -143,16 +145,25 @@ it.layer(NodeServices.layer)("SharedSkills", (it) => {
       );
       assert.include(both, "Review here.");
       assert.notInclude(both, "Deploy it.");
-      // `/goal` occupies the slash slot, so a leading `/skill` or `$skill` in its objective is inlined.
-      assert.include(
-        yield* textFor(
-          "claudeAgent",
-          [{ ...native(own), userInvocationOnly: true }],
-          "/review the branch",
-          true,
-        ),
-        "Review here.",
+      // `/goal` occupies the slash slot: Claude and OpenCode store the whole `/goal` prompt as
+      // the goal condition (Claude enforces a 4,000-char limit), so reference long skills by path.
+      const claudeGoalSkill = yield* textFor(
+        "claudeAgent",
+        [{ ...native(longSkill, "long-skill"), userInvocationOnly: true }],
+        "/long-skill the branch",
+        true,
       );
+      assert.include(claudeGoalSkill, longSkill);
+      assert.notInclude(claudeGoalSkill, "x".repeat(100));
+      assert.isBelow(`/goal /long-skill the branch${claudeGoalSkill}`.length, 4_000);
+      const opencodeGoalSkill = yield* textFor(
+        "opencode",
+        [native(longSkill, "long-skill")],
+        "/long-skill the branch",
+        true,
+      );
+      assert.include(opencodeGoalSkill, longSkill);
+      assert.notInclude(opencodeGoalSkill, "x".repeat(100));
       assert.include(
         yield* textFor("codex", [native(own)], "$review the branch", true),
         "Review here.",
@@ -166,7 +177,7 @@ it.layer(NodeServices.layer)("SharedSkills", (it) => {
       );
       assert.deepEqual(
         merged.workspaceSnapshots?.[0]?.skills.map(({ name }) => name),
-        ["review", "study", "deploy", "phone"],
+        ["review", "long-skill", "study", "deploy", "phone"],
       );
     }),
   );

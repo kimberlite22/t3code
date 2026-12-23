@@ -334,7 +334,7 @@ const makeAgyProfile = Effect.fn("makeAgyProfile")(function* (prefix = "t3-agy-"
         db.exec(
           "CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_format INTEGER, step_payload BLOB)",
         );
-        db.prepare("INSERT INTO steps VALUES (?, ?, ?, ?, ?)").run(
+        db.prepare("INSERT OR REPLACE INTO steps VALUES (?, ?, ?, ?, ?)").run(
           index,
           15,
           options?.status ?? 3,
@@ -3800,6 +3800,32 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
       assert.equal(terminal.status, "completed");
       assert.include(agy.harness.assistantText(turn), "Final assets are ready.");
     }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "caps post-settle pending-reply holds at 30 minutes when a planner step stays running",
+    () =>
+      Effect.gen(function* () {
+        const profile = yield* makeAgyProfile("t3-agy-open-reply-cap-");
+        const agy = yield* openRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          { profileDirectory: profile.dir },
+        );
+        const turn = yield* agy.thread.startTurn("render");
+        yield* agy.awaitPromptSettled();
+
+        yield* profile.writePlannerStep(0, { status: 2 });
+        yield* agy.send(u.cmdDone(agy.command, "render done"));
+        yield* TestClock.adjust("3 seconds");
+        for (let tick = 0; tick < 14; tick += 1) {
+          yield* TestClock.adjust("2 minutes");
+        }
+        assert.lengthOf(agy.harness.terminals(), 0);
+
+        yield* TestClock.adjust("2 minutes");
+        const terminal = yield* turn.awaitTerminal();
+        assert.equal(terminal.status, "completed");
+      }).pipe(Effect.provide(layerSession)),
   );
 
   // regression: #47620 Stop on an unsettled prompt recycles the desynchronized agy process

@@ -24,8 +24,10 @@ import {
   invokeStep,
   LAUNCH,
   makeProfile,
+  plannerStep,
   ROOT,
   transcriptLines,
+  writeStatusStepsDb,
 } from "./AntigravityChildWork.testkit.ts";
 
 const read = (
@@ -902,6 +904,66 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
         yield* fs.remove(transcriptPath);
         yield* fs.symlink(external, transcriptPath);
         expect(yield* pending()).toBe(false);
+      }),
+  );
+
+  it.effect(
+    "detects running or tool-calling trajectory steps and falls back to transcript on DB errors",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-pending-db-" });
+        const pending = () =>
+          readAntigravityPendingReply({ profileDirectory: profile, sessionId: ROOT });
+
+        // Running trajectory step holds the reply open.
+        yield* writeStatusStepsDb({
+          profile,
+          sessionId: ROOT,
+          rows: [{ idx: 0, type: 15, status: 2, payload: new Uint8Array() }],
+        });
+        expect(yield* pending()).toBe(true);
+
+        // DONE PLANNER_RESPONSE with tool calls still expects tool execution.
+        yield* writeStatusStepsDb({
+          profile,
+          sessionId: ROOT,
+          rows: [{ idx: 0, type: 15, status: 3, payload: plannerStep(["call-1"]) }],
+        });
+        expect(yield* pending()).toBe(true);
+
+        // DONE PLANNER_RESPONSE without tool calls does not hold the reply open.
+        yield* writeStatusStepsDb({
+          profile,
+          sessionId: ROOT,
+          rows: [{ idx: 0, type: 15, status: 3, payload: new Uint8Array() }],
+        });
+        expect(yield* pending()).toBe(false);
+
+        // An unreadable or corrupt DB falls back to the transcript check instead of returning false.
+        const dbPath = path.join(profile, "antigravity-acp", "conversations", `${ROOT}.db`);
+        yield* fs.writeFileString(dbPath, "not a sqlite database");
+        const transcriptPath = path.join(
+          profile,
+          "antigravity-acp",
+          "brain",
+          ROOT,
+          ".system_generated",
+          "logs",
+          "transcript.jsonl",
+        );
+        yield* fs.makeDirectory(path.dirname(transcriptPath), { recursive: true });
+        yield* fs.writeFileString(
+          transcriptPath,
+          `${JSON.stringify({
+            step_index: 1,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content: "priority=MESSAGE_PRIORITY_HIGH task-1 finished",
+          })}\n`,
+        );
+        expect(yield* pending()).toBe(true);
       }),
   );
 

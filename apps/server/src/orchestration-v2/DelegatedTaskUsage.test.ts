@@ -268,7 +268,7 @@ describe("delegated usage", () => {
 
   it.effect("lets a slow usage probe finish in the background after the wait timeout", () =>
     Effect.gen(function* () {
-      let current = start;
+      let current: NonNullable<ServerProvider["usageLimits"]> = start;
       const provider = (): ServerProvider => ({
         instanceId,
         driver: ProviderDriverKind.make("antigravity"),

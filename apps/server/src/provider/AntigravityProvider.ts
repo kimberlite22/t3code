@@ -247,30 +247,6 @@ type AntigravityUsageResult = ServerProviderUsageLimits & {
   readonly cliEmail?: string | undefined;
 };
 
-const AntigravitySessionTierMeta = Schema.Struct({
-  antigravity: Schema.optional(
-    Schema.Struct({
-      tier: Schema.optional(
-        Schema.Struct({
-          id: Schema.optional(Schema.String),
-          name: Schema.optional(Schema.String),
-        }),
-      ),
-    }),
-  ),
-});
-const decodeAntigravitySessionTierMeta = Schema.decodeUnknownOption(AntigravitySessionTierMeta);
-
-// Paid Google AI Plus reports id "g1-plus-tier" with name "Antigravity Starter Quota",
-// while unlicensed Workspace Starter Quota uses a different id and has no subscription price.
-function antigravityTierLabel(meta: unknown): string | undefined {
-  const tier = Option.getOrUndefined(decodeAntigravitySessionTierMeta(meta))?.antigravity?.tier;
-  if (tier === undefined) return undefined;
-  if (tier.id?.trim() === "g1-plus-tier") return "Google AI Plus";
-  const name = tier.name?.trim();
-  return name && name.length > 0 ? name : undefined;
-}
-
 interface AntigravityProviderOptions {
   readonly environment?: NodeJS.ProcessEnv;
   readonly stampIdentity: (snapshot: ServerProviderDraft) => Effect.Effect<ServerProvider>;
@@ -294,9 +270,7 @@ interface AntigravityProviderOptions {
   readonly rememberedRuntimeModes?: ReadonlyArray<RuntimeMode>;
   readonly rememberRuntimeModes?: (modes: ReadonlyArray<RuntimeMode>) => Effect.Effect<void>;
   /** Last saved values, because passive health checks do not open an ACP session to observe slash commands or unversioned overrides. */
-  readonly rememberedMetadata?: Pick<ServerProvider, "version" | "slashCommands"> & {
-    readonly authLabel?: string;
-  };
+  readonly rememberedMetadata?: Pick<ServerProvider, "version" | "slashCommands">;
 }
 
 const RUNTIME_MODES_WITHOUT_AUTO = [
@@ -366,7 +340,6 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   const workspaceCommands = new Map<string, ServerProvider["slashCommands"]>();
   const thinkingLevels = new Map<string, ThinkingConfig | null>();
   let defaultModelSlug: string | undefined;
-  let rememberedAuthLabel = usesCredentials ? undefined : options.rememberedMetadata?.authLabel;
   const observeThinkingLevels = (
     configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption> | null | undefined,
     authoritative: boolean,
@@ -650,16 +623,9 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     const supportsTextGeneration = yield* options.supportsTextGeneration;
     const updatedAt = DateTime.formatIso(yield* DateTime.now);
     const supportedRuntimeModes = antigravityRuntimeModes(started.sessionSetupResult);
-    const tierLabel = usesCredentials
-      ? undefined
-      : antigravityTierLabel(started.sessionSetupResult._meta);
     const sessionEmail = yield* readAccountEmail;
     const accountChanged = isOtherAccount(before.draft, sessionEmail);
-    if (accountChanged) {
-      rememberedAuthLabel = undefined;
-      yield* resetUsage;
-    }
-    if (tierLabel !== undefined) rememberedAuthLabel = tierLabel;
+    if (accountChanged) yield* resetUsage;
     const storeSession = SubscriptionRef.modify(metadata, (state) => {
       if (
         state.authRevision !== before.authRevision &&
@@ -686,11 +652,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
           auth: {
             status: "authenticated",
             type: options.auth?.type ?? "oauth-personal",
-            label:
-              tierLabel ??
-              (accountChanged ? undefined : (draft.auth.label ?? rememberedAuthLabel)) ??
-              options.auth?.label ??
-              "Google account",
+            label: options.auth?.label ?? "Google account",
             ...(email && !draft.usageLimits?.needsUsageAccess ? { email } : {}),
           },
           checkedAt: updatedAt,
@@ -849,7 +811,6 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     workspaceCommands.clear();
     thinkingLevels.clear();
     defaultModelSlug = undefined;
-    rememberedAuthLabel = undefined;
   });
 
   const snapshotForCwd = Effect.fn("AntigravityProvider.snapshotForCwd")(function* (

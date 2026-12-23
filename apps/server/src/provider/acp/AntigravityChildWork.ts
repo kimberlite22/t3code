@@ -1993,7 +1993,9 @@ export const readAntigravityPendingReply = Effect.fn("readAntigravityPendingRepl
       const profileRoot = await antigravityProfileRoot(input.profileDirectory);
       if (profileRoot === undefined) return false;
       if (await hasUnreadWakingInboxMessage(profileRoot, input.sessionId)) return true;
-      if (await hasInFlightTrajectoryStep(profileRoot, input.sessionId)) return true;
+      if (await hasInFlightTrajectoryStep(profileRoot, input.sessionId).catch(() => false)) {
+        return true;
+      }
       const lastStep = await readLastTranscriptLine(profileRoot, input.sessionId);
       if (lastStep === undefined || lastStep.type !== "SYSTEM_MESSAGE") return false;
       return (

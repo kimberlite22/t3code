@@ -22,6 +22,12 @@ const LOADS_OWN_SKILLS: ReadonlySet<string> = new Set([
   "pi",
 ]);
 
+/**
+ * Goal commands on these drivers pass the whole text as the goal condition, so reference skills
+ * by path instead of inlining their full body.
+ */
+const GOAL_SKILL_PATH_REFERENCE_DRIVERS: ReadonlySet<string> = new Set(["claudeAgent", "opencode"]);
+
 /** A slash skill opening a `/goal` objective, such as `/goal /orchestrate ...`. */
 const GOAL_LEADING_SLASH_SKILL_PATTERN = new RegExp(
   `^\\/([a-zA-Z0-9][a-zA-Z0-9_-]*(?::[a-zA-Z0-9_-]+)*)${SKILL_TRAILING_BOUNDARY}`,
@@ -39,7 +45,8 @@ export const makePickedSkillText = Effect.gen(function* () {
    * The files of the skills `text` names that the provider will not load itself, ready to append to
    * the prompt; empty when there are none. No provider has heard of a shared skill, Codex drops a
    * name that two files use, Claude expands only the last of its skills in a message, and `/goal`
-   * occupies the slash slot so skills inside its objective are always inlined.
+   * occupies the slash slot so skills inside its objective are resolved explicitly (referenced by
+   * path on drivers that store the whole `/goal` prompt as the condition, and inlined otherwise).
    */
   return Effect.fn("pickedSkillText")(function* (input: {
     readonly threadId: ThreadId;
@@ -88,6 +95,11 @@ export const makePickedSkillText = Effect.gen(function* () {
         (provider?.driver !== "claudeAgent" || name === lastOwn);
       if (!skill?.enabled || loaded || isSkillDisabled(disabled, name)) {
         return Effect.succeed("");
+      }
+      if (inlineGoalSkills && GOAL_SKILL_PATH_REFERENCE_DRIVERS.has(provider?.driver ?? "")) {
+        return Effect.succeed(
+          `\n\n[The user invoked /${name}. Follow the instructions at: ${skill.path}]`,
+        );
       }
       return fileSystem.value.readFileString(skill.path).pipe(
         Effect.catch((error) =>
