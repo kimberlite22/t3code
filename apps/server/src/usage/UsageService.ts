@@ -333,9 +333,12 @@ export class UsageService extends Context.Service<
     readonly readSummary: (input: UsageSummaryInput) => Effect.Effect<UsageSummary, UsageReadError>;
     readonly refreshRates: Effect.Effect<UsagePricing>;
     readonly readRates: Effect.Effect<RateTable>;
-    /** What these provider sessions used since then, message by message, oldest first. */
+    /**
+     * What these provider sessions, each with its driver, used since then, message by message,
+     * oldest first.
+     */
     readonly readSessions: (
-      sessionIds: ReadonlySet<string>,
+      sessions: ReadonlyMap<string, string>,
       sinceMs: number,
     ) => Effect.Effect<ReadonlyArray<UsageRecord>, UsageReadError>;
   }
@@ -2680,28 +2683,55 @@ export const make = Effect.gen(function* () {
   const readRates = ensureRates(false).pipe(Effect.map(() => rates));
 
   const readSessions = Effect.fn("UsageService.readSessions")(function* (
-    sessionIds: ReadonlySet<string>,
+    sessions: ReadonlyMap<string, string>,
     sinceMs: number,
   ) {
-    yield* ensureScanCacheLoaded;
     const settings = yield* readSettings;
-    const { dirs } = yield* resolveTranscriptDirs(
-      settings,
-      retentionCutoff(settings, yield* Clock.currentTimeMillis),
-      false,
+    const retentionCutoffMs = retentionCutoff(settings, yield* Clock.currentTimeMillis);
+    const drivers = new Set(sessions.values());
+    const scans = yield* Effect.forEach(
+      scanReaders.filter(
+        ({ driver, reader }) => reader.savesSessions && drivers.has(driver.driverKind),
+      ),
+      ({ driver, reader }) =>
+        usageInstances(driver, settings).pipe(
+          Effect.flatMap((instances) =>
+            reader.scan({
+              instances,
+              settings,
+              windowStartMs: sinceMs,
+              retentionCutoffMs,
+              awaitRefresh: false,
+              stateDir: config.stateDir,
+            }),
+          ),
+        ),
     ).pipe(Effect.provideContext(readerContext));
-    yield* Effect.forEach(dirs, (dir) => scanTranscriptDir(dir, sinceMs, false), {
-      concurrency: TRANSCRIPT_DIR_CONCURRENCY,
-      discard: true,
-    });
-    yield* schedulePersist;
+    const saved = scans
+      .flat()
+      .flatMap(({ files }) => files ?? [])
+      .map(({ records }) => records);
+    if (transcriptReaders.some(({ driver }) => drivers.has(driver.driverKind))) {
+      yield* ensureScanCacheLoaded;
+      const { dirs } = yield* resolveTranscriptDirs(settings, retentionCutoffMs, false).pipe(
+        Effect.provideContext(readerContext),
+      );
+      yield* Effect.forEach(dirs, (dir) => scanTranscriptDir(dir, sinceMs, false), {
+        concurrency: TRANSCRIPT_DIR_CONCURRENCY,
+        discard: true,
+      });
+      yield* schedulePersist;
+      // The saved files also hold sessions whose transcript the provider has since deleted.
+      for (const entry of fileCache.values()) {
+        if (getFileMeta(entry).sessionIds.some((id) => sessions.has(id)))
+          saved.push(entry.records, entry.tailRecords);
+      }
+    }
     const found: UsageRecord[] = [];
     const copies = new Map<string | number, number>();
-    // The saved files also hold sessions whose transcript the provider has since deleted.
-    for (const entry of fileCache.values()) {
-      if (!getFileMeta(entry).sessionIds.some((id) => sessionIds.has(id))) continue;
-      for (const record of [...entry.records, ...entry.tailRecords]) {
-        if (record.timestampMs < sinceMs || !sessionIds.has(record.sessionId)) continue;
+    for (const records of saved) {
+      for (const record of records) {
+        if (record.timestampMs < sinceMs || !sessions.has(record.sessionId)) continue;
         // One session can be saved in several files, with the same message in each.
         const key =
           record.dedupeKey === null ? found.length : `${record.sessionId}\0${record.dedupeKey}`;

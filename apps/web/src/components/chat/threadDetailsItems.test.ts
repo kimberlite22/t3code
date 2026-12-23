@@ -12,15 +12,15 @@ describe("thread details items", () => {
   it.each([
     {
       legacy: true,
-      items: { usage: false },
-      usage: false,
+      items: { usage: true },
+      usage: true,
       context: true,
       repositories: true,
     },
     {
       legacy: false,
       items: { retired: false, gitActions: false },
-      usage: true,
+      usage: false,
       context: false,
       repositories: false,
     },

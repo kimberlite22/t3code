@@ -1620,6 +1620,11 @@ describe("UsageService", () => {
             .reduce((sum, bucket) => sum + bucket.totals.outputTokens, 0),
           7,
         );
+        const sessions = yield* service.readSessions(new Map([["profile", "antigravity"]]), 0);
+        assert.deepEqual(
+          sessions.map(({ sessionId, totals }) => [sessionId, totals.outputTokens]),
+          [["profile", 7]],
+        );
       }).pipe(
         Effect.provide(
           layerService({ prefix, home, settings: withDefaultInstances(settings, "antigravity") }),
