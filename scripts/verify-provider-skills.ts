@@ -191,10 +191,15 @@ if (import.meta.main) {
     makeSkillFixture(skillName, password),
     "utf8",
   );
-  NodeChildProcess.spawnSync("git", ["init", "--quiet"], { cwd: tempRoot });
-
   let failed = 0;
+  let registered = false;
   try {
+    const git = NodeChildProcess.spawnSync("git", ["init", "--quiet"], { cwd: tempRoot });
+    if (git.status !== 0) throw new Error("Could not initialize the verification repository.");
+    // thread start resolves an existing project. A git repository alone is insufficient.
+    const added = runCli(repoRoot, baseDir, ["project", "add", tempRoot]);
+    if (added.status !== 0) throw new Error("Could not register the verification project.");
+    registered = true;
     console.log(
       `Checking skill /${skillName} (password ${password}) across ${targets.length} enabled providers...`,
     );
@@ -224,6 +229,13 @@ if (import.meta.main) {
       );
     }
   } finally {
+    if (registered) {
+      const removed = runCli(repoRoot, baseDir, ["project", "remove", tempRoot, "--force"]);
+      if (removed.status !== 0) {
+        failed++;
+        console.error(`Could not remove the verification project and its threads at ${tempRoot}.`);
+      }
+    }
     NodeFS.rmSync(tempRoot, { recursive: true, force: true });
   }
   process.exit(failed === 0 ? 0 : 1);
