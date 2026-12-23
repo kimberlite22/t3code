@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// oxlint-disable effecttsgo/node-builtin-import, t3code/no-global-process-runtime -- Standalone CLI wrapper around e2e run.
+// oxlint-disable effecttsgo/node-builtin-import -- Standalone CLI wrapper around e2e run.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -75,7 +75,13 @@ if (import.meta.main) {
   const userArgs = process.argv.slice(2);
   const inferred = inferScenarioTargets(userArgs, scriptsDir);
   const targetArgs = inferred.flatMap((target) => ["--target", target]);
-  const [command, commandArgs] = vitePlusCommand(["exec", "e2e", "run", ...targetArgs, ...userArgs]);
+  const [command, commandArgs] = vitePlusCommand([
+    "exec",
+    "e2e",
+    "run",
+    ...targetArgs,
+    ...userArgs,
+  ]);
   const result = NodeChildProcess.spawnSync(command, commandArgs, {
     cwd: scriptsDir,
     stdio: "inherit",

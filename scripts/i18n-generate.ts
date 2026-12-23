@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-json-in-effect, t3code/no-global-process-runtime -- Standalone CLI wrapper around gt generate.
+// oxlint-disable effecttsgo/node-builtin-import -- Standalone CLI wrapper around gt generate.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

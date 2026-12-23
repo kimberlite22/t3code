@@ -670,7 +670,7 @@ export const AntigravityDriver: ProviderDriver<
               operation: "start",
               detail: isNodeRuntimeUnavailableError(cause.cause)
                 ? nodeRuntimeUnavailableMessage("Antigravity sign-in")
-                : cause.detail,
+                : (cause.detail ?? "Antigravity profile setup failed."),
               cause,
             }),
         ),
