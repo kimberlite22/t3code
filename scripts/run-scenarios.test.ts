@@ -20,10 +20,7 @@ describe("inferScenarioTargets", () => {
   it("infers both targets when web and ios scenarios are combined", () => {
     expect(
       inferScenarioTargets(
-        [
-          "scenarios/thread-opens-by-link.e2e.ts",
-          "scenarios/mobile-opens-a-seeded-thread.e2e.ts",
-        ],
+        ["scenarios/thread-opens-by-link.e2e.ts", "scenarios/mobile-opens-a-seeded-thread.e2e.ts"],
         scriptsDir,
       ),
     ).toEqual(["web", "ios"]);
@@ -31,7 +28,10 @@ describe("inferScenarioTargets", () => {
 
   it("does not override an explicit --target or add targets when no files are passed", () => {
     expect(
-      inferScenarioTargets(["--target", "web", "scenarios/thread-opens-by-link.e2e.ts"], scriptsDir),
+      inferScenarioTargets(
+        ["--target", "web", "scenarios/thread-opens-by-link.e2e.ts"],
+        scriptsDir,
+      ),
     ).toEqual([]);
     expect(inferScenarioTargets([], scriptsDir)).toEqual([]);
   });

@@ -760,7 +760,10 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     "release smoke": outputs.release_smoke,
   }).flatMap(([job, runs]) => (runs ? [job] : []));
   if (ciOnly.length > 0) summary.push(`  CI also runs: ${ciOnly.join(", ")}`);
-  if (input.noTests && (vitestTests.length > 0 || nodeTests.length > 0 || compilerApps.length > 0)) {
+  if (
+    input.noTests &&
+    (vitestTests.length > 0 || nodeTests.length > 0 || compilerApps.length > 0)
+  ) {
     summary.push("  tests skipped: --no-tests");
   }
   if (!runPatchCheck) summary.push("  unused patch check skipped: no dependency files changed");

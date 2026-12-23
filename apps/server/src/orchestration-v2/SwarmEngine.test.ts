@@ -946,7 +946,9 @@ it.live(
           brief: "Prepare",
           swarmId,
         });
-        const startingPeer = addedStarting.peers.find((candidate) => candidate.name === "starting")!;
+        const startingPeer = addedStarting.peers.find(
+          (candidate) => candidate.name === "starting",
+        )!;
         const steerStarting = yield* service.post("user", {
           swarmId,
           text: "Steer before provider turn starts",

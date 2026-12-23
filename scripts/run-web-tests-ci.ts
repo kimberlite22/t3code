@@ -2,8 +2,9 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, t3code/no-global-process-runtime -- Runs a Vitest shard in CI with a per-attempt timeout and one retry on hang.
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
-import * as NodeTimers from "node:timers";
 import * as NodeURL from "node:url";
+
+import * as Effect from "effect/Effect";
 
 import { vitePlusCommand } from "./check-changed-command.ts";
 
@@ -31,7 +32,6 @@ export function runCommandWithTimeout(options: {
     });
     let timedOut = false;
     let settled = false;
-    let killTimer: ReturnType<typeof NodeTimers.setTimeout> | undefined;
 
     const signalTree = (signal: NodeJS.Signals) => {
       if (child.pid === undefined) return;
@@ -47,26 +47,25 @@ export function runCommandWithTimeout(options: {
       }
     };
 
-    const timer = NodeTimers.setTimeout(() => {
-      timedOut = true;
-      console.error(
-        `\n[run-web-tests-ci] Timed out after ${Math.round(options.timeoutMs / 1000)}s; sending SIGTERM to report hung test files.`,
-      );
-      // The vp wrapper and the Vitest reporter can be separate processes.
-      signalTree("SIGTERM");
-      killTimer = NodeTimers.setTimeout(() => {
+    const timer = Effect.runFork(
+      Effect.gen(function* () {
+        yield* Effect.sleep(options.timeoutMs);
+        timedOut = true;
+        console.error(
+          `\n[run-web-tests-ci] Timed out after ${Math.round(options.timeoutMs / 1000)}s; sending SIGTERM to report hung test files.`,
+        );
+        // The vp wrapper and the Vitest reporter can be separate processes.
+        signalTree("SIGTERM");
+        yield* Effect.sleep(killGraceMs);
         signalTree("SIGKILL");
-      }, killGraceMs);
-    }, options.timeoutMs);
+      }),
+    );
 
     const finish = (exitCode: number) => {
       if (settled) return;
       settled = true;
-      NodeTimers.clearTimeout(timer);
-      if (killTimer !== undefined) {
-        NodeTimers.clearTimeout(killTimer);
-        if (detached) signalTree("SIGKILL");
-      }
+      timer.interruptUnsafe();
+      if (timedOut && detached) signalTree("SIGKILL");
       resolve({ exitCode, timedOut });
     };
 
