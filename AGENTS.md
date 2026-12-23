@@ -25,8 +25,7 @@ external services, and local models. It does not apply to manually drawn graphic
 - **Tests and release builds run on GitHub.**
 - **Browser:** Never the T3 integrated browser (`preview_*` tools).
 - **Tasks in Tachyon:** Do any web task your work needs yourself in Tachyon instead.
-- **Secrets:** Check the shared Automatoes vault at `C:\Dev\tools\vault.ps1` if the secret already
-  exists. If it is still missing, add it or request it via `request_secret`.
+- **Secrets:** Check the `vault` tool before requesting a secret.
 
 ### Git
 
@@ -35,8 +34,8 @@ external services, and local models. It does not apply to manually drawn graphic
   code is the source of truth.
 - **PR scope:** Give each PR a purpose. Keep a feature or fix; split changes when parts can be
   reverted independently.
-- **Working together:** Run `C:\Dev\tools\overlap.ps1` before starting and again right before
-  merging; it lists every worktree and open PR that touches your files.
+- **Working together:** Check overlapping worktrees and open PRs with the `overlap` tool
+  before starting and before merging.
 - **Merging:** A PR merges after the repo's test command passes on its final head. When main
   moved on meanwhile, merge the tested head if GitHub reports no conflict; rebase and test again
   only on a conflict. A red main comes first: fixing or reverting it beats your own work.
@@ -49,8 +48,7 @@ external services, and local models. It does not apply to manually drawn graphic
 
 - Agents record feedback. Ideas count too. If your turn hits anything that can be improved,
   fixed or gives you an idea, record it. Disclose any failure to record.
-- Use `C:\Dev\tools\feedback.ps1 turn`. Give `-Agent`, `-Feature` and `-Pr` when applicable. Use one
-  GUID as `-TurnId` for entries from one turn.
+- Record entries through the `feedback` tool.
 - Log each problem as its own entry. Write the gap as actual vs best possible, with numbers if
   appropriate. Add the change that closes it.
 - Name each idea you log in your reply.
@@ -67,7 +65,10 @@ external services, and local models. It does not apply to manually drawn graphic
   suggest what you think is a better option, and flag it for review instead of applying it
   silently. Models solve problems well once they see the problem, while prescribed solutions
   backfire. Illustrative examples anchor models to that list alone, so examples help only as
-  output schemas, and changing specifics rot silently unless a tool checks them.
+  output schemas. Changing specifics rot, and checking them with tests just forces
+  unrelated changes to edit instructions and schemas. MCP tool schemas load on every
+  turn of every session, so verbose descriptions and extra parameters waste context
+  and invite sprawl.
 - **Voice dictation:** The user usually prompts by voice. Occasional misheard words or odd
   phrasing are transcription slips; read for intent from context and ask if genuinely unclear.
 - **How to write:** Explain what changes for users, why, and what it affects.
