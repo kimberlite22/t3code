@@ -9,7 +9,6 @@ import type {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as Option from "effect/Option";
 
 import type { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 
@@ -49,19 +48,23 @@ export const refreshUsageLimits = Effect.fn("DelegatedTaskUsage.refreshUsageLimi
   registry: Registry,
   instanceId?: ProviderInstanceId,
 ) {
-  // A timeout on the probe itself waits for its finalizers. Bound the join instead.
+  // Bound the wait, not the probe: slower probes (such as agy usage) finish in the background so
+  // the next reading is fresh instead of staying stale across turns.
   const probe = yield* Effect.forkDetach(
     Effect.suspend(() =>
       instanceId === undefined
         ? registry.refreshUsageLimits(undefined, { fresh: true })
         : registry.refreshUsageLimits(instanceId),
+    ).pipe(
+      Effect.timeoutOption("60 seconds"),
+      Effect.catchCause(() => Effect.void),
     ),
   );
-  const result = yield* Fiber.await(probe).pipe(
+  yield* Fiber.await(probe).pipe(
     Effect.timeoutOption(instanceId === undefined ? "5 seconds" : "750 millis"),
     Effect.onInterrupt(() => Effect.asVoid(Effect.forkDetach(Fiber.interrupt(probe)))),
+    Effect.asVoid,
   );
-  if (Option.isNone(result)) yield* Effect.forkDetach(Fiber.interrupt(probe));
 });
 
 export const terminalUsageLimits = Effect.fn("DelegatedTaskUsage.terminalUsageLimits")(function* (

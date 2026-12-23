@@ -1,7 +1,10 @@
 import type { ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { isSkillDisabled } from "@t3tools/shared/agentTools";
-import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
+import {
+  SKILL_MENTION_PATTERN,
+  SKILL_TRAILING_BOUNDARY,
+} from "@t3tools/shared/composerInlineTokens";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -19,6 +22,18 @@ const LOADS_OWN_SKILLS: ReadonlySet<string> = new Set([
   "pi",
 ]);
 
+/**
+ * Goal commands on these drivers pass the whole text as the goal condition, so reference skills
+ * by path instead of inlining their full body.
+ */
+const GOAL_SKILL_PATH_REFERENCE_DRIVERS: ReadonlySet<string> = new Set(["claudeAgent", "opencode"]);
+
+/** A slash skill opening a `/goal` objective, such as `/goal /orchestrate ...`. */
+const GOAL_LEADING_SLASH_SKILL_PATTERN = new RegExp(
+  `^\\/([a-zA-Z0-9][a-zA-Z0-9_-]*(?::[a-zA-Z0-9_-]+)*)${SKILL_TRAILING_BOUNDARY}`,
+  "u",
+);
+
 /** Services are optional so the orchestration core keeps running without providers in tests. */
 export const makePickedSkillText = Effect.gen(function* () {
   const fileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
@@ -27,20 +42,25 @@ export const makePickedSkillText = Effect.gen(function* () {
   const sharedSkills = yield* Effect.serviceOption(SharedSkills.SharedSkills);
 
   /**
-   * The files of the skills `text` names that the provider will not load itself, ready to append to
-   * the prompt; empty when there are none. No provider has heard of a shared skill, Codex drops a
-   * name that two files use, and Claude expands only the last of its skills in a message.
+   * Appends skills `text` names that the provider will not load (shared skills, colliding Codex
+   * names, earlier Claude skills, and `/goal` skills: path-referenced on Claude/OpenCode).
    */
   return Effect.fn("pickedSkillText")(function* (input: {
     readonly threadId: ThreadId;
     readonly instanceId: ProviderInstanceId;
     readonly cwd: string | null;
     readonly text: string;
+    readonly inlineGoalSkills?: boolean;
   }) {
     const { cwd, instanceId } = input;
-    const names = [...input.text.matchAll(SKILL_MENTION_PATTERN)].flatMap(
-      (match) => match[2] ?? [],
-    );
+    const inlineGoalSkills = input.inlineGoalSkills === true;
+    const leadingSlash = inlineGoalSkills
+      ? GOAL_LEADING_SLASH_SKILL_PATTERN.exec(input.text.trimStart())?.[1]
+      : undefined;
+    const names = [
+      ...(leadingSlash === undefined ? [] : [leadingSlash]),
+      ...[...input.text.matchAll(SKILL_MENTION_PATTERN)].flatMap((match) => match[2] ?? []),
+    ];
     if (
       names.length === 0 ||
       cwd === null ||
@@ -66,11 +86,17 @@ export const makePickedSkillText = Effect.gen(function* () {
       const matches = own.filter((skill) => skill.name === name);
       const skill = matches[0] ?? shared.find((candidate) => candidate.name === name);
       const loaded =
+        !inlineGoalSkills &&
         matches.length === 1 &&
         LOADS_OWN_SKILLS.has(provider?.driver ?? "") &&
         (provider?.driver !== "claudeAgent" || name === lastOwn);
       if (!skill?.enabled || loaded || isSkillDisabled(disabled, name)) {
         return Effect.succeed("");
+      }
+      if (inlineGoalSkills && GOAL_SKILL_PATH_REFERENCE_DRIVERS.has(provider?.driver ?? "")) {
+        return Effect.succeed(
+          `\n\n[The user invoked /${name}. Follow the instructions at: ${skill.path}]`,
+        );
       }
       return fileSystem.value.readFileString(skill.path).pipe(
         Effect.catch((error) =>

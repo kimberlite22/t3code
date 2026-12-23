@@ -821,6 +821,14 @@ export function parseGoalCommand(message: {
   }
 }
 
+const APPENDED_SKILL_BLOCKS =
+  /(?:\n\n<skill>\n<name>[^\n]+<\/name>\n<path>[^\n]+<\/path>\n[\s\S]*?\n<\/skill>)+$/u;
+
+/** Removes `<skill>` blocks appended to a prompt when storing or validating the user's goal text. */
+export function stripAppendedSkillBlocks(text: string): string {
+  return text.replace(APPENDED_SKILL_BLOCKS, "");
+}
+
 /** Why T3 Code sent this `/compact` on its own, or undefined for one someone asked for. */
 export function idleCompactionOf(
   message: CompactionMessageFields,

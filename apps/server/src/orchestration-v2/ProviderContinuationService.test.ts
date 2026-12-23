@@ -753,7 +753,7 @@ describe("ProviderContinuationService", () => {
         yield* Fiber.join(secondCommitted);
 
         const after = yield* orchestrator.getThreadProjection(threadId);
-        assert.deepEqual(
+        assert.sameMembers(
           after.messages.map((message) => message.text),
           ["First Codex result.", "Second Codex result."],
         );

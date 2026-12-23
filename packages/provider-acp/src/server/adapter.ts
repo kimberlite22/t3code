@@ -35,6 +35,7 @@ import {
   type ThreadId,
   isRuntimeModeAbove,
   parseGoalCommand,
+  stripAppendedSkillBlocks,
   type TurnTokenUsage,
 } from "@t3tools/contracts";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
@@ -11853,8 +11854,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               context.backgroundFinalizeGeneration === generation &&
               !hasDeferredBackgroundWork(context);
             if (!stillCurrent()) return;
+            const openReplyMaxQuietMs = flavor.idleTimeoutMs ?? 30 * 60_000;
+            const withinQuietBound =
+              !replyOpen ||
+              (yield* Clock.currentTimeMillis) - context.lastProgressAt < openReplyMaxQuietMs;
             const pendingReply =
-              !replyOpen && flavor.hasPendingReply !== undefined
+              withinQuietBound && flavor.hasPendingReply !== undefined
                 ? yield* flavor.hasPendingReply(context.nativeThreadId)
                 : false;
             if (!stillCurrent()) return;
@@ -13244,7 +13249,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 ? {}
                 : { pendingBackgroundTasks: knownPendingBackgroundTasks }),
               ...(goalCommand?.type === "set"
-                ? { goal: { objective: goalCommand.objective, status: "active" as const } }
+                ? {
+                    goal: {
+                      objective: stripAppendedSkillBlocks(goalCommand.objective),
+                      status: "active" as const,
+                    },
+                  }
                 : turnInput.providerThread.goal == null
                   ? {}
                   : { goal: null }),

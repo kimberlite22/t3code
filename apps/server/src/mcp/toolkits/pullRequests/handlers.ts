@@ -23,6 +23,7 @@ import {
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
+import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as Cause from "effect/Cause";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -1702,7 +1703,7 @@ const make = Effect.gen(function* () {
             }),
           }),
         );
-      }),
+      }).pipe(Effect.provideService(SourceControlRateLimit.Interactive, true)),
     ),
     ci_logs: McpToolAccess.reads((input) =>
       Effect.gen(function* () {

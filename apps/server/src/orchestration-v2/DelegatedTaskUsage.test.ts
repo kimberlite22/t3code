@@ -16,6 +16,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import {
   accountUsageLimits,
+  cachedUsageLimits,
   delegatedTokens,
   subscriptionUsage,
   terminalUsageLimits,
@@ -262,6 +263,51 @@ describe("delegated usage", () => {
       yield* Deferred.await(probing);
       yield* TestClock.adjust("1 second");
       assert.deepEqual(yield* Fiber.join(fiber), before);
+    }),
+  );
+
+  it.effect("lets a slow usage probe finish in the background after the wait timeout", () =>
+    Effect.gen(function* () {
+      let current: NonNullable<ServerProvider["usageLimits"]> = start;
+      const provider = (): ServerProvider => ({
+        instanceId,
+        driver: ProviderDriverKind.make("antigravity"),
+        enabled: true,
+        installed: true,
+        version: "test",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: current.checkedAt,
+        models: [],
+        skills: [],
+        slashCommands: [],
+        usageLimits: current,
+      });
+      const release = yield* Deferred.make<void>();
+      const finished = yield* Deferred.make<void>();
+      const registry = {
+        getProviders: Effect.sync(() => [provider()]),
+        refreshUsageLimits: () =>
+          Deferred.await(release).pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                current = end;
+              }),
+            ),
+            Effect.andThen(Deferred.succeed(finished, undefined)),
+            Effect.asVoid,
+          ),
+      };
+      const startedAt = DateTime.makeUnsafe(start.checkedAt);
+      const fiber = yield* terminalUsageLimits(registry, instanceId, startedAt).pipe(
+        Effect.forkChild,
+      );
+      yield* TestClock.adjust("1 second");
+      assert.deepEqual(yield* Fiber.join(fiber), before);
+
+      yield* Deferred.succeed(release, undefined);
+      yield* Deferred.await(finished);
+      assert.deepEqual(yield* cachedUsageLimits(registry, instanceId), after);
     }),
   );
 });

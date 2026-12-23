@@ -46,7 +46,7 @@ export const invokeStep = (input: {
       ),
     ),
   );
-const plannerStep = (callIds: ReadonlyArray<string>) =>
+export const plannerStep = (callIds: ReadonlyArray<string>) =>
   proto(field(20, proto(...callIds.map((id) => field(7, toolCall(id))))));
 
 export const transcriptLines = [
@@ -97,6 +97,34 @@ export const makeProfile = Effect.fn("makeProfile")(function* (input: {
   for (const [idx, type, payload] of input.steps(logUri)) insert.run(idx, type, payload);
   database.close();
   return { profile, transcriptPath, logUri };
+});
+
+export const writeStatusStepsDb = Effect.fn("writeStatusStepsDb")(function* (input: {
+  readonly profile: string;
+  readonly sessionId: string;
+  readonly rows: ReadonlyArray<{
+    readonly idx: number;
+    readonly type: number;
+    readonly status: number;
+    readonly payload: Uint8Array;
+  }>;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const dir = path.join(input.profile, "antigravity-acp", "conversations");
+  yield* fs.makeDirectory(dir, { recursive: true });
+  const database = new NodeSqlite.DatabaseSync(path.join(dir, `${input.sessionId}.db`));
+  try {
+    database.exec(
+      "CREATE TABLE IF NOT EXISTS steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_format integer NOT NULL DEFAULT 0, step_payload blob)",
+    );
+    const insert = database.prepare(
+      "INSERT OR REPLACE INTO steps (idx, step_type, status, step_format, step_payload) VALUES (?, ?, ?, 0, ?)",
+    );
+    for (const row of input.rows) insert.run(row.idx, row.type, row.status, row.payload);
+  } finally {
+    database.close();
+  }
 });
 
 export const autoApproved = (logUri: string) =>
