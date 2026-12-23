@@ -1734,9 +1734,10 @@ it.live.each([
   }).pipe(Effect.scoped),
 );
 
-it.live("logs the cause and closes the socket when startRpcServer fails", () =>
+const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+it.live("closes a failed RPC socket without logging secrets", () =>
   Effect.gen(function* () {
-    const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
     const logged: Array<string> = [];
     const logger = Logger.make((options) => {
       logged.push(encodeUnknownJson(options.message));
@@ -1767,7 +1768,9 @@ it.live("logs the cause and closes the socket when startRpcServer fails", () =>
         Layer.provide(FetchHttpClient.layer),
       ),
     ).pipe(Layer.provide(Layer.fresh(layerConfigSources)));
-    const route = Ws.makeWsRoute(() => Effect.die(new Error("missing rpc service")));
+    const route = Ws.makeWsRoute(() =>
+      Effect.die(new Error("wss://private.invalid/ws?wsTicket=fake-ticket Bearer fake-token")),
+    );
     const context = yield* Layer.build(
       HttpRouter.serve(route, { disableListenLog: true }).pipe(
         Layer.provideMerge(
@@ -1809,11 +1812,11 @@ it.live("logs the cause and closes the socket when startRpcServer fails", () =>
     assert.notEqual(closed, "timeout");
     assert.isTrue(
       logged.some(
-        (entry) =>
-          entry.includes("WebSocket RPC server failed") && entry.includes("missing rpc service"),
+        (entry) => entry.includes("WebSocket RPC server failed") && entry.includes("Die"),
       ),
       encodeUnknownJson(logged),
     );
+    assert.notMatch(logged.join(" "), /private\.invalid|fake-ticket|fake-token|rpc-crash-test/);
   }).pipe(Effect.scoped),
 );
 

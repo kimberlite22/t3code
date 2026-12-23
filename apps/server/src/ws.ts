@@ -33,7 +33,6 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Base64 from "effect/encoding/Base64";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -1315,7 +1314,7 @@ type ExtractedWsRpcTag =
 type RemainingWsRpc = Exclude<ServerWsRpc, { readonly _tag: ExtractedWsRpcTag }>;
 
 // RpcGroup.toLayer derives each handler's requirements by scanning every RPC in
-// the group, so its type cost grows with handlers × RPCs. Register remaining
+// the group, so its type cost grows with handlers Ã— RPCs. Register remaining
 // handlers in two disjoint groups to stay below TypeScript's instantiation limit.
 const SPLIT_WS_RPC_PREFIXES = [
   "server",
@@ -5171,12 +5170,17 @@ export const makeWsRoute = <E, R>(
         const { protocol, httpEffect } = yield* RpcServer.makeProtocolWithHttpEffectWebsocket;
         yield* startRpcServer(connection).pipe(
           Effect.provideService(RpcServer.Protocol, withOutputWindow(protocol, { ackWindow })),
-          Effect.onExit((exit) => {
-            if (Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause)) return Effect.void;
-            return Effect.logError("WebSocket RPC server failed", {
-              sessionId: session.sessionId,
-              cause: Cause.pretty(exit.cause),
-            }).pipe(Effect.andThen(Deferred.succeed(rpcServerFailed, undefined)));
+          Effect.catchCause((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) return Effect.void;
+            // Exception messages and stacks can include credentials from the upgrade URL.
+            const reasons = cause.reasons.map((reason) =>
+              reason._tag === "Die" && Context.isServiceNotFoundError(reason.defect)
+                ? "Missing service"
+                : reason._tag,
+            );
+            return Effect.logError("WebSocket RPC server failed", { reasons }).pipe(
+              Effect.andThen(Deferred.succeed(rpcServerFailed, undefined)),
+            );
           }),
           Effect.forkScoped,
         );
