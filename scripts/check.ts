@@ -1,0 +1,45 @@
+#!/usr/bin/env node
+// oxlint-disable effecttsgo/node-builtin-import, t3code/no-global-process-runtime -- Standalone CLI wrapper around vp check.
+import * as NodeChildProcess from "node:child_process";
+
+import { vitePlusCommand } from "./check-changed-command.ts";
+
+const normalizePath = (value: string) =>
+  value.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/+$/, "");
+
+/** Runs @t3tools/marketing typecheck only when checking the whole workspace or marketing paths. */
+export function shouldCheckMarketing(args: ReadonlyArray<string>): boolean {
+  const paths: Array<string> = [];
+  let afterDoubleDash = false;
+  for (const arg of args) {
+    if (!afterDoubleDash && arg === "--") {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!afterDoubleDash && arg.startsWith("-")) continue;
+    paths.push(normalizePath(arg));
+  }
+  if (paths.length === 0) return true;
+  return paths.some(
+    (file) =>
+      file === "" ||
+      file === "." ||
+      file === "apps/marketing" ||
+      file.startsWith("apps/marketing/"),
+  );
+}
+
+const run = (args: ReadonlyArray<string>): number => {
+  const [command, commandArgs] = vitePlusCommand(args);
+  const result = NodeChildProcess.spawnSync(command, commandArgs, { stdio: "inherit" });
+  return result.status ?? 1;
+};
+
+if (import.meta.main) {
+  const args = process.argv.slice(2);
+  if (shouldCheckMarketing(args)) {
+    const marketingExit = run(["run", "--filter", "@t3tools/marketing", "typecheck"]);
+    if (marketingExit !== 0) process.exit(marketingExit);
+  }
+  process.exit(run(["exec", "effect-tsgo", "vp", "check", ...args]));
+}
