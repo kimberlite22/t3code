@@ -18,12 +18,45 @@ permissions:
 
 concurrency:
   group: fork-ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  # Skips test shards a pull request cannot affect, matching ci.yml.
+  # Pushes and workflow_dispatch run the full set as the backstop.
+  changes:
+    name: Changes
+    if: github.repository != 'pingdotgg/t3code'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.detect.outputs.build }}
+      test: ${{ steps.detect.outputs.test }}
+      test_packages: ${{ steps.detect.outputs.test_packages }}
+      test_web: ${{ steps.detect.outputs.test_web }}
+      test_server: ${{ steps.detect.outputs.test_server }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
+          sparse-checkout: |
+            /pnpm-workspace.yaml
+            /.github/scripts/ci-changes.cjs
+            /.github/actions/ci-changes/
+            /*/package.json
+            /*/*/package.json
+            /apps/mobile-nitro/Modules/*/package.json
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Detect affected jobs
+        id: detect
+        uses: ./.github/actions/ci-changes
+
   check-and-test:
     name: Typecheck, thread usage and MCP insights tests
-    if: github.repository != 'pingdotgg/t3code'
+    needs: changes
+    if: ${{ github.repository != 'pingdotgg/t3code' && !cancelled() && (needs.changes.outputs.test_server != 'false' || needs.changes.outputs.test_web != 'false' || needs.changes.outputs.test != 'false' || needs.changes.outputs.build != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -150,14 +183,17 @@ jobs:
         run: vp fmt --check .github/workflows/fork-ci.yml $CHECK_FILES apps/web/src/i18n/translations/*.json
 
       - name: Check web message catalogs
+        if: ${{ !cancelled() && needs.changes.outputs.test_web != 'false' }}
         working-directory: apps/web
         run: node node_modules/gt/bin/main.js generate --check
 
       - name: Run delegate usage and MCP server tests
+        if: ${{ !cancelled() && needs.changes.outputs.test_server != 'false' }}
         working-directory: apps/server
         run: vp test run src/orchestration-v2/DelegatedTaskUsage.test.ts src/mcp/OrchestratorMcpService.test.ts src/peer/RemoteDelegation.test.ts src/mcp/OrchestratorMcpService.activity.test.ts stories/DelegatedTasks.story.ts src/orchestration-v2/ProjectionStore.test.ts
 
       - name: Test message swarms and the MCP context budget
+        if: ${{ !cancelled() && needs.changes.outputs.test_server != 'false' }}
         working-directory: apps/server
         run: >-
           vp test run src/orchestration-v2/SwarmEngine.test.ts
@@ -165,24 +201,28 @@ jobs:
           src/persistence/reconcileV2PreviewMigration.test.ts
 
       - name: Test swarm tool presentation
+        if: ${{ !cancelled() && needs.changes.outputs.test != 'false' }}
         working-directory: packages/shared
         run: vp test run src/t3McpToolPresentation.test.ts
 
       - name: Run client projection tests
+        if: ${{ !cancelled() && needs.changes.outputs.test != 'false' }}
         working-directory: packages/client-runtime
         run: vp test run src/state/orchestrationV2Projection.test.ts src/state/threadShell.test.ts
 
       - name: Install Chromium
+        if: ${{ !cancelled() && needs.changes.outputs.test_web != 'false' }}
         run: node apps/web/node_modules/playwright/cli.js install --only-shell chromium
 
       - name: Test swarm UI in Chromium
+        if: ${{ !cancelled() && needs.changes.outputs.test_web != 'false' }}
         working-directory: apps/web
         env:
           VITE_SWARM_UI_SCREENSHOTS: "1"
         run: vp test run src/components/swarm/Swarm.browser.test.tsx
 
       - name: Upload swarm UI screenshots
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.changes.outputs.test_web != 'false' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: swarm-ui
@@ -190,6 +230,7 @@ jobs:
           if-no-files-found: error
 
       - name: Test Thread details
+        if: ${{ !cancelled() && needs.changes.outputs.test_web != 'false' }}
         working-directory: apps/web
         env:
           VITE_THREAD_USAGE_SCREENSHOTS: "1"
@@ -200,6 +241,7 @@ jobs:
           src/components/chat/ThreadDetailsPanel.browser.test.tsx
 
       - name: Upload Thread usage screenshots
+        if: ${{ !cancelled() && needs.changes.outputs.test_web != 'false' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: thread-usage
@@ -207,6 +249,7 @@ jobs:
           if-no-files-found: error
 
       - name: Run MCP activity and adapter tests
+        if: ${{ !cancelled() && needs.changes.outputs.test_server != 'false' }}
         working-directory: apps/server
         run: >-
           vp test run src/mcp/ThreadMcpInsights.test.ts src/mcp/resolveAgentTools.test.ts
@@ -215,39 +258,41 @@ jobs:
           src/orchestration-v2/Adapters/ClaudeAdapter.test.ts
 
       - name: Run thread details MCP tests
+        if: ${{ !cancelled() && needs.changes.outputs.test_web != 'false' }}
         working-directory: apps/web
         env:
           VITE_MCP_SCREENSHOT: "1"
         run: vp test run src/components/chat/ThreadDetailsMcp.browser.test.tsx
 
       - name: Upload MCP panel screenshots
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.changes.outputs.test_web != 'false' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: mcp-panel
           path: apps/web/src/components/chat/__screenshots__/ThreadDetailsMcp.browser.test.tsx/*.png
 
       - name: Run contracts tests
+        if: ${{ !cancelled() && needs.changes.outputs.test != 'false' }}
         working-directory: packages/contracts
         run: vp test run --config ../../vite.config.ts --dir . --passWithNoTests
 
       # Types cannot show a service missing from the running server, so open a thread in the real app.
       - name: Open a thread in the real app
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
         run: |
           (cd scripts && vp exec e2e-web install chromium)
           vp run scenarios --target web scenarios/thread-opens-by-link.e2e.ts
 
       - name: Verify server answers WebSocket server.probe
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.changes.outputs.test_server != 'false' }}
         run: node scripts/smoke-built-server.ts --server-entry apps/server/src/bin.ts
 
       - name: Build web app
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.changes.outputs.test_web != 'false' }}
         run: vp run --filter @t3tools/web build
 
       - name: Upload built web app
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.changes.outputs.test_web != 'false' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: t3code-web-dist
@@ -262,7 +307,8 @@ jobs:
   # ci.yml needs upstream's paid runners, so in a fork it stays queued. These run its tests here.
   server-tests:
     name: Server tests ${{ matrix.shard }}
-    if: github.repository != 'pingdotgg/t3code'
+    needs: changes
+    if: ${{ github.repository != 'pingdotgg/t3code' && !cancelled() && needs.changes.outputs.test_server != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -290,7 +336,8 @@ jobs:
 
   web-tests:
     name: Web tests ${{ matrix.shard }}
-    if: github.repository != 'pingdotgg/t3code'
+    needs: changes
+    if: ${{ github.repository != 'pingdotgg/t3code' && !cancelled() && needs.changes.outputs.test_web != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -318,7 +365,8 @@ jobs:
 
   package-tests:
     name: Package, desktop and mobile tests, workspace lint
-    if: github.repository != 'pingdotgg/t3code'
+    needs: changes
+    if: ${{ github.repository != 'pingdotgg/t3code' && !cancelled() && (needs.changes.outputs.test != 'false' || needs.changes.outputs.test_web != 'false' || needs.changes.outputs.test_server != 'false' || needs.changes.outputs.build != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -335,20 +383,29 @@ jobs:
         uses: ./.github/actions/setup-ci-deps
 
       - name: Install browser secret helper build libraries
+        if: ${{ !cancelled() && needs.changes.outputs.test != 'false' && (needs.changes.outputs.test_packages == '' || contains(needs.changes.outputs.test_packages, '@t3tools/desktop')) }}
         run: sudo apt-get update && sudo apt-get install -y libsecret-1-dev pkg-config
 
       - name: Ensure Electron runtime is installed
+        if: ${{ !cancelled() && needs.changes.outputs.test != 'false' && (needs.changes.outputs.test_packages == '' || contains(needs.changes.outputs.test_packages, '@t3tools/desktop')) }}
         run: vp run --filter @t3tools/desktop ensure:electron
 
       - name: Lint and typecheck the workspace
         run: vp exec effect-tsgo vp check --no-fmt
 
       - name: Test
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.changes.outputs.test != 'false' }}
+        env:
+          TEST_PACKAGES: ${{ needs.changes.outputs.test_packages }}
         run: |
           set -o pipefail
+          filters=(--filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web')
+          if [[ -n "$TEST_PACKAGES" ]]; then
+            filters=()
+            for package in $TEST_PACKAGES; do filters+=(--filter "$package"); done
+          fi
           # The runner's trace writer can crash on surrogate pairs in test output.
-          vp run --parallel --concurrency-limit 3 --filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web' test 2>&1 | python3 -u -c '
+          vp run --parallel --concurrency-limit 3 "${filters[@]}" test 2>&1 | python3 -u -c '
           import sys
           for line in sys.stdin:
               sys.stdout.write(line.encode("ascii", "backslashreplace").decode("ascii"))
