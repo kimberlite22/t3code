@@ -124,7 +124,7 @@ function Facts({
           <tr>
             <td />
             {head.map((label) => (
-              <th key={label} scope="col" className="ps-4 text-end font-normal">
+              <th key={label} scope="col" className="ps-4 text-end font-normal whitespace-nowrap">
                 {label}
               </th>
             ))}
@@ -401,7 +401,7 @@ function FullLimits({
       <CollapsiblePanel>
         <div className="flex flex-col gap-1.5 px-2.5 pt-1 pb-1.5 text-xs">
           <Facts
-            className="w-full [&_th]:whitespace-normal"
+            className="w-full [&_th[scope=row]]:whitespace-normal"
             head={limits.map(({ label }) => label)}
             groups={[
               [
@@ -425,18 +425,20 @@ function FullLimits({
               ],
             ]}
           />
-          <Button
-            variant="link"
-            size="xs"
-            className="-mx-2 self-start"
-            onClick={() =>
-              void navigate({ to: "/settings/providers", search: { environmentId, instanceId } })
-            }
-          >
-            {price === null
-              ? gt`Set your monthly price`
-              : gt`Based on ${{ price: format.usd(price) }} a month`}
-          </Button>
+          <div className="flex items-center justify-between gap-2">
+            {price === null ? null : (
+              <span>{gt`Based on ${{ price: format.usd(price) }} a month`}</span>
+            )}
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() =>
+                void navigate({ to: "/settings/providers", search: { environmentId, instanceId } })
+              }
+            >
+              {price === null ? gt`Set your monthly price` : gt`Change`}
+            </Button>
+          </div>
           <span>
             {gt`The average is over every thread on this account in the last ${{ days: lookbackDays }} days. Use outside T3 Code makes all of this read too low.`}
           </span>
