@@ -777,6 +777,29 @@ const CODEX_PLAN_CAPACITY: Record<string, number> = {
 // Claude's published plan multipliers describe the session allowance only.
 const CLAUDE_SESSION_CAPACITY: Record<string, number> = { Pro: 1, Max: 5, Ultra: 20 };
 
+/** List prices in USD. A price the user set on the account goes ahead of these. */
+const PLAN_MONTHLY_PRICE_USD: Record<string, number> = {
+  "Claude Pro Subscription": 20,
+  "Claude Max Subscription": 100,
+  "Claude Ultra Subscription": 200,
+  "ChatGPT Go Subscription": 8,
+  "ChatGPT Plus Subscription": 20,
+  "ChatGPT Pro 100 Subscription": 100,
+  "ChatGPT Pro 200 Subscription": 200,
+  "ChatGPT Pro 500 Subscription": 500,
+};
+const OPENCODE_GO_MONTHLY_PRICE_USD = 10;
+
+/** What a subscription costs, or null when the provider does not say which one it is. */
+export function planMonthlyPriceUsd(
+  plan: string | null | undefined,
+  windows: ReadonlyArray<{ readonly id: string }>,
+): number | null {
+  // OpenCode names no plan, but only OpenCode Go has these limits.
+  if (windows.some(({ id }) => id.startsWith("go_"))) return OPENCODE_GO_MONTHLY_PRICE_USD;
+  return (plan && PLAN_MONTHLY_PRICE_USD[plan]) || null;
+}
+
 function planCapacity(account: LimitAccount, kind: ServerProviderUsageWindow["kind"]) {
   if (!account.plan) return undefined;
   if (account.driver === "codex" && (kind === "session" || kind === "weekly")) {

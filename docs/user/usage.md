@@ -49,6 +49,7 @@ t3 usage cost --since 2026-09-01 --until 2026-09-26
 **Usage → Limits** pools subscription quotas per provider across connected environments and hubs (deduplicating the same account signed in on multiple machines).
 
 - **In chat**: Run `/usage-limits` in the composer to view the current model's snapshot without running the agent. On web and desktop, turn on **Settings → Appearance → Thread details → Usage limits** to also see the account's limits left of the chat with thread details open, or in the thread details card when the window is too narrow.
+- **What a full limit is worth** (web/desktop): With thread details open, expand **What 100% gets you** in a thread's usage. It estimates the tokens in a full session and week, what they cost at API prices, and how much of that your subscription covers. T3 Code knows the list prices of Claude, ChatGPT and OpenCode Go plans. For any other price, such as an Antigravity plan, set **Monthly price** on the account in **Settings → Providers**.
 - **Reset credits**: Click an account segment/row to inspect plan details and redeem banked Codex/Claude reset credits via **Use reset** (Claude resets unavailable on macOS Keychain logins).
 - **Provider notes**:
   - **OpenCode**: OpenCode 2 servers with usage reporting show Go allowances and Console budgets for the connected workspace. Local servers can also report Go usage from a Go API key (`OPENCODE_API_KEY`).

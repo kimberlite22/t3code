@@ -1,5 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  type FullLimit,
+  fullLimits,
   summarizeThreadUsage,
   type ThreadUsageAccount,
   type ThreadUsageTurn,
@@ -14,8 +16,11 @@ import type {
 import { isAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
-import { formatPercent, formatTokens } from "@t3tools/shared/usageFormat";
+import { formatPercent, formatTokens, formatUsdEstimate } from "@t3tools/shared/usageFormat";
+import { planMonthlyPriceUsd } from "@t3tools/shared/usageLimits";
+import { useNavigate } from "@tanstack/react-router";
 import { useGT, useMessages } from "gt-react";
+import { ChevronRightIcon } from "lucide-react";
 import { createContext, use, useRef, type ReactNode, type RefObject } from "react";
 
 import { usePrimarySettings } from "../../hooks/useSettings";
@@ -28,9 +33,12 @@ import {
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
+import { Button } from "../ui/button";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { ScrollArea } from "../ui/scroll-area";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { THREAD_DETAILS_PANEL_HEADING_CLASS } from "./threadDetailsPanelStyles";
+import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { userMessagePreview } from "./timelineMinimapItems";
 
@@ -96,24 +104,27 @@ function useFormat() {
     percent: (percent: number) => formatPercent(percent / 100, percent >= 10 ? 0 : 1, locale),
     wholePercent: (percent: number) => formatPercent(percent / 100, 0, locale),
     tokens: (count: number) => formatTokens(count, locale),
+    usd: (value: number) => formatUsdEstimate(value, locale),
   };
 }
 
 function Facts({
   head,
   groups,
+  className,
 }: {
   readonly head?: ReadonlyArray<string>;
+  readonly className?: string;
   readonly groups: ReadonlyArray<ReadonlyArray<Fact>>;
 }) {
   return (
-    <table className="tabular-nums">
+    <table className={cn("tabular-nums", className)}>
       {head ? (
         <thead>
           <tr>
             <td />
             {head.map((label) => (
-              <th key={label} scope="col" className="ps-4 text-end font-normal">
+              <th key={label} scope="col" className="ps-4 text-end font-normal whitespace-nowrap">
                 {label}
               </th>
             ))}
@@ -351,12 +362,100 @@ function TurnChart({
   );
 }
 
+function FullLimits({
+  environmentId,
+  account,
+  lookbackDays,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly account: NonNullable<ThreadUsageAccount["account"]>;
+  readonly lookbackDays: number;
+}) {
+  const gt = useGT();
+  const format = useFormat();
+  const navigate = useNavigate();
+  const { providerInstanceId: instanceId, plan, windows } = account;
+  const settings = useAtomValue(serverEnvironment.configValueAtom(environmentId))?.settings;
+  const price =
+    settings?.providerInstances[instanceId]?.monthlyPriceUsd ?? planMonthlyPriceUsd(plan, windows);
+  const limits = fullLimits(account, price);
+  if (limits.length === 0) return null;
+  const fact = (
+    label: string,
+    value: (limit: FullLimit) => number | null,
+    show: (value: number) => string,
+    unknown = NO_VALUE,
+  ): Fact => [
+    label,
+    ...limits.map((limit) => {
+      const known = value(limit);
+      return known === null ? unknown : show(known);
+    }),
+  ];
+  return (
+    <Collapsible className="-mx-2.5 -mb-1.5">
+      <CollapsibleTrigger render={<ThreadDetailsControl />} className="group/full">
+        <span className="min-w-0 flex-1">{gt`What 100% gets you`}</span>
+        <ChevronRightIcon aria-hidden className="group-aria-expanded/full:rotate-90" />
+      </CollapsibleTrigger>
+      <CollapsiblePanel>
+        <div className="flex flex-col gap-1.5 px-2.5 pt-1 pb-1.5 text-xs">
+          <Facts
+            className="w-full [&_th[scope=row]]:whitespace-normal"
+            head={limits.map(({ label }) => label)}
+            groups={[
+              [
+                fact(gt`Tokens like this thread`, (limit) => limit.threadTokens, format.tokens),
+                fact(gt`Average tokens`, (limit) => limit.averageTokens, format.tokens),
+              ],
+              [
+                fact(gt`At API prices`, (limit) => limit.usd, format.usd),
+                ...(limits.some(({ paidUsd }) => paidUsd !== null)
+                  ? [
+                      fact(gt`You pay`, (limit) => limit.paidUsd, format.usd, ""),
+                      fact(
+                        gt`Subsidized`,
+                        (limit) => limit.subsidized,
+                        // Rounding up would call a cheap subscription free.
+                        (subsidized) => format.wholePercent(Math.floor(subsidized * 100)),
+                        "",
+                      ),
+                    ]
+                  : []),
+              ],
+            ]}
+          />
+          <div className="flex items-center justify-between gap-2">
+            {price === null ? null : (
+              <span>{gt`Based on ${{ price: format.usd(price) }} a month`}</span>
+            )}
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() =>
+                void navigate({ to: "/settings/providers", search: { environmentId, instanceId } })
+              }
+            >
+              {price === null ? gt`Set your monthly price` : gt`Change`}
+            </Button>
+          </div>
+          <span>
+            {gt`The average is over every thread on this account in the last ${{ days: lookbackDays }} days. Use outside T3 Code makes all of this read too low.`}
+          </span>
+        </div>
+      </CollapsiblePanel>
+    </Collapsible>
+  );
+}
+
 function AccountUsage({
+  environmentId,
   usage,
   shares,
   total,
   onShowMessage,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly usage: ThreadUsageAccount;
   readonly shares: ThreadLimitShares;
   readonly total: Tokens | undefined;
@@ -389,6 +488,9 @@ function AccountUsage({
   const priced = windows.flatMap(({ share, ...window }) =>
     share.tokensPerPercent ? [{ ...window, ...share.tokensPerPercent }] : [],
   );
+  // Without a price for this thread's own mix, the account's average still gives the ratio.
+  const ratio = windows.find(({ share, perPercent }) => share.tokensPerPercent ?? perPercent);
+  const ratioTokens = ratio?.share.tokensPerPercent?.mixed ?? ratio?.perPercent?.tokens;
   const priceFact = (label: string, kind: "mixed" | "cached" | "newInput" | "output"): Fact => [
     label,
     ...priced.map((window) => format.tokens(window[kind])),
@@ -473,7 +575,7 @@ function AccountUsage({
           {gt`Bars show the newest ${{ turns: turns.length }} turns`}
         </span>
       ) : null}
-      {countedTurns > 1 || priced.length > 0 ? (
+      {countedTurns > 1 || ratio ? (
         <dl className="grid grid-cols-3 gap-x-3">
           {countedTurns > 1 ? (
             <>
@@ -494,11 +596,11 @@ function AccountUsage({
               />
             </>
           ) : null}
-          {priced[0] ? (
+          {ratio && ratioTokens !== undefined ? (
             <div className="col-start-3">
               <Figure
-                value={format.tokens(priced[0].mixed)}
-                label={gt`tokens = 1%`}
+                value={format.tokens(ratioTokens)}
+                label={`${gt`tokens = 1%`} ${windowText(ratio, ratio.general)}`}
                 hoverText={
                   <>
                     {account?.model ? (
@@ -508,23 +610,34 @@ function AccountUsage({
                           : formatModelSlugName(account.model)}
                       </span>
                     ) : null}
-                    <Facts
-                      head={priced.map(({ label }) => label)}
-                      groups={[
-                        [
-                          priceFact(gt`Mixed like this thread`, "mixed"),
-                          priceFact(gt`Only cached`, "cached"),
-                          priceFact(gt`Only new input`, "newInput"),
-                          priceFact(gt`Only output`, "output"),
-                        ],
-                      ]}
-                    />
+                    {priced.length > 0 ? (
+                      <Facts
+                        head={priced.map(({ label }) => label)}
+                        groups={[
+                          [
+                            priceFact(gt`Mixed like this thread`, "mixed"),
+                            priceFact(gt`Only cached`, "cached"),
+                            priceFact(gt`Only new input`, "newInput"),
+                            priceFact(gt`Only output`, "output"),
+                          ],
+                        ]}
+                      />
+                    ) : (
+                      <span>{gt`Average of every thread on this account`}</span>
+                    )}
                   </>
                 }
               />
             </div>
           ) : null}
         </dl>
+      ) : null}
+      {account ? (
+        <FullLimits
+          environmentId={environmentId}
+          account={account}
+          lookbackDays={shares.lookbackDays}
+        />
       ) : null}
     </div>
   );
@@ -600,6 +713,7 @@ export function ThreadDetailsThreadUsage({
                   <AccountName environmentId={environmentId} account={usage.account} />
                 ) : null}
                 <AccountUsage
+                  environmentId={environmentId}
                   usage={usage}
                   shares={shares}
                   total={total}
