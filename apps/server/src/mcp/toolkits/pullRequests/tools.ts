@@ -820,7 +820,8 @@ const CreatePullRequestTool = Tool.make("pull_request_create", {
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     repository: Schema.optional(
-      TrimmedNonEmptyString.annotate({
+      // A plain string: a description on TrimmedNonEmptyString is left out of JSON Schema.
+      Schema.String.annotate({
         description:
           "owner/repo of another local checkout to open it from. Needs head unless this thread works there. Default: this thread's repository.",
       }),
