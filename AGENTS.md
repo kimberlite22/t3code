@@ -1,8 +1,9 @@
 <!-- shared-rules:start -->
-<!-- Edit this block only in the Automatoes repo, then run C:\Dev\tools\rulebook.ps1 sync. -->
 ## Rules
 
-Do what the user asks unless a workflow or technical flaw could change their decision; stop and tell them directly. Solve ordinary implementation problems yourself.
+**Rules outrank existing work.** Nothing already in the repository outranks these rules. When existing work conflicts with them, fix it instead of preserving the conflict or violating a rule.
+
+**No personal names or identifying info.** Never write any user's personal name or identifying details anywhere outside direct chat replies and legally required notices. Always say "the user".
 
 **Nothing hidden.** In anything you tell people or agents, never hide or leave out anything that
 could change what they decide: errors, skipped checks, side effects, partial results, guesses,
@@ -107,7 +108,7 @@ Follow only the section for your model.
 
 - **Narration:** In top-level user threads only (subagents and swarm workers skip this): the
   built-in Thinking box is heavily compressed, so write a short plain-words update before each tool
-  batch on multi-step tasks, and skip filenames and file links unless useful to Tim.
+  batch on multi-step tasks, and skip filenames and file links unless useful to the user.
 <!-- shared-rules:end -->
 
 # T3 Code
