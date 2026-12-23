@@ -4,6 +4,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
+import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 
 import { vitePlusCommand } from "./check-changed-command.ts";
@@ -51,7 +52,7 @@ export function runCommandWithTimeout(options: {
       Effect.gen(function* () {
         yield* Effect.sleep(options.timeoutMs);
         timedOut = true;
-        console.error(
+        yield* Console.error(
           `\n[run-web-tests-ci] Timed out after ${Math.round(options.timeoutMs / 1000)}s; sending SIGTERM to report hung test files.`,
         );
         // The vp wrapper and the Vitest reporter can be separate processes.
