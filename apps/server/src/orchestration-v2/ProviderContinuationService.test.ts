@@ -857,7 +857,15 @@ describe("ProviderContinuationService", () => {
       const twoProviderLayer = ProviderReplayHarness.layerWithRegistry(
         { name: "continuation-usage-limit-provider-switch" },
         ProviderAdapterRegistry.layerFromAdapters([idleAdapter, altAdapter]),
-        { runEffectWorker: false },
+        {
+          runEffectWorker: false,
+          settings: {
+            providerInstances: {
+              [instanceId]: { driver, enabled: true },
+              [altInstanceId]: { driver, enabled: true },
+            },
+          },
+        },
       );
       return Effect.gen(function* () {
         yield* createThread(threadId);
