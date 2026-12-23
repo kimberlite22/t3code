@@ -760,4 +760,23 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       });
     }),
   );
+
+  it.effect("keeps the spawn error cause and names a missing browser helper executable", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+      const missingExecutable = path.join(temporaryDirectory, "missing-node-runtime");
+      const result = yield* prepareAntigravityProfile({
+        profileDirectory: path.join(temporaryDirectory, "profile"),
+        runtimeExecutablePath: missingExecutable,
+      }).pipe(Effect.result);
+
+      expect(Result.isFailure(result)).toBe(true);
+      if (Result.isSuccess(result)) return;
+      expect(result.failure._tag).toBe("AcpTransportError");
+      expect(result.failure.cause).toBeDefined();
+      expect(result.failure.detail).toContain(missingExecutable.replaceAll("\\", "/"));
+    }),
+  );
 });
