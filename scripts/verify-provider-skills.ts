@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-json-in-effect, t3code/no-global-process-runtime -- On-demand live provider skill verification script.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- On-demand live provider skill verification script.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -11,10 +11,13 @@ import * as NodeWS from "@effect/platform-node/NodeWS";
 import { ORCHESTRATION_PROTOCOL_VERSION, WS_METHODS, WsRpcGroup } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { RpcClient, RpcSerialization } from "effect/rpc";
 import { Socket } from "effect/socket";
+
+import { readLiveServerRuntimeState } from "../apps/server/src/serverRuntimeState.ts";
 
 export interface ProviderSummary {
   readonly instanceId: string;
@@ -103,49 +106,59 @@ async function readRunningProviders(
   baseDir: string,
 ): Promise<ReadonlyArray<ProviderSummary>> {
   const runtimePath = NodePath.join(baseDir, "userdata", "server-runtime.json");
-  const { origin } = JSON.parse(NodeFS.readFileSync(runtimePath, "utf8")) as {
-    readonly origin: string;
-  };
+  const runtime = await Effect.runPromise(
+    readLiveServerRuntimeState(runtimePath).pipe(Effect.provide(NodeServices.layer)),
+  );
+  if (Option.isNone(runtime)) throw new Error("No running T3 Code server.");
+  const { origin } = runtime.value;
   const issued = runCli(repoRoot, baseDir, [
     "auth",
     "session",
     "issue",
-    "--token-only",
+    "--json",
+    "--ttl",
+    "1m",
     "--label",
     "verify-provider-skills",
   ]);
   if (issued.status !== 0) {
-    throw new Error(`auth session issue failed: ${issued.stderr || issued.stdout}`);
+    throw new Error(`auth session issue failed (exit ${issued.status})`);
   }
-  const token = issued.stdout.trim();
-  return Effect.runPromise(
-    Effect.scoped(
-      Effect.gen(function* () {
-        const { ticket } = yield* HttpClient.execute(
-          HttpClientRequest.post(`${origin}/api/auth/websocket-ticket`).pipe(
-            HttpClientRequest.bearerToken(token),
-          ),
-        ).pipe(
-          Effect.flatMap(HttpClientResponse.filterStatusOk),
-          Effect.flatMap(HttpClientResponse.schemaBodyJson(TicketResponse)),
-        );
-        const protocol = yield* Layer.build(
-          RpcClient.layerProtocolSocket().pipe(
-            Layer.provide(
-              Socket.layerWebSocket(
-                `${origin.replace(/^http/, "ws")}/ws?orchestrationProtocol=${ORCHESTRATION_PROTOCOL_VERSION}&wsTicket=${encodeURIComponent(ticket)}`,
-              ),
+  const { token, sessionId } = JSON.parse(issued.stdout) as { token: string; sessionId: string };
+  try {
+    return await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { ticket } = yield* HttpClient.execute(
+            HttpClientRequest.post(`${origin}/api/auth/websocket-ticket`).pipe(
+              HttpClientRequest.bearerToken(token),
             ),
-            Layer.provide(RpcSerialization.layerJson),
-            Layer.provide(NodeWS.layerWebSocketConstructor),
-          ),
-        );
-        const client = yield* RpcClient.make(WsRpcGroup).pipe(Effect.provideContext(protocol));
-        const config = yield* client[WS_METHODS.serverGetConfig]({});
-        return config.providers as ReadonlyArray<ProviderSummary>;
-      }),
-    ).pipe(Effect.provide([NodeServices.layer, FetchHttpClient.layer])),
-  );
+          ).pipe(
+            Effect.flatMap(HttpClientResponse.filterStatusOk),
+            Effect.flatMap(HttpClientResponse.schemaBodyJson(TicketResponse)),
+          );
+          const protocol = yield* Layer.build(
+            RpcClient.layerProtocolSocket().pipe(
+              Layer.provide(
+                Socket.layerWebSocket(
+                  `${origin.replace(/^http/, "ws")}/ws?orchestrationProtocol=${ORCHESTRATION_PROTOCOL_VERSION}&wsTicket=${encodeURIComponent(ticket)}`,
+                ),
+              ),
+              Layer.provide(RpcSerialization.layerJson),
+              Layer.provide(NodeWS.layerWebSocketConstructor),
+            ),
+          );
+          const client = yield* RpcClient.make(WsRpcGroup).pipe(Effect.provideContext(protocol));
+          const config = yield* client[WS_METHODS.serverGetConfig]({});
+          return config.providers as ReadonlyArray<ProviderSummary>;
+        }),
+      ).pipe(Effect.provide([NodeServices.layer, FetchHttpClient.layer])),
+    );
+  } finally {
+    const revoked = runCli(repoRoot, baseDir, ["auth", "session", "revoke", sessionId]);
+    if (revoked.status !== 0)
+      console.error("Could not revoke the one-minute verification session.");
+  }
 }
 
 if (import.meta.main) {
@@ -203,9 +216,8 @@ if (import.meta.main) {
         console.log(`FAIL  ${target.instanceId} (${target.model})  start exited ${started.status}`);
         continue;
       }
-      const { threadId } = JSON.parse(started.stdout) as { readonly threadId: string };
-      const shown = runCli(repoRoot, baseDir, ["thread", "show", threadId, "--json"]);
-      const verdict = evaluateProviderAnswer(shown.stdout, password);
+      const { reply } = JSON.parse(started.stdout) as { readonly reply?: string | null };
+      const verdict = evaluateProviderAnswer(reply ?? "", password);
       if (!verdict.ok) failed++;
       console.log(
         `${verdict.ok ? "PASS" : "FAIL"}  ${target.instanceId} (${target.model})  ${verdict.detail}`,
