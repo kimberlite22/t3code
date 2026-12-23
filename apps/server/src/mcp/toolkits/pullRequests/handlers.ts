@@ -1505,10 +1505,13 @@ const make = Effect.gen(function* () {
               !isForgeError(error) ||
               (error.local !== "branch-missing" && error.local !== "branch-not-checked-out")
             ) {
-              return yield* Effect.fail(error);
+              return yield* error;
             }
-            if (notHere === undefined || error.local === "branch-not-checked-out") notHere = error;
-            if (checkoutIndex + 1 >= checkouts.length) return yield* Effect.fail(notHere);
+            // "Not checked out" says more than "no such branch", which every other clone answers.
+            const reported: PullRequestForgeError =
+              notHere === undefined || error.local === "branch-not-checked-out" ? error : notHere;
+            if (checkoutIndex + 1 >= checkouts.length) return yield* reported;
+            notHere = reported;
             checkoutIndex += 1;
           }
         });
