@@ -88,9 +88,9 @@ describe("ForkMigrations", () => {
         );
 
         // Once moved, a subsequent upstream 173 migration runs cleanly without colliding.
-        const upstream173 = Effect.gen(function* () {
-          yield* sql`CREATE TABLE upstream_173_probe (id TEXT PRIMARY KEY)`;
-        });
+        const upstream173 = sql`CREATE TABLE upstream_173_probe (id TEXT PRIMARY KEY)`.pipe(
+          Effect.asVoid,
+        );
         assert.deepStrictEqual(
           yield* Migrator.make({})({
             loader: Migrator.fromRecord({ "173_RemoteResultIndex": upstream173 }),
