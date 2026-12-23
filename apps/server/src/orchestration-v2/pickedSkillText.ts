@@ -42,11 +42,8 @@ export const makePickedSkillText = Effect.gen(function* () {
   const sharedSkills = yield* Effect.serviceOption(SharedSkills.SharedSkills);
 
   /**
-   * The files of the skills `text` names that the provider will not load itself, ready to append to
-   * the prompt; empty when there are none. No provider has heard of a shared skill, Codex drops a
-   * name that two files use, Claude expands only the last of its skills in a message, and `/goal`
-   * occupies the slash slot so skills inside its objective are resolved explicitly (referenced by
-   * path on drivers that store the whole `/goal` prompt as the condition, and inlined otherwise).
+   * Appends skills `text` names that the provider will not load (shared skills, colliding Codex
+   * names, earlier Claude skills, and `/goal` skills: path-referenced on Claude/OpenCode).
    */
   return Effect.fn("pickedSkillText")(function* (input: {
     readonly threadId: ThreadId;
