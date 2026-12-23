@@ -3786,14 +3786,20 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
       yield* agy.awaitPromptSettled();
 
       yield* profile.writePlannerStep(0, { status: 2 });
+      yield* Queue.clear(agy.scheduledFinalizes);
       yield* agy.send(u.cmdDone(agy.command, "render done"));
+      assert.equal(yield* Queue.take(agy.scheduledFinalizes), "2 minutes");
+      yield* Queue.clear(agy.scheduledFinalizes);
       yield* TestClock.adjust("2 minutes");
+      assert.equal(yield* Queue.take(agy.scheduledFinalizes), "2 minutes");
       yield* TestClock.adjust("30 seconds");
       assert.lengthOf(agy.harness.terminals(), 0);
 
       yield* profile.writePlannerStep(0, { status: 3 });
       yield* agy.send(u.msg("Final assets are ready."));
+      yield* Queue.clear(agy.scheduledFinalizes);
       yield* agy.send(AGY_USAGE);
+      assert.equal(yield* Queue.take(agy.scheduledFinalizes), "3000 millis");
       yield* TestClock.adjust("3 seconds");
 
       const terminal = yield* turn.awaitTerminal();
@@ -3815,10 +3821,13 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
         yield* agy.awaitPromptSettled();
 
         yield* profile.writePlannerStep(0, { status: 2 });
+        yield* Queue.clear(agy.scheduledFinalizes);
         yield* agy.send(u.cmdDone(agy.command, "render done"));
-        yield* TestClock.adjust("3 seconds");
+        assert.equal(yield* Queue.take(agy.scheduledFinalizes), "2 minutes");
+        yield* Queue.clear(agy.scheduledFinalizes);
         for (let tick = 0; tick < 14; tick += 1) {
           yield* TestClock.adjust("2 minutes");
+          assert.equal(yield* Queue.take(agy.scheduledFinalizes), "2 minutes");
         }
         assert.lengthOf(agy.harness.terminals(), 0);
 
