@@ -3833,6 +3833,10 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         expect((yield* open(refused, "feature").pipe(Effect.flip)).message).toContain(
           "no local branch feature.",
         );
+        // A branch with nothing to merge is refused before a push publishes it.
+        expect((yield* open(refused, "feature/thread").pipe(Effect.flip)).message).toContain(
+          "has no commits that main does not have. Nothing was pushed.",
+        );
         // A worktree moved by hand leaves its old path listed; another repository there is not it.
         NodeFS.renameSync(siblingDir, `${siblingDir}-moved`);
         yield* initRepo(siblingDir);

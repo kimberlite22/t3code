@@ -187,6 +187,7 @@ const LOCAL_FAILURE_CODES = {
   "head-moved": "PullRequestHeadMoved",
   "detached-head": "PullRequestDetachedHead",
   "head-is-base": "PullRequestHeadIsBase",
+  "no-commits": "PullRequestNoCommits",
   "not-pushed": "PullRequestNotPushed",
   "unpushed-commits": "PullRequestUnpushedCommits",
   "push-failed": "PullRequestPushFailed",
