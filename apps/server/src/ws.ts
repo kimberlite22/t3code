@@ -27,10 +27,13 @@ import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Base64 from "effect/encoding/Base64";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -5163,10 +5166,18 @@ export const makeWsRoute = <E, R>(
           : undefined,
         middleware,
       };
+      const rpcServerFailed = yield* Deferred.make<void>();
       const rpcWebSocketHttpEffect = yield* Effect.gen(function* () {
         const { protocol, httpEffect } = yield* RpcServer.makeProtocolWithHttpEffectWebsocket;
         yield* startRpcServer(connection).pipe(
           Effect.provideService(RpcServer.Protocol, withOutputWindow(protocol, { ackWindow })),
+          Effect.onExit((exit) => {
+            if (Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause)) return Effect.void;
+            return Effect.logError("WebSocket RPC server failed", {
+              sessionId: session.sessionId,
+              cause: Cause.pretty(exit.cause),
+            }).pipe(Effect.andThen(Deferred.succeed(rpcServerFailed, undefined)));
+          }),
           Effect.forkScoped,
         );
         return httpEffect;
@@ -5191,12 +5202,15 @@ export const makeWsRoute = <E, R>(
         () =>
           Effect.raceFirst(
             framedRpcWebSocketHttpEffect,
-            sessions.awaitInvalidation(session.sessionId, session.proofKeyThumbprint).pipe(
-              Effect.as(HttpServerResponse.empty()),
-              Effect.catchTags({
-                SessionCredentialVerificationError: (error) =>
-                  failEnvironmentInternal("internal_error", error),
-              }),
+            Effect.raceFirst(
+              Deferred.await(rpcServerFailed).pipe(Effect.as(HttpServerResponse.empty())),
+              sessions.awaitInvalidation(session.sessionId, session.proofKeyThumbprint).pipe(
+                Effect.as(HttpServerResponse.empty()),
+                Effect.catchTags({
+                  SessionCredentialVerificationError: (error) =>
+                    failEnvironmentInternal("internal_error", error),
+                }),
+              ),
             ),
           ),
         () => sessions.markDisconnected(session.sessionId),
