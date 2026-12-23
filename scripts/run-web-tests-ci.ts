@@ -2,6 +2,7 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, t3code/no-global-process-runtime -- Runs a Vitest shard in CI with a per-attempt timeout and one retry on hang.
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
+import * as NodeTimers from "node:timers";
 import * as NodeURL from "node:url";
 
 import { vitePlusCommand } from "./check-changed-command.ts";
@@ -30,7 +31,7 @@ export function runCommandWithTimeout(options: {
     });
     let timedOut = false;
     let settled = false;
-    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    let killTimer: ReturnType<typeof NodeTimers.setTimeout> | undefined;
 
     const signalTree = (signal: NodeJS.Signals) => {
       if (child.pid === undefined) return;
@@ -46,18 +47,14 @@ export function runCommandWithTimeout(options: {
       }
     };
 
-    const timer = setTimeout(() => {
+    const timer = NodeTimers.setTimeout(() => {
       timedOut = true;
       console.error(
         `\n[run-web-tests-ci] Timed out after ${Math.round(options.timeoutMs / 1000)}s; sending SIGTERM to report hung test files.`,
       );
-      // Send SIGTERM directly to the child first so the Vitest reporter flushes active files.
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        // Ignore if already exiting.
-      }
-      killTimer = setTimeout(() => {
+      // The vp wrapper and the Vitest reporter can be separate processes.
+      signalTree("SIGTERM");
+      killTimer = NodeTimers.setTimeout(() => {
         signalTree("SIGKILL");
       }, killGraceMs);
     }, options.timeoutMs);
@@ -65,8 +62,11 @@ export function runCommandWithTimeout(options: {
     const finish = (exitCode: number) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
-      if (killTimer !== undefined) clearTimeout(killTimer);
+      NodeTimers.clearTimeout(timer);
+      if (killTimer !== undefined) {
+        NodeTimers.clearTimeout(killTimer);
+        if (detached) signalTree("SIGKILL");
+      }
       resolve({ exitCode, timedOut });
     };
 

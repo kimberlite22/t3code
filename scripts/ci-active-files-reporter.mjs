@@ -1,4 +1,3 @@
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, t3code/no-global-process-runtime -- Minimal Vitest reporter for CI hang diagnostics.
 import * as NodePath from "node:path";
 
 /**

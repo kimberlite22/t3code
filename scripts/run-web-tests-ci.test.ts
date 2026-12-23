@@ -1,4 +1,3 @@
-// oxlint-disable t3code/no-global-process-runtime -- spawns Node directly to verify timeout and retry handling.
 import { describe, expect, it } from "@effect/vitest";
 
 import { runCommandWithTimeout, runWithTimeoutRetry } from "./run-web-tests-ci.ts";
