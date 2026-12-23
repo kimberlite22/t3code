@@ -101,13 +101,11 @@ const make = Effect.gen(function* () {
         "Linked peers can read status and use the board. Roster changes run on the swarm owner.",
       );
     }
-    if (input.swarmId && input.action !== "status") yield* release(input.swarmId);
     const result = yield* engine.manage(actor, input);
+    if (input.action === "status" && held.has(result.swarm.swarmId)) return result;
+    held.delete(result.swarm.swarmId);
     if (result.swarm.status === "active") watched.add(result.swarm.swarmId);
-    else {
-      watched.delete(result.swarm.swarmId);
-      held.delete(result.swarm.swarmId);
-    }
+    else watched.delete(result.swarm.swarmId);
     for (const p of result.peers) yield* register(result.swarm, p);
     if (input.action === "add") {
       const peer = result.peers.find((p) => p.name === input.name);
@@ -124,8 +122,9 @@ const make = Effect.gen(function* () {
   ) {
     if (actor !== "user" && (yield* linked(actor)))
       return yield* bridge.post(actor.thread.threadId, input);
+    const message = yield* engine.post(actor, input);
     yield* release(input.swarmId);
-    return yield* engine.post(actor, input);
+    return message;
   });
   const read = Effect.fn("Swarm.readThread")(function* (
     actor: McpThreadInvocationScope,
