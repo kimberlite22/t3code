@@ -222,7 +222,7 @@ export const makeBridge = Effect.fn("SwarmLink.make")(function* (local: Local) {
             s,
             p,
             "t3_thread_send",
-            { message: text, mode, clientRequestId: key },
+            { message: text, mode: mode === "steer" ? "auto" : "queue", clientRequestId: key },
             OrchestratorMcpThreadSendResult,
           ),
     stop: (s, p) =>

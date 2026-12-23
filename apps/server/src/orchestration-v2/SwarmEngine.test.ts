@@ -924,6 +924,35 @@ it.live(
         expect(steered).toHaveLength(1);
         expect(turns).toHaveLength(1);
         expect((yield* threads.getThreadRecords(threadId, ["runs"])).runs).toHaveLength(1);
+
+        // Steering a peer whose turn is still preparing/starting (no running provider turn yet)
+        // must queue cleanly rather than failing with ThreadManagementNoSteerableRunError.
+        const addedStarting = yield* service.manage(scope, {
+          action: "add",
+          name: "starting",
+          brief: "Prepare",
+          swarmId,
+        });
+        const startingPeer = addedStarting.peers.find((candidate) => candidate.name === "starting")!;
+        const steerStarting = yield* service.post("user", {
+          swarmId,
+          text: "Steer before provider turn starts",
+          steer: ["starting", "coordinator"],
+        });
+        const afterSteer = yield* service.details(swarmId);
+        expect(afterSteer.peers.find((candidate) => candidate.name === "starting")).toMatchObject({
+          state: "working",
+          lastError: null,
+          lastReadSeq: steerStarting.seq,
+        });
+        const boardMessages = (yield* service.page({ swarmId })).messages;
+        expect(boardMessages.filter((message) => message.kind === "error")).toEqual([]);
+        expect(
+          (yield* threads.getThreadRecords(startingPeer.threadId, ["runs"])).runs.length,
+        ).toBeGreaterThanOrEqual(2);
+        expect(
+          (yield* threads.getThreadRecords(owner.thread.threadId, ["runs"])).runs.length,
+        ).toBeGreaterThanOrEqual(1);
       }).pipe(Effect.provide(services));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
