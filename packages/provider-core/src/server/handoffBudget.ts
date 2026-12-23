@@ -154,6 +154,9 @@ export function limitCommandOutput(item: OrchestrationV2TurnItem): Orchestration
 const isCompactionCommand = (message: OrchestrationV2HistoricalMessage): boolean =>
   message.compactionCommand ?? isCompactionCommandMessage(message);
 
+// Delivery quotes the slash with a word joiner. A first word with a second slash is a path.
+const SKILL_INVOCATION = /^\s*[/$]\u2060?[a-z][^\s/]*(?:\s|$)/iu;
+
 export function historicalMessage(
   item: OrchestrationV2TurnItem,
 ): OrchestrationV2HistoricalMessage | null {
@@ -322,9 +325,22 @@ export function selectHistory(input: {
   // A usage-limit resume or a bare /compact is still history, but it carries no new user instruction.
   const isInstruction = (message: OrchestrationV2HistoricalMessage) =>
     message.kind === "user_message" && !message.usageLimitResume && !isCompactionCommand(message);
-  tryAdd(messages.findLastIndex(isInstruction));
+  const latestInstruction = messages.findLastIndex(isInstruction);
+  tryAdd(latestInstruction);
   tryAdd(messages.findLastIndex((message) => message.kind === "assistant_message"));
+  // A cut-off run ends in status messages; the answer its instruction refers to is the one before.
+  tryAdd(
+    messages.findLastIndex(
+      (message, index) => index < latestInstruction && message.kind === "assistant_message",
+    ),
+  );
   tryAdd(messages.findIndex(isInstruction));
+  // A skill the user picked keeps applying, and the next provider may not be able to pick it itself.
+  tryAdd(
+    messages.findLastIndex(
+      (message) => isInstruction(message) && SKILL_INVOCATION.test(message.text),
+    ),
+  );
   tryAdd(messages.findLastIndex((message) => !isTurn(message)));
   tryAdd(messages.findLastIndex((message) => message.kind === "file_change"));
   for (let index = messages.length - 1; index >= 0; index--) {
