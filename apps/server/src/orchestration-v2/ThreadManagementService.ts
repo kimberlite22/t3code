@@ -892,12 +892,18 @@ const make = Effect.gen(function* () {
         );
       case "delegated_task.request":
         return orchestrator.getThreadRecords(command.parentThreadId, []).pipe(
+          // A child in another project gets no provider that either project turned off.
           Effect.flatMap((parent) =>
-            assertProviderInstanceEnabled({
-              projectId: parent.thread.projectId,
-              commandId: command.commandId,
-              instanceId: command.modelSelection.instanceId,
-            }),
+            Effect.forEach(
+              new Set([parent.thread.projectId, command.projectId ?? parent.thread.projectId]),
+              (projectId) =>
+                assertProviderInstanceEnabled({
+                  projectId,
+                  commandId: command.commandId,
+                  instanceId: command.modelSelection.instanceId,
+                }),
+              { discard: true },
+            ),
           ),
         );
       case "prepared-run.release":
