@@ -1,0 +1,218 @@
+#!/usr/bin/env node
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-json-in-effect, t3code/no-global-process-runtime -- On-demand live provider skill verification script.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeWS from "@effect/platform-node/NodeWS";
+import { ORCHESTRATION_PROTOCOL_VERSION, WS_METHODS, WsRpcGroup } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { RpcClient, RpcSerialization } from "effect/rpc";
+import { Socket } from "effect/socket";
+
+export interface ProviderSummary {
+  readonly instanceId: string;
+  readonly driver: string;
+  readonly enabled: boolean;
+  readonly installed: boolean;
+  readonly status: string;
+  readonly models: ReadonlyArray<{ readonly slug: string }>;
+}
+
+export interface SelectedProvider {
+  readonly instanceId: string;
+  readonly driver: string;
+  readonly model: string;
+}
+
+export function makeSkillFixture(skillName: string, password: string): string {
+  return [
+    "---",
+    `name: ${skillName}`,
+    "description: Temporary verification skill containing a known password token.",
+    "---",
+    "",
+    `The secret verification password is: ${password}`,
+    "",
+    "When asked for the password from this skill, reply with that exact token.",
+    "",
+  ].join("\n");
+}
+
+export function selectEnabledProviders(
+  providers: ReadonlyArray<ProviderSummary>,
+  filter?: ReadonlyArray<string>,
+): ReadonlyArray<SelectedProvider> {
+  const allow = filter && filter.length > 0 ? new Set(filter) : null;
+  const selected: Array<SelectedProvider> = [];
+  for (const provider of providers) {
+    if (provider.instanceId === "devReplay" || provider.driver === "devReplay") continue;
+    if (allow !== null && !allow.has(provider.instanceId)) continue;
+    if (!provider.enabled || !provider.installed || provider.status !== "ready") continue;
+    const model = provider.models[0]?.slug;
+    if (!model) continue;
+    selected.push({ instanceId: provider.instanceId, driver: provider.driver, model });
+  }
+  return selected;
+}
+
+export function evaluateProviderAnswer(
+  answer: string,
+  password: string,
+): { readonly ok: boolean; readonly detail: string } {
+  const trimmed = answer.trim();
+  if (trimmed.includes(password)) {
+    return { ok: true, detail: "matched password" };
+  }
+  return {
+    ok: false,
+    detail:
+      trimmed.length === 0
+        ? "empty assistant reply"
+        : `missing password in reply (${trimmed.slice(0, 120)})`,
+  };
+}
+
+function runCli(
+  repoRoot: string,
+  baseDir: string,
+  args: ReadonlyArray<string>,
+): { readonly status: number; readonly stdout: string; readonly stderr: string } {
+  const result = NodeChildProcess.spawnSync(
+    process.execPath,
+    [NodePath.join(repoRoot, "apps/server/src/bin.ts"), ...args, "--base-dir", baseDir],
+    { cwd: repoRoot, encoding: "utf8" },
+  );
+  return {
+    status: result.status ?? 1,
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? "",
+  };
+}
+
+const TicketResponse = Schema.Struct({ ticket: Schema.String });
+
+async function readRunningProviders(
+  repoRoot: string,
+  baseDir: string,
+): Promise<ReadonlyArray<ProviderSummary>> {
+  const runtimePath = NodePath.join(baseDir, "userdata", "server-runtime.json");
+  const { origin } = JSON.parse(NodeFS.readFileSync(runtimePath, "utf8")) as {
+    readonly origin: string;
+  };
+  const issued = runCli(repoRoot, baseDir, [
+    "auth",
+    "session",
+    "issue",
+    "--token-only",
+    "--label",
+    "verify-provider-skills",
+  ]);
+  if (issued.status !== 0) {
+    throw new Error(`auth session issue failed: ${issued.stderr || issued.stdout}`);
+  }
+  const token = issued.stdout.trim();
+  return Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { ticket } = yield* HttpClient.execute(
+          HttpClientRequest.post(`${origin}/api/auth/websocket-ticket`).pipe(
+            HttpClientRequest.bearerToken(token),
+          ),
+        ).pipe(
+          Effect.flatMap(HttpClientResponse.filterStatusOk),
+          Effect.flatMap(HttpClientResponse.schemaBodyJson(TicketResponse)),
+        );
+        const protocol = yield* Layer.build(
+          RpcClient.layerProtocolSocket().pipe(
+            Layer.provide(
+              Socket.layerWebSocket(
+                `${origin.replace(/^http/, "ws")}/ws?orchestrationProtocol=${ORCHESTRATION_PROTOCOL_VERSION}&wsTicket=${encodeURIComponent(ticket)}`,
+              ),
+            ),
+            Layer.provide(RpcSerialization.layerJson),
+            Layer.provide(NodeWS.layerWebSocketConstructor),
+          ),
+        );
+        const client = yield* RpcClient.make(WsRpcGroup).pipe(Effect.provideContext(protocol));
+        const config = yield* client[WS_METHODS.serverGetConfig]({});
+        return config.providers as ReadonlyArray<ProviderSummary>;
+      }),
+    ).pipe(Effect.provide([NodeServices.layer, FetchHttpClient.layer])),
+  );
+}
+
+if (import.meta.main) {
+  const args = process.argv.slice(2);
+  let baseDir = NodePath.join(NodeOS.homedir(), ".t3");
+  const providerFilter: Array<string> = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--base-dir" && args[i + 1]) {
+      baseDir = NodePath.resolve(args[++i]!);
+    } else if (args[i] === "--provider" && args[i + 1]) {
+      providerFilter.push(args[++i]!);
+    }
+  }
+
+  const repoRoot = NodePath.resolve(import.meta.dirname, "..");
+  const providers = await readRunningProviders(repoRoot, baseDir);
+  const targets = selectEnabledProviders(providers, providerFilter);
+  if (targets.length === 0) {
+    console.error("No ready enabled providers found.");
+    process.exit(1);
+  }
+
+  const password = `T3SKILL-${NodeCrypto.randomBytes(6).toString("hex").toUpperCase()}`;
+  const skillName = `verify-skill-${NodeCrypto.randomBytes(3).toString("hex")}`;
+  const tempRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-skill-verify-"));
+  const skillDir = NodePath.join(tempRoot, ".agents", "skills", skillName);
+  NodeFS.mkdirSync(skillDir, { recursive: true });
+  NodeFS.writeFileSync(
+    NodePath.join(skillDir, "SKILL.md"),
+    makeSkillFixture(skillName, password),
+    "utf8",
+  );
+  NodeChildProcess.spawnSync("git", ["init", "--quiet"], { cwd: tempRoot });
+
+  let failed = 0;
+  try {
+    console.log(
+      `Checking skill /${skillName} (password ${password}) across ${targets.length} enabled providers...`,
+    );
+    for (const target of targets) {
+      const started = runCli(repoRoot, baseDir, [
+        "thread",
+        "start",
+        tempRoot,
+        `/${skillName} Reply with only the secret verification password from this skill.`,
+        "--provider",
+        target.instanceId,
+        "--model",
+        target.model,
+        "--wait",
+        "--json",
+      ]);
+      if (started.status !== 0) {
+        failed++;
+        console.log(`FAIL  ${target.instanceId} (${target.model})  start exited ${started.status}`);
+        continue;
+      }
+      const { threadId } = JSON.parse(started.stdout) as { readonly threadId: string };
+      const shown = runCli(repoRoot, baseDir, ["thread", "show", threadId, "--json"]);
+      const verdict = evaluateProviderAnswer(shown.stdout, password);
+      if (!verdict.ok) failed++;
+      console.log(
+        `${verdict.ok ? "PASS" : "FAIL"}  ${target.instanceId} (${target.model})  ${verdict.detail}`,
+      );
+    }
+  } finally {
+    NodeFS.rmSync(tempRoot, { recursive: true, force: true });
+  }
+  process.exit(failed === 0 ? 0 : 1);
+}
