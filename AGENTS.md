@@ -57,12 +57,6 @@ external services, and local models. It does not apply to manually drawn graphic
 - Feel free to record an entry the moment you notice something, mid-turn. If you see it
   differently later, add another entry instead of changing the first: both views are useful.
 
-### The user
-
-- When the user makes, changes or reverses a decision, record it when it happens with
-  `C:\Dev\tools\decision.ps1 add`.
-- Decisions serve as history, not rules.
-
 ### Communicating
 
 - **Agent-facing text:** Anything you add or change that tells future agents what to do or limits
