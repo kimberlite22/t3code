@@ -271,6 +271,26 @@ describe("handoff budget", () => {
       assert.isAtMost(historyCost(selected.messages, selected.context), budget);
     });
 
+    it("keeps the answer an unanswered message refers to, and the latest picked skill", () => {
+      const skill = user(2, "/orchestrate Use the cheaper models for workers.");
+      const answer = assistant(150, "1. First point\n" + "x".repeat(20_000));
+      const question = user(151, "Do point 1.");
+      const candidates = [
+        user(1, "Review the export"),
+        skill,
+        ...Array.from({ length: 147 }, (_, i) => assistant(i + 3, "x".repeat(400))),
+        answer,
+        question,
+        ...Array.from({ length: 150 }, (_, i) => turn(`s${i}`, 151, "assistant", "x".repeat(400))),
+      ];
+      const selected = selectHistory({ messages: candidates, coverage: "runs 1-151", budget });
+      assert.isAbove(selected.omittedItems, 0);
+      assert.include(selected.messages, question);
+      assert.include(selected.messages, answer);
+      assert.include(selected.messages, skill);
+      assert.isAtMost(historyCost(selected.messages, selected.context), budget);
+    });
+
     it("classifies /compact before history drops its attachments", () => {
       const compact = (attachments: ReadonlyArray<ChatAttachment>) =>
         historicalMessage({
