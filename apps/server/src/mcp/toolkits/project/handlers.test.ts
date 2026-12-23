@@ -61,6 +61,7 @@ const clientLaunchHarness = (input: {
   readonly callerThread?: OrchestrationV2ThreadShell;
   readonly isScratchProject?: (projectId: ProjectId) => boolean;
   readonly onDeleteProject?: (projectId: ProjectId) => void;
+  readonly dropSavedScripts?: boolean;
   readonly importThread?: ThreadImportService.ThreadImportService["Service"]["importThread"];
 }) => {
   const projectId = ProjectId.make("project:client-target");
@@ -202,6 +203,16 @@ const clientLaunchHarness = (input: {
       Project.ProjectService.of({
         ...real,
         workspaceScanDirectory: Effect.succeed,
+        ...(input.dropSavedScripts !== true
+          ? {}
+          : {
+              update: (updateInput) => {
+                const { scripts: _scripts, ...withoutScripts } = updateInput;
+                return real
+                  .update(withoutScripts)
+                  .pipe(Effect.map((project) => ({ ...project, scripts: [] })));
+              },
+            }),
         ...(input.onDeleteProject === undefined
           ? {}
           : {
@@ -1079,6 +1090,52 @@ it.effect("a project read reports the automatic pull that Settings applies", () 
       const result = yield* call("t3_project_read", { projectId });
 
       expect(result.at(-1)?.result).toMatchObject({ id: projectId, autoPull: true });
+    }),
+  ),
+);
+
+it.effect("t3_project_update persists scripts and fails when effective settings drop them", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const scripts = [
+        {
+          id: "test",
+          name: "Test",
+          command: "vp test",
+          icon: "test" as const,
+          runOnWorktreeCreate: false,
+        },
+        {
+          id: "setup",
+          name: "Setup",
+          command: "vp install",
+          icon: "configure" as const,
+          runOnWorktreeCreate: true,
+        },
+      ];
+      const savedHarness = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched: [],
+      });
+      const updated = yield* savedHarness.call("t3_project_update", {
+        projectId: savedHarness.projectId,
+        scripts,
+      });
+      expect(updated.at(-1)?.result).toMatchObject({ id: savedHarness.projectId, scripts });
+
+      const droppedHarness = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        dropSavedScripts: true,
+        launched: [],
+      });
+      const failed = yield* droppedHarness.call("t3_project_update", {
+        projectId: droppedHarness.projectId,
+        scripts,
+      });
+      expect(failed.at(-1)?.result).toMatchObject({
+        code: "orchestration_error",
+        message: "Project scripts did not persist: requested 2 script(s), but effective settings hold 0.",
+      });
     }),
   ),
 );
