@@ -43,7 +43,7 @@ export const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => ""),
       );
 
-  /** The repository `gh` would act on in `cwd`: GH_REPO, then the remotes. */
+  /** The repository T3 Code acts on in `cwd`: GH_REPO, then the remotes. */
   const repositoryOf = Effect.fnUntraced(function* (cwd: string) {
     const defaultHost = (environment.GH_HOST ?? "github.com").toLowerCase();
     const override = environment.GH_REPO?.trim();

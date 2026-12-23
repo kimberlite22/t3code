@@ -296,7 +296,7 @@ describe("GitHubSourceControlProvider repository resolution", () => {
       }),
   );
 
-  it.effect("reads the repository gh would pick from the remotes", () => {
+  it.effect("reads origin of a fork, not the repository it was forked from", () => {
     const paths: string[] = [];
     const { layer } = harness({
       remotes: remotesOutput(
@@ -308,9 +308,9 @@ describe("GitHubSourceControlProvider repository resolution", () => {
           Effect.sync(() => {
             paths.push(`${input.host} ${input.path}`);
             return restResponse({
-              full_name: "acme/web",
-              html_url: "https://github.com/acme/web",
-              ssh_url: "git@github.com:acme/web.git",
+              full_name: "me/web",
+              html_url: "https://github.com/me/web",
+              ssh_url: "git@github.com:me/web.git",
               default_branch: "trunk\u00a0",
             });
           }),
@@ -319,7 +319,7 @@ describe("GitHubSourceControlProvider repository resolution", () => {
     return Effect.gen(function* () {
       const gh = yield* GitHubSourceControlProvider.make;
       assert.strictEqual(yield* gh.getDefaultBranch({ cwd: "/repo" }), "trunk\u00a0");
-      assert.deepStrictEqual(paths, ["github.com repos/acme/web"]);
+      assert.deepStrictEqual(paths, ["github.com repos/me/web"]);
     }).pipe(Effect.provide(layer));
   });
 
@@ -570,6 +570,7 @@ describe("GitHubSourceControlProvider writes", () => {
         ["origin", "git@github.com:me/web.git"],
         ["upstream", "git@github.com:acme/web.git"],
       ),
+      resolved: "remote.upstream.gh-resolved base",
       api: {
         rest: (input) =>
           Effect.sync(() => {
@@ -1022,7 +1023,15 @@ it.live.each(["git@code.example.test:team/project.git"])(
   },
 );
 
-it.effect.each([{ host: "github.com", resolved: "", envRepository: "", expected: "acme/web" }])(
+it.effect.each([
+  { host: "github.com", resolved: "", envRepository: "", expected: "me/web" },
+  {
+    host: "github.com",
+    resolved: "remote.upstream.gh-resolved base",
+    envRepository: "",
+    expected: "acme/web",
+  },
+])(
   "preserves repository precedence on $host: $resolved $envRepository",
   ({ host, resolved, envRepository, expected }) => {
     const targets: string[] = [];

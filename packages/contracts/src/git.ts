@@ -445,6 +445,7 @@ export const GitManagerFailureReason = Schema.Literals([
   "head-moved",
   "detached-head",
   "head-is-base",
+  "no-commits",
   "not-pushed",
   "unpushed-commits",
   "push-failed",

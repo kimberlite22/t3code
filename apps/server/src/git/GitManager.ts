@@ -3559,6 +3559,45 @@ export const make = Effect.gen(function* () {
         Effect.mapError((cause) => new GitPullRequestNotOpenedError({ ...attributes, cause })),
       );
 
+  /** The host refuses a pull request without commits, but only after the push left a branch there. */
+  const requireCommitsForPr = Effect.fn("GitManager.requireCommitsForPr")(function* (
+    input: { readonly cwd: string; readonly baseBranch?: string | undefined },
+    branch: string,
+  ) {
+    const baseBranch =
+      input.baseBranch ??
+      (yield* resolvePrBase(input.cwd, branch, null, {
+        isCrossRepository: false,
+        remoteName: null,
+      })).baseBranch;
+    const ahead = yield* (
+      gitCore
+        .execute({
+          operation: "GitManager.requireCommitsForPr",
+          cwd: input.cwd,
+          args: [
+            "rev-list",
+            "--count",
+            "--end-of-options",
+            `${yield* resolveBaseRangeRef(input.cwd, baseBranch)}..HEAD`,
+            "--",
+          ],
+        })
+        // A base this checkout does not have is the host's to judge.
+        .pipe(
+          Effect.map((counted) => counted.stdout.trim()),
+          Effect.orElseSucceed(() => null),
+        )
+    );
+    if (ahead !== "0") return;
+    return yield* new GitManagerError({
+      operation: "createPullRequest",
+      cwd: input.cwd,
+      reason: "no-commits",
+      detail: `${branch} in ${input.cwd} has no commits that ${baseBranch} does not have. Nothing was pushed.`,
+    });
+  });
+
   const pushAndOpenPullRequest = Effect.fn("GitManager.pushAndOpenPullRequest")(function* (
     input: Parameters<GitManager["Service"]["createPullRequest"]>[0],
   ) {
@@ -3571,6 +3610,7 @@ export const make = Effect.gen(function* () {
         { ...status, branch: status.branch },
         (yield* changeRequestTermsFor(input.cwd)).shortLabelWithArticle,
       );
+      if (!status.hasUpstream) yield* requireCommitsForPr(input, status.branch);
       yield* requireApprovedPushHooks(input.cwd, status.branch);
     }
     const push = needsPush

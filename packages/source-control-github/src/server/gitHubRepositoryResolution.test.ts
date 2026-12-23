@@ -15,7 +15,7 @@ describe("selectGitHubBaseRepository", () => {
   const select = (input: { remotes: string; resolved?: string }) =>
     selectGitHubBaseRepository({ resolved: "", host: "github.com", ...input });
 
-  it("picks the repository gh reads without a prompt", () => {
+  it("picks origin unless gh repo set-default marked another repository", () => {
     assert.deepStrictEqual(select({ remotes: remotes(["fork", "git@github.com:me/web.git"]) }), {
       owner: "me",
       name: "web",
@@ -24,28 +24,28 @@ describe("selectGitHubBaseRepository", () => {
       ["origin", "git@github.com:me/web.git"],
       ["upstream", "https://github.com/Acme/Web.git"],
     );
-    assert.deepStrictEqual(select({ remotes: fork }), { owner: "acme", name: "web" });
-    assert.deepStrictEqual(select({ remotes: fork, resolved: "remote.origin.gh-resolved base" }), {
-      owner: "me",
-      name: "web",
-    });
+    assert.deepStrictEqual(select({ remotes: fork }), { owner: "me", name: "web" });
+    assert.deepStrictEqual(
+      select({ remotes: fork, resolved: "remote.upstream.gh-resolved base" }),
+      { owner: "acme", name: "web" },
+    );
     assert.deepStrictEqual(
       select({ remotes: fork, resolved: "remote.origin.gh-resolved acme/other" }),
       { owner: "acme", name: "other" },
     );
     const partialClone = fork.replaceAll("(fetch)", "(fetch) [blob:none]");
     assert.deepStrictEqual(
-      select({ remotes: partialClone, resolved: "remote.origin.gh-resolved base" }),
-      { owner: "me", name: "web" },
+      select({ remotes: partialClone, resolved: "remote.upstream.gh-resolved base" }),
+      { owner: "acme", name: "web" },
     );
     assert.deepStrictEqual(
       select({
         remotes: remotes(
-          ["origin", "git@github.com:me/web.git"],
           ["Upstream", "git@github.com:acme/web.git"],
+          ["Origin", "git@github.com:me/web.git"],
         ),
       }),
-      { owner: "acme", name: "web" },
+      { owner: "me", name: "web" },
     );
   });
 });
