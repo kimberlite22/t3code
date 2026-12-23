@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// oxlint-disable effecttsgo/node-builtin-import, t3code/no-global-process-runtime -- Standalone CLI wrapper around vp check.
+// oxlint-disable effecttsgo/node-builtin-import -- Standalone CLI wrapper around vp check.
 import * as NodeChildProcess from "node:child_process";
+import * as NodePath from "node:path";
 
 import { vitePlusCommand } from "./check-changed-command.ts";
 
@@ -17,13 +18,16 @@ export function shouldCheckMarketing(args: ReadonlyArray<string>): boolean {
       continue;
     }
     if (!afterDoubleDash && arg.startsWith("-")) continue;
-    paths.push(normalizePath(arg));
+    paths.push(
+      normalizePath(NodePath.relative(process.cwd(), NodePath.resolve(normalizePath(arg)))),
+    );
   }
   if (paths.length === 0) return true;
   return paths.some(
     (file) =>
       file === "" ||
       file === "." ||
+      file === "apps" ||
       file === "apps/marketing" ||
       file.startsWith("apps/marketing/"),
   );

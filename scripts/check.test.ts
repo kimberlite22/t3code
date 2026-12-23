@@ -7,6 +7,8 @@ describe("shouldCheckMarketing", () => {
     expect(shouldCheckMarketing([])).toBe(true);
     expect(shouldCheckMarketing(["--no-fmt"])).toBe(true);
     expect(shouldCheckMarketing(["."])).toBe(true);
+    expect(shouldCheckMarketing(["apps"])).toBe(true);
+    expect(shouldCheckMarketing(["apps/web/../marketing"])).toBe(true);
   });
 
   it("skips marketing when explicit paths outside apps/marketing are given", () => {
