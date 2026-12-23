@@ -1,7 +1,12 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import {
+  OrchestrationV2AppThreadJson,
+  OrchestrationV2RuntimeRequestJson,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -10,6 +15,13 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { runMigrations } from "../src/persistence/Migrations.ts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { dropResumableFamilies, runMigrateDevDb, seedDemoSwarm } from "./migrate-dev-db.ts";
+
+const decodeThread = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(OrchestrationV2AppThreadJson),
+);
+const decodeRequest = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(OrchestrationV2RuntimeRequestJson),
+);
 
 const withDatabase = <A, E, R>(
   databasePath: string,
@@ -186,7 +198,7 @@ const createFixtureSource = Effect.fn("createMigrateDevDbFixtureSource")(functio
   return databasePath;
 });
 
-it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-db", (it) => {
+it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))("migrate-dev-db", (it) => {
   it.effect("keeps stopped and settled thread families and clears pending work", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -347,6 +359,14 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
           dbPath,
           Effect.gen(function* () {
             const sql = yield* SqlClient.SqlClient;
+            const threads = yield* sql<{ payload_json: string }>`
+              SELECT payload_json FROM orchestration_v2_projection_threads`;
+            assert.equal(threads.length, 5);
+            for (const row of threads) yield* decodeThread(row.payload_json);
+            const requests = yield* sql<{ payload_json: string }>`
+              SELECT payload_json FROM orchestration_v2_projection_runtime_requests`;
+            assert.equal(requests.length, 1);
+            for (const row of requests) yield* decodeRequest(row.payload_json);
             const peers = yield* sql<{ readonly name: string; readonly provider: string }>`
               SELECT name, json_extract(payload, '$.providerInstanceId') AS provider
               FROM swarm_peers WHERE swarm_id = ${first.swarmId} ORDER BY rowid`;

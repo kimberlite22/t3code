@@ -14,6 +14,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as SqlClient from "effect/sql/SqlClient";
 import { Command, Flag } from "effect/cli";
 
@@ -512,7 +513,16 @@ export const seedDemoSwarm = Effect.fn("seedDemoSwarm")(function* (databasePath:
     const nowMs = Date.parse(nowIso);
     const projectId = existingProject?.project_id ?? "demo-swarm-project";
     const workspaceRoot = existingProject?.workspace_root ?? "/tmp/demo-swarm";
-    const environmentId = "env-local";
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const identity = path.join(path.dirname(databasePath), "environment-id");
+    if (!(yield* fs.exists(identity))) {
+      const generated = yield* (yield* SecureRandom.SecureRandom).uuidV4();
+      yield* fs
+        .writeFileString(identity, generated, { flag: "wx" })
+        .pipe(Effect.catchReason("PlatformError", "AlreadyExists", () => Effect.void));
+    }
+    const environmentId = (yield* fs.readFileString(identity)).trim();
     const swarmId = "demo-swarm-replay";
     const coordinatorThreadId = "demo-swarm-coordinator";
     const modelSelection = { instanceId: "devReplay", model: "showcase", options: [] };
@@ -566,6 +576,10 @@ export const seedDemoSwarm = Effect.fn("seedDemoSwarm")(function* (databasePath:
         id: threadId,
         projectId,
         title,
+        createdBy: "system",
+        creationSource: "server",
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+        forkedFrom: null,
         defaultProvider: "devReplay",
         providerInstanceId: "devReplay",
         modelSelection,
@@ -685,6 +699,8 @@ export const seedDemoSwarm = Effect.fn("seedDemoSwarm")(function* (databasePath:
               threadId: peer.threadId,
               nodeId: `${peer.threadId}-node-1`,
               providerTurnId: null,
+              nativeRequestRef: null,
+              responseCapability: { type: "message" },
               kind: "user_input",
               status: "pending",
               title: "Choose swarm header copy",
@@ -1155,7 +1171,7 @@ export const migrateDevDbCommand = Command.make(
 
 if (import.meta.main) {
   Command.run(migrateDevDbCommand, { version: "0.0.0" }).pipe(
-    Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest)),
+    Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
     NodeRuntime.runMain,
   );
 }
