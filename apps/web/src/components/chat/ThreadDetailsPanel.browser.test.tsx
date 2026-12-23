@@ -591,13 +591,8 @@ it("shows usage left of the chat, toggled with thread details, and in them when 
   );
   expect(cardBox!.right).toBeLessThan(chatBox!.left);
   expect(chatBox!.right).toBeLessThan(detailsBox!.left);
-  // The whole account's limits follow right under this thread's share of them, without the week.
-  const session = page.getByRole("link", { name: /^Session: 76% left/ });
-  await expect.element(session).toBeVisible();
-  const sessionBox = session.element().getBoundingClientRect();
-  expect(sessionBox.top).toBeGreaterThan(cardBox!.bottom);
-  expect(sessionBox.right).toBeLessThan(chatBox!.left);
-  await expect.element(page.getByRole("link", { name: /^Weekly/ })).not.toBeInTheDocument();
+  // The whole account's limits stay on the Usage page.
+  await expect.element(page.getByText("Whole account")).not.toBeInTheDocument();
   await expect.element(details.getByText("Add project script")).not.toBeInTheDocument();
   await expect.element(card.getByText("3 of 5 turns counted")).toBeVisible();
   await expect.element(card.getByText("tokens = 1%")).toBeVisible();
@@ -624,11 +619,10 @@ it("shows usage left of the chat, toggled with thread details, and in them when 
     .element(page.getByText("Weekly needs 3% of use to estimate, 1% so far"))
     .toBeVisible();
 
-  // One toggle opens and closes both cards.
+  // One toggle opens and closes both sides.
   await act(() => useRightPanelStore.getState().setThreadPanelOpen(threadRef, "inline", false));
   await expect.element(details).not.toBeInTheDocument();
   await expect.element(total).not.toBeInTheDocument();
-  await expect.element(session).not.toBeInTheDocument();
   await act(() => useRightPanelStore.getState().setThreadPanelOpen(threadRef, "inline", true));
   await expect.element(total).toBeVisible();
 
@@ -636,7 +630,6 @@ it("shows usage left of the chat, toggled with thread details, and in them when 
   await screen.rerender(panel(1200));
   await expect.element(page.getByText("~21%", { exact: true })).toHaveLength(1);
   await expect.element(details.getByText("~21%", { exact: true })).toBeVisible();
-  await expect.element(details.getByText("76% left")).toBeVisible();
   await capture("narrow");
 });
 
