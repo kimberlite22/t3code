@@ -2,8 +2,11 @@ import {
   CommandId,
   type MessageId,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadShell,
+  type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -18,6 +21,51 @@ import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { delegatedCompletionText, isUndeliveredMailboxSteer } from "./NotificationMailbox.ts";
 
 const CONTINUATION_MESSAGE_TEXT = "Background task completed.";
+// Give UsageLimitRecoveryWorker first crack at the reset boundary so a deferred buffered wake
+// retires cleanly once the worker resumes the thread instead of starting a second empty turn.
+const USAGE_LIMIT_CONTINUATION_GRACE_MS = 5_000;
+
+function activeUsageLimitReset(
+  shell: Pick<
+    OrchestrationV2ThreadShell,
+    "status" | "lastErrorClass" | "latestRunId" | "usageLimitResetAt" | "limitRecovery"
+  > | null,
+  nowMs: number,
+):
+  | { readonly blockedRunId: RunId; readonly resetAt: string; readonly delayMs: number }
+  | undefined {
+  if (
+    shell === null ||
+    shell.status !== "failed" ||
+    shell.lastErrorClass !== "usage_limit" ||
+    shell.latestRunId === null
+  ) {
+    return undefined;
+  }
+  const candidates = [
+    shell.usageLimitResetAt,
+    shell.limitRecovery?.runId === shell.latestRunId ? shell.limitRecovery.resetAt : null,
+  ];
+  let latestResetAt: string | undefined;
+  let latestResetMs = Number.NEGATIVE_INFINITY;
+  for (const candidate of candidates) {
+    if (candidate === null || candidate === undefined) continue;
+    const parsed = DateTime.make(candidate);
+    if (Option.isSome(parsed)) {
+      const parsedMs = DateTime.toEpochMillis(parsed.value);
+      if (parsedMs > latestResetMs) {
+        latestResetMs = parsedMs;
+        latestResetAt = candidate;
+      }
+    }
+  }
+  if (latestResetAt === undefined || latestResetMs <= nowMs) return undefined;
+  return {
+    blockedRunId: shell.latestRunId,
+    resetAt: latestResetAt,
+    delayMs: latestResetMs - nowMs,
+  };
+}
 
 function currentDelegatedCompletionDelivery(
   projection: Pick<OrchestrationV2ThreadProjection, "messages" | "runs" | "providerTurns">,
@@ -159,6 +207,108 @@ export const layer = Layer.effectDiscard(
           } else if (request.dispatchIfCurrent !== undefined) {
             yield* request.dispatchIfCurrent(Effect.void);
           }
+          return;
+        }
+        const shell = yield* threads.getThreadShell(request.threadId);
+        const activeLimit = activeUsageLimitReset(
+          shell,
+          DateTime.toEpochMillis(yield* DateTime.now),
+        );
+        if (activeLimit !== undefined) {
+          if (request.delegatedCompletion !== undefined) {
+            const completion = request.delegatedCompletion;
+            const retryKey = delegatedCompletionRetryKey(request, completion);
+            const delivery = currentDelegatedCompletionDelivery(projection, completion);
+            if (delivery === undefined) {
+              yield* clearRetryAttempt(retryKey);
+              return;
+            }
+            const waitMs = Math.max(request.delayMs ?? 0, activeLimit.delayMs);
+            const scheduled = yield* Ref.modify(delayedRetryKeys, (current) => {
+              if (current.has(retryKey)) return [false, current] as const;
+              const updated = new Set(current);
+              updated.add(retryKey);
+              return [true, updated] as const;
+            });
+            if (!scheduled) return;
+            const { delayMs: _delay, ...readyRequest } = request;
+            const clearDelayedRetry = Ref.update(delayedRetryKeys, (current) => {
+              if (!current.has(retryKey)) return current;
+              const updated = new Set(current);
+              updated.delete(retryKey);
+              return updated;
+            });
+            yield* Effect.logInfo("orchestration-v2.provider-continuation.usage-limit-deferred", {
+              threadId: request.threadId,
+              providerThreadId: request.providerThreadId,
+              resetAt: activeLimit.resetAt,
+              delayMs: waitMs,
+            });
+            yield* Effect.sleep(`${waitMs} millis`).pipe(
+              Effect.andThen(clearDelayedRetry),
+              Effect.andThen(requests.offer(readyRequest)),
+              Effect.ensuring(clearDelayedRetry),
+              Effect.forkScoped,
+            );
+            return;
+          }
+          const retryKey = `usage-limit:${request.threadId}:${activeLimit.blockedRunId}:${request.messageId ?? request.providerThreadId}`;
+          const waitMs = activeLimit.delayMs + USAGE_LIMIT_CONTINUATION_GRACE_MS;
+          const scheduled = yield* Ref.modify(delayedRetryKeys, (current) => {
+            if (current.has(retryKey)) return [false, current] as const;
+            const updated = new Set(current);
+            updated.add(retryKey);
+            return [true, updated] as const;
+          });
+          if (!scheduled) return;
+          const clearDelayedRetry = Ref.update(delayedRetryKeys, (current) => {
+            if (!current.has(retryKey)) return current;
+            const updated = new Set(current);
+            updated.delete(retryKey);
+            return updated;
+          });
+          yield* Effect.logInfo("orchestration-v2.provider-continuation.usage-limit-deferred", {
+            threadId: request.threadId,
+            providerThreadId: request.providerThreadId,
+            resetAt: activeLimit.resetAt,
+            delayMs: waitMs,
+          });
+          yield* Effect.sleep(`${waitMs} millis`).pipe(
+            Effect.andThen(clearDelayedRetry),
+            Effect.andThen(
+              Effect.gen(function* () {
+                const afterShell = yield* threads.getThreadShell(request.threadId);
+                if (
+                  afterShell === null ||
+                  afterShell.archivedAt !== null ||
+                  afterShell.deletedAt !== null ||
+                  (request.delivery !== "message_text" &&
+                    afterShell.latestRunId !== activeLimit.blockedRunId)
+                ) {
+                  if (request.clearIfCurrent !== undefined) {
+                    yield* request.clearIfCurrent();
+                  } else if (request.dispatchIfCurrent !== undefined) {
+                    yield* request.dispatchIfCurrent(Effect.void);
+                  }
+                  return;
+                }
+                yield* requests.offer(request);
+              }),
+            ),
+            Effect.catchCause((cause) =>
+              Effect.logWarning("orchestration-v2.provider-continuation.usage-limit-wake-failed", {
+                threadId: request.threadId,
+                providerThreadId: request.providerThreadId,
+                cause,
+              }).pipe(
+                Effect.andThen(
+                  request.clearIfCurrent !== undefined ? request.clearIfCurrent() : Effect.void,
+                ),
+              ),
+            ),
+            Effect.ensuring(clearDelayedRetry),
+            Effect.forkScoped,
+          );
           return;
         }
         if (request.delegatedCompletion !== undefined) {

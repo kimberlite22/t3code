@@ -10,6 +10,7 @@ import {
   ProviderThreadId,
   RunId,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Notification,
 } from "@t3tools/contracts";
@@ -493,6 +494,236 @@ describe("ProviderContinuationService", () => {
         Effect.scoped,
       );
     }),
+  );
+
+  it.effect(
+    "defers provider continuations while a thread is usage-limit blocked before resetAt",
+    () =>
+      Effect.gen(function* () {
+        yield* createThread(threadId);
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 30 }));
+        const limitedRunId = RunId.make("run:usage-limit-blocked");
+        const rootNodeId = NodeId.make("node:usage-limit-root");
+
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("evt:limit-blocked-run"),
+              type: "run.created",
+              threadId,
+              runId: limitedRunId,
+              occurredAt: now,
+              payload: {
+                id: limitedRunId,
+                threadId,
+                ordinal: 1,
+                providerInstanceId: instanceId,
+                modelSelection,
+                providerThreadId: null,
+                userMessageId: MessageId.make("message:limit-blocked-user"),
+                rootNodeId,
+                activeAttemptId: null,
+                status: "failed",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: now,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+            {
+              id: EventId.make("evt:limit-blocked-error"),
+              type: "turn-item.updated",
+              threadId,
+              runId: limitedRunId,
+              nodeId: rootNodeId,
+              occurredAt: now,
+              payload: {
+                id: TurnItemId.make("item:limit-blocked-error"),
+                threadId,
+                runId: limitedRunId,
+                nodeId: rootNodeId,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status: "failed",
+                title: "Usage limit reached",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                type: "error",
+                failure: {
+                  class: "usage_limit",
+                  message: "Usage limit reached.",
+                  code: null,
+                  retryable: true,
+                  resetAt,
+                },
+              },
+            },
+          ],
+        });
+
+        const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+        yield* requests.offer({
+          threadId,
+          providerThreadId,
+          driver,
+          detail: "Background command finished.",
+          delivery: "message_text",
+        });
+        yield* Effect.yieldNow;
+
+        // Before resetAt, no continuation run may start.
+        yield* TestClock.adjust("29 minutes");
+        yield* Effect.yieldNow;
+        assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 1);
+
+        // Once resetAt and the recovery grace pass, the deferred continuation dispatches.
+        const messageCommitted = yield* awaitEvent(
+          (event) => event.type === "message.updated" && event.threadId === threadId,
+        );
+        yield* TestClock.adjust("2 minutes");
+        yield* Fiber.join(messageCommitted);
+
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.lengthOf(after.runs, 2);
+        assert.equal(after.messages[0]?.text, "Background command finished.");
+      }).pipe(Effect.provide(harnessLayer("continuation-usage-limit-defer")), Effect.scoped),
+  );
+
+  it.effect(
+    "retires a deferred buffered wake without starting a turn when the limited thread already resumed",
+    () =>
+      Effect.gen(function* () {
+        yield* createThread(threadId);
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 30 }));
+        const limitedRunId = RunId.make("run:usage-limit-buffered");
+        const resumedRunId = RunId.make("run:usage-limit-resumed");
+        const rootNodeId = NodeId.make("node:usage-limit-buffered-root");
+
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("evt:limit-buffered-run"),
+              type: "run.created",
+              threadId,
+              runId: limitedRunId,
+              occurredAt: now,
+              payload: {
+                id: limitedRunId,
+                threadId,
+                ordinal: 1,
+                providerInstanceId: instanceId,
+                modelSelection,
+                providerThreadId: null,
+                userMessageId: MessageId.make("message:limit-buffered-user"),
+                rootNodeId,
+                activeAttemptId: null,
+                status: "failed",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: now,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+            {
+              id: EventId.make("evt:limit-buffered-error"),
+              type: "turn-item.updated",
+              threadId,
+              runId: limitedRunId,
+              nodeId: rootNodeId,
+              occurredAt: now,
+              payload: {
+                id: TurnItemId.make("item:limit-buffered-error"),
+                threadId,
+                runId: limitedRunId,
+                nodeId: rootNodeId,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status: "failed",
+                title: "Usage limit reached",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                type: "error",
+                failure: {
+                  class: "usage_limit",
+                  message: "Usage limit reached.",
+                  code: null,
+                  retryable: true,
+                  resetAt,
+                },
+              },
+            },
+          ],
+        });
+
+        const cleared = yield* Deferred.make<void>();
+        const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+        yield* requests.offer({
+          threadId,
+          providerThreadId,
+          driver,
+          detail: "Background task done",
+          clearIfCurrent: () => Deferred.succeed(cleared, undefined),
+        });
+        yield* Effect.yieldNow;
+
+        yield* TestClock.adjust("10 minutes");
+        yield* Effect.yieldNow;
+        assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 1);
+
+        // Simulate UsageLimitRecoveryWorker resuming the thread at resetAt.
+        const resumedAt = DateTime.add(now, { minutes: 30 });
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("evt:limit-resumed-run"),
+              type: "run.created",
+              threadId,
+              runId: resumedRunId,
+              occurredAt: resumedAt,
+              payload: {
+                id: resumedRunId,
+                threadId,
+                ordinal: 2,
+                providerInstanceId: instanceId,
+                modelSelection,
+                providerThreadId: null,
+                userMessageId: MessageId.make("message:limit-resumed-user"),
+                rootNodeId: NodeId.make("node:limit-resumed-root"),
+                activeAttemptId: null,
+                status: "running",
+                requestedAt: resumedAt,
+                startedAt: resumedAt,
+                completedAt: null,
+                checkpointId: null,
+                contextHandoffId: null,
+                usageLimitContinuationOfRunId: limitedRunId,
+              },
+            },
+          ],
+        });
+
+        yield* TestClock.adjust("21 minutes");
+        yield* Deferred.await(cleared);
+
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.lengthOf(after.runs, 2);
+      }).pipe(Effect.provide(harnessLayer("continuation-usage-limit-retire")), Effect.scoped),
   );
 
   it.effect("a wake held by another thread's lock does not delay other threads' wakes", () =>
