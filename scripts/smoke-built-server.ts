@@ -200,7 +200,7 @@ const smokeBuiltServer = Effect.fn("smokeBuiltServer")(function* (input: {
     );
     if (typeof reply.serverTime !== "string" || reply.serverTime.length === 0) {
       return yield* new BuiltServerSmokeError({
-        message: `WebSocket server.probe returned an unexpected payload: ${JSON.stringify(reply)}`,
+        message: `WebSocket server.probe returned an unexpected serverTime: ${String(reply.serverTime)}`,
       });
     }
     yield* Console.log(
