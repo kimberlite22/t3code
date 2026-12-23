@@ -145,10 +145,11 @@ export const OrchestratorMcpTarget = Schema.Struct({
     }),
   ),
   projectId: Schema.optional(
-    ProjectId.annotate({
+    // Described on the plain string: a description on the branded id is left out of JSON Schema.
+    Schema.String.annotate({
       description:
-        "With `environmentId`: its project to run in. Default: the one with this project's repository.",
-    }),
+        "Project to run in: another local one, or with `environmentId` one there. Default: this project, or there the one with its repository.",
+    }).pipe(Schema.decodeTo(ProjectId)),
   ),
 });
 export type OrchestratorMcpTarget = typeof OrchestratorMcpTarget.Type;
@@ -204,7 +205,7 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   isolation: Schema.optional(
     Schema.Literals(["shared", "worktree"]).annotate({
       description:
-        "'shared' (default): parent checkout. 'worktree': new prepared checkout from the parent commit, for a separate checkout or PR per child. Uncommitted edits stay out.",
+        "'shared' (default): parent checkout. 'worktree': new prepared checkout from the parent commit, for a separate checkout or PR per child. Uncommitted edits stay out. In another project: its own folder, or a checkout from its default branch.",
     }),
   ),
   mode: Schema.optional(
