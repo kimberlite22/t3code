@@ -487,6 +487,19 @@ it.effect(
     }).pipe(Effect.provide(layer)),
 );
 
+it.effect("tick skips held swarms so copied dev databases do not wake peers on boot", () =>
+  Effect.gen(function* () {
+    const { engine, swarmId, add, finish, sent } = yield* setup(5);
+    yield* add("worker");
+    yield* finish("worker");
+    yield* TestClock.adjust("10 seconds");
+    yield* engine.tick(new Set([swarmId]));
+    expect(sent).toEqual([]);
+    yield* engine.tick();
+    expect(sent.map((item) => item.name)).toEqual(["coordinator"]);
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect(
   "retries the original wake after a dispatch failure and restart even with alerts disabled",
   () =>
@@ -924,6 +937,37 @@ it.live(
         expect(steered).toHaveLength(1);
         expect(turns).toHaveLength(1);
         expect((yield* threads.getThreadRecords(threadId, ["runs"])).runs).toHaveLength(1);
+
+        // Steering a peer whose turn is still preparing/starting (no running provider turn yet)
+        // must queue cleanly rather than failing with ThreadManagementNoSteerableRunError.
+        const addedStarting = yield* service.manage(scope, {
+          action: "add",
+          name: "starting",
+          brief: "Prepare",
+          swarmId,
+        });
+        const startingPeer = addedStarting.peers.find(
+          (candidate) => candidate.name === "starting",
+        )!;
+        const steerStarting = yield* service.post("user", {
+          swarmId,
+          text: "Steer before provider turn starts",
+          steer: ["starting", "coordinator"],
+        });
+        const afterSteer = yield* service.details(swarmId);
+        expect(afterSteer.peers.find((candidate) => candidate.name === "starting")).toMatchObject({
+          state: "working",
+          lastError: null,
+          lastReadSeq: steerStarting.seq,
+        });
+        const boardMessages = (yield* service.page({ swarmId })).messages;
+        expect(boardMessages.filter((message) => message.kind === "error")).toEqual([]);
+        expect(
+          (yield* threads.getThreadRecords(startingPeer.threadId, ["runs"])).runs.length,
+        ).toBeGreaterThanOrEqual(2);
+        expect(
+          (yield* threads.getThreadRecords(owner.thread.threadId, ["runs"])).runs.length,
+        ).toBeGreaterThanOrEqual(1);
       }).pipe(Effect.provide(services));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

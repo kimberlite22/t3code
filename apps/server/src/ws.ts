@@ -27,7 +27,9 @@ import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Base64 from "effect/encoding/Base64";
 import * as Effect from "effect/Effect";
@@ -1312,7 +1314,7 @@ type ExtractedWsRpcTag =
 type RemainingWsRpc = Exclude<ServerWsRpc, { readonly _tag: ExtractedWsRpcTag }>;
 
 // RpcGroup.toLayer derives each handler's requirements by scanning every RPC in
-// the group, so its type cost grows with handlers × RPCs. Register remaining
+// the group, so its type cost grows with handlers Ã— RPCs. Register remaining
 // handlers in two disjoint groups to stay below TypeScript's instantiation limit.
 const SPLIT_WS_RPC_PREFIXES = [
   "server",
@@ -5163,10 +5165,23 @@ export const makeWsRoute = <E, R>(
           : undefined,
         middleware,
       };
+      const rpcServerFailed = yield* Deferred.make<void>();
       const rpcWebSocketHttpEffect = yield* Effect.gen(function* () {
         const { protocol, httpEffect } = yield* RpcServer.makeProtocolWithHttpEffectWebsocket;
         yield* startRpcServer(connection).pipe(
           Effect.provideService(RpcServer.Protocol, withOutputWindow(protocol, { ackWindow })),
+          Effect.catchCause((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) return Effect.void;
+            // Exception messages and stacks can include credentials from the upgrade URL.
+            const reasons = cause.reasons.map((reason) =>
+              reason._tag === "Die" && Context.isServiceNotFoundError(reason.defect)
+                ? "Missing service"
+                : reason._tag,
+            );
+            return Effect.logError("WebSocket RPC server failed", { reasons }).pipe(
+              Effect.andThen(Deferred.succeed(rpcServerFailed, undefined)),
+            );
+          }),
           Effect.forkScoped,
         );
         return httpEffect;
@@ -5191,12 +5206,15 @@ export const makeWsRoute = <E, R>(
         () =>
           Effect.raceFirst(
             framedRpcWebSocketHttpEffect,
-            sessions.awaitInvalidation(session.sessionId, session.proofKeyThumbprint).pipe(
-              Effect.as(HttpServerResponse.empty()),
-              Effect.catchTags({
-                SessionCredentialVerificationError: (error) =>
-                  failEnvironmentInternal("internal_error", error),
-              }),
+            Effect.raceFirst(
+              Deferred.await(rpcServerFailed).pipe(Effect.as(HttpServerResponse.empty())),
+              sessions.awaitInvalidation(session.sessionId, session.proofKeyThumbprint).pipe(
+                Effect.as(HttpServerResponse.empty()),
+                Effect.catchTags({
+                  SessionCredentialVerificationError: (error) =>
+                    failEnvironmentInternal("internal_error", error),
+                }),
+              ),
             ),
           ),
         () => sessions.markDisconnected(session.sessionId),

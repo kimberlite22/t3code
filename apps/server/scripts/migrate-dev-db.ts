@@ -14,6 +14,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as SqlClient from "effect/sql/SqlClient";
 import { Command, Flag } from "effect/cli";
 
@@ -457,6 +458,7 @@ export const dropResumableFamilies = Effect.fn("dropResumableDevDbFamilies")(fun
         }),
       );
     }
+    yield* clearPendingSwarmDeliveries();
     const left = yield* resumableThreadIds();
     if (left.length > 0) {
       return yield* new MigrateDevDbResumableWorkError({ databasePath, threads: left.length });
@@ -467,6 +469,323 @@ export const dropResumableFamilies = Effect.fn("dropResumableDevDbFamilies")(fun
       ProjectionStore.layer.pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: target }))),
     ),
   );
+});
+
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+const tableExists = Effect.fn("devDbTableExists")(function* (name: string) {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql`
+    SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ${name}`;
+  return rows.length > 0;
+});
+
+const clearPendingSwarmDeliveries = Effect.fn("clearPendingSwarmDeliveries")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  if (yield* tableExists("swarm_inbox")) {
+    yield* sql`
+      UPDATE swarm_inbox
+      SET pending = 0, steer_seq = 0, retry_at = 0, outgoing = NULL, linked_reply = NULL`;
+  }
+  if (yield* tableExists("message_swarms")) {
+    yield* sql`UPDATE message_swarms SET warned = 1`;
+  }
+  if (yield* tableExists("swarm_peers")) {
+    yield* sql`UPDATE swarm_peers SET warned = 1`;
+  }
+});
+
+/**
+ * Seeds a free `devReplay` demo swarm with working, waiting, failed, and asking peers so the
+ * Swarm tab can be inspected in dev without running real providers.
+ */
+export const seedDemoSwarm = Effect.fn("seedDemoSwarm")(function* (databasePath: string) {
+  return yield* Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations();
+    const [existingProject] = yield* sql<{
+      readonly project_id: string;
+      readonly workspace_root: string;
+    }>`
+      SELECT project_id, workspace_root FROM projection_projects
+      WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1`;
+    const nowIso = "2026-12-22T12:00:00.000Z";
+    const nowMs = Date.parse(nowIso);
+    const projectId = existingProject?.project_id ?? "demo-swarm-project";
+    const workspaceRoot = existingProject?.workspace_root ?? "/tmp/demo-swarm";
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const identity = path.join(path.dirname(databasePath), "environment-id");
+    if (!(yield* fs.exists(identity))) {
+      const generated = yield* (yield* SecureRandom.SecureRandom).uuidV4();
+      yield* fs
+        .writeFileString(identity, generated, { flag: "wx" })
+        .pipe(Effect.catchReason("PlatformError", "AlreadyExists", () => Effect.void));
+    }
+    const environmentId = (yield* fs.readFileString(identity)).trim();
+    const swarmId = "demo-swarm-replay";
+    const coordinatorThreadId = "demo-swarm-coordinator";
+    const modelSelection = { instanceId: "devReplay", model: "showcase", options: [] };
+    const peerSpecs = [
+      {
+        name: "builder",
+        threadId: "demo-swarm-peer-builder",
+        brief: "Implement the database migration separation and verify tests.",
+        peerState: "working",
+        lastError: null,
+        threadStatus: "running",
+        asking: false,
+      },
+      {
+        name: "reviewer",
+        threadId: "demo-swarm-peer-reviewer",
+        brief: "Review the diff for edge cases and missing tests.",
+        peerState: "waiting",
+        lastError: null,
+        threadStatus: "completed",
+        asking: false,
+      },
+      {
+        name: "tester",
+        threadId: "demo-swarm-peer-tester",
+        brief: "Run the web browser suite and report failures.",
+        peerState: "error",
+        lastError: "Shard 2 timed out after 8 minutes.",
+        threadStatus: "failed",
+        asking: false,
+      },
+      {
+        name: "designer",
+        threadId: "demo-swarm-peer-designer",
+        brief: "Propose layout options for the swarm status header.",
+        peerState: "working",
+        lastError: null,
+        threadStatus: "waiting_input",
+        asking: true,
+      },
+    ] as const;
+
+    const makeThreadPayload = (
+      threadId: string,
+      title: string,
+      status: string,
+      lastError: string | null,
+      asking: boolean,
+    ) =>
+      encodeJson({
+        id: threadId,
+        projectId,
+        title,
+        createdBy: "system",
+        creationSource: "server",
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+        forkedFrom: null,
+        defaultProvider: "devReplay",
+        providerInstanceId: "devReplay",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: "main",
+        worktreePath: null,
+        activeProviderThreadId: null,
+        activeRunId: status === "running" || asking ? `${threadId}-run-1` : null,
+        latestRunId: `${threadId}-run-1`,
+        status,
+        lastError,
+        pendingApprovalCount: 0,
+        pendingUserInputCount: asking ? 1 : 0,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        archivedAt: null,
+        deletedAt: null,
+      });
+
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        if (existingProject === undefined) {
+          yield* sql`
+            INSERT OR REPLACE INTO projection_projects
+              (project_id, title, workspace_root, scripts_json, created_at, updated_at, deleted_at)
+            VALUES (${projectId}, 'Demo Swarm', ${workspaceRoot}, '[]', ${nowIso}, ${nowIso}, NULL)`;
+        }
+        yield* sql`DELETE FROM swarm_messages WHERE swarm_id = ${swarmId}`;
+        yield* sql`DELETE FROM swarm_inbox WHERE swarm_id = ${swarmId}`;
+        yield* sql`DELETE FROM swarm_peers WHERE swarm_id = ${swarmId}`;
+        yield* sql`DELETE FROM message_swarms WHERE id = ${swarmId}`;
+
+        yield* sql`
+          INSERT OR REPLACE INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, provider_instance_id,
+            runtime_mode, interaction_mode, active_provider_thread_id,
+            created_at, updated_at, archived_at, deleted_at, payload_json
+          ) VALUES (
+            ${coordinatorThreadId}, ${projectId}, 'Demo Swarm (Replay)', 'devReplay', 'devReplay',
+            'full-access', 'default', NULL,
+            ${nowIso}, ${nowIso}, NULL, NULL,
+            ${makeThreadPayload(coordinatorThreadId, "Demo Swarm (Replay)", "completed", null, false)}
+          )`;
+
+        const swarmPayload = encodeJson({
+          swarmId,
+          projectId,
+          coordinatorThreadId,
+          title: "Demo Swarm (Replay)",
+          goal: {
+            summary: "Inspect working, waiting, failed, and asking swarm states on Replay.",
+            checklist: [
+              { text: "Separate fork migrations", done: true },
+              { text: "Verify browser shard", done: false },
+            ],
+          },
+          baseBranch: "main",
+          baseCommit: "0".repeat(40),
+          status: "active",
+          createdAt: nowIso,
+          settledAt: null,
+          stallTimeoutSeconds: 0,
+        });
+        yield* sql`
+          INSERT INTO message_swarms (id, project_id, coordinator, status, payload, activity, warned)
+          VALUES (${swarmId}, ${projectId}, ${coordinatorThreadId}, 'active', ${swarmPayload}, ${nowMs}, 1)`;
+        yield* sql`
+          INSERT INTO swarm_inbox (swarm_id, name, read_seq, pending, steer_seq, retry_at)
+          VALUES (${swarmId}, 'coordinator', 4, 0, 0, 0)`;
+
+        for (const peer of peerSpecs) {
+          yield* sql`
+            INSERT OR REPLACE INTO orchestration_v2_projection_threads (
+              thread_id, project_id, title, default_provider, provider_instance_id,
+              runtime_mode, interaction_mode, active_provider_thread_id,
+              created_at, updated_at, archived_at, deleted_at, payload_json
+            ) VALUES (
+              ${peer.threadId}, ${projectId}, ${`Demo Swarm (Replay) / ${peer.name}`},
+              'devReplay', 'devReplay', 'full-access', 'default', NULL,
+              ${nowIso}, ${nowIso}, NULL, NULL,
+              ${makeThreadPayload(peer.threadId, `Demo Swarm (Replay) / ${peer.name}`, peer.threadStatus, peer.lastError, peer.asking)}
+            )`;
+          const peerPayload = encodeJson({
+            swarmId,
+            name: peer.name,
+            threadId: peer.threadId,
+            brief: peer.brief,
+            spawnedBy: "coordinator",
+            providerInstanceId: "devReplay",
+            model: "showcase",
+            options: [],
+            environmentId,
+            workspaceMode: "inherit",
+            worktreePath: null,
+            branch: "main",
+            state: peer.peerState,
+            lastError: peer.lastError,
+            lastReadSeq: 4,
+            joinedAt: nowIso,
+            killedAt: null,
+            tokens: { input: 1200, output: 450, total: 1650, status: "complete" },
+            quota: null,
+          });
+          yield* sql`
+            INSERT INTO swarm_peers (swarm_id, name, thread_id, payload, activity, warned, last_failure, worktree_removed)
+            VALUES (${swarmId}, ${peer.name}, ${peer.threadId}, ${peerPayload}, ${nowMs}, 1, ${peer.lastError ? "demo-run-fail" : null}, 0)`;
+          yield* sql`
+            INSERT INTO swarm_inbox (swarm_id, name, read_seq, pending, steer_seq, retry_at)
+            VALUES (${swarmId}, ${peer.name}, 4, 0, 0, 0)`;
+          yield* sql`
+            DELETE FROM orchestration_v2_projection_runtime_requests WHERE thread_id = ${peer.threadId}`;
+          if (peer.asking) {
+            const requestId = `${peer.threadId}-ask-1`;
+            const requestPayload = encodeJson({
+              id: requestId,
+              threadId: peer.threadId,
+              nodeId: `${peer.threadId}-node-1`,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              responseCapability: { type: "message" },
+              kind: "user_input",
+              status: "pending",
+              title: "Choose swarm header copy",
+              questions: [
+                {
+                  id: "header",
+                  header: "Header",
+                  question: "Keep the paused-in-dev banner compact?",
+                  options: [
+                    { label: "Compact", description: "Single inline note." },
+                    { label: "Expanded", description: "Banner with resume button." },
+                  ],
+                },
+              ],
+              createdAt: nowIso,
+              resolvedAt: null,
+            });
+            yield* sql`
+              INSERT INTO orchestration_v2_projection_runtime_requests (
+                runtime_request_id, thread_id, node_id, provider_turn_id,
+                kind, status, created_at, resolved_at, payload_json
+              ) VALUES (
+                ${requestId}, ${peer.threadId}, ${`${peer.threadId}-node-1`}, NULL,
+                'user_input', 'pending', ${nowIso}, NULL, ${requestPayload}
+              )`;
+          }
+        }
+
+        const demoMessages = [
+          {
+            seq: 1,
+            id: `${swarmId}-msg-1`,
+            author: "coordinator",
+            kind: "message",
+            text: "Kicking off the Replay demo swarm. @builder @reviewer @tester @designer check your briefs.",
+            mentions: ["builder", "reviewer", "tester", "designer"],
+            wake: [],
+            steer: [],
+          },
+          {
+            seq: 2,
+            id: `${swarmId}-msg-2`,
+            author: "reviewer",
+            kind: "message",
+            text: "Finished the first pass on @builder's patch and waiting for the follow-up.",
+            mentions: ["builder"],
+            wake: [],
+            steer: [],
+          },
+          {
+            seq: 3,
+            id: `${swarmId}-msg-3`,
+            author: "tester",
+            kind: "error",
+            text: "@coordinator tester failed on devReplay (showcase, env-local): Shard 2 timed out after 8 minutes.",
+            mentions: ["coordinator"],
+            wake: [],
+            steer: [],
+          },
+          {
+            seq: 4,
+            id: `${swarmId}-msg-4`,
+            author: "designer",
+            kind: "message",
+            text: "@coordinator Waiting for your answer on the header copy question.",
+            mentions: ["coordinator"],
+            wake: [],
+            steer: [],
+          },
+        ] as const;
+
+        for (const msg of demoMessages) {
+          yield* sql`
+            INSERT INTO swarm_messages (swarm_id, seq, id, payload)
+            VALUES (${swarmId}, ${msg.seq}, ${msg.id}, ${encodeJson({
+              ...msg,
+              swarmId,
+              createdAt: nowIso,
+            })})`;
+        }
+      }),
+    );
+
+    return { swarmId, projectId, coordinatorThreadId, peers: peerSpecs.map((peer) => peer.name) };
+  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: databasePath })));
 });
 
 const pruneSnapshot = Effect.fn("pruneDevDbSnapshot")(function* (input: RunMigrateDevDbInput) {
@@ -572,6 +891,8 @@ const pruneSnapshot = Effect.fn("pruneDevDbSnapshot")(function* (input: RunMigra
       for (const table of CLEARED_TABLES) {
         yield* sql`DELETE FROM ${sql(table)}`;
       }
+      // Clear copied swarm inbox deliveries so dev servers never wake real providers on boot.
+      yield* clearPendingSwarmDeliveries();
     }),
   );
 
@@ -802,8 +1123,14 @@ export const migrateDevDbCommand = Command.make(
         "Only drop, in place, the thread families a server started on this database would resume, and fail if any remain. Copies only; never the live database.",
       ),
     ),
+    demoSwarm: Flag.Boolean("demo-swarm").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription(
+        "Seed a free devReplay demo swarm with working, waiting, failed, and asking agents into the dev database.",
+      ),
+    ),
   },
-  ({ projects, threadsPerProject, baseDir, source, dropResumable }) =>
+  ({ projects, threadsPerProject, baseDir, source, dropResumable, demoSwarm }) =>
     Effect.gen(function* () {
       if (Option.isSome(dropResumable)) {
         const dropped = yield* dropResumableFamilies(dropResumable.value);
@@ -816,6 +1143,12 @@ export const migrateDevDbCommand = Command.make(
         baseDir: Option.getOrUndefined(baseDir),
         source: Option.getOrUndefined(source),
       });
+      if (demoSwarm) {
+        const seeded = yield* seedDemoSwarm(result.databasePath);
+        yield* Console.log(
+          `  Demo swarm seeded: ${seeded.swarmId} (${seeded.peers.join(", ")}) on devReplay`,
+        );
+      }
       yield* Console.log("");
       yield* Console.log(
         `Dev database ready: ${result.databasePath} (${formatSize(result.sizeBytes)})`,
@@ -838,7 +1171,7 @@ export const migrateDevDbCommand = Command.make(
 
 if (import.meta.main) {
   Command.run(migrateDevDbCommand, { version: "0.0.0" }).pipe(
-    Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest)),
+    Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
     NodeRuntime.runMain,
   );
 }

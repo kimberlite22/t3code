@@ -456,3 +456,19 @@ it("reports which input category changed when files mutate during a passing run"
     NodeFS.existsSync(NodePath.join(project.root, "node_modules/.cache/check-changed.json")),
   ).toBe(false);
 });
+
+it("--no-tests skips test steps and keeps its cache separate from full runs", () => {
+  using project = launcherFixture();
+  project.write(project.source, "export const value = 2;\n");
+  project.write("packages/example/index.test.ts", "export const ok = true;\n");
+
+  const skipped = project.run("", ["--no-tests"]);
+  expect(skipped.status, skipped.stdout + skipped.stderr).toBe(0);
+  expect(skipped.stdout).toContain("  tests skipped: --no-tests");
+  expect(project.calls().some(({ args }) => args[0] === "test")).toBe(false);
+
+  const full = project.run("", []);
+  expect(full.status, full.stdout + full.stderr).toBe(0);
+  expect(full.stdout).not.toContain("  cache: hit");
+  expect(project.calls().some(({ args }) => args[0] === "test")).toBe(true);
+});

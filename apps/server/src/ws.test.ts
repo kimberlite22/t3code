@@ -81,6 +81,7 @@ import * as Cause from "effect/Cause";
 import * as Fiber from "effect/Fiber";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
@@ -1730,6 +1731,92 @@ it.live.each([
         }),
     );
     assert.equal(socket.extensions, extensions);
+  }).pipe(Effect.scoped),
+);
+
+const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+it.live("closes a failed RPC socket without logging secrets", () =>
+  Effect.gen(function* () {
+    const logged: Array<string> = [];
+    const logger = Logger.make((options) => {
+      logged.push(encodeUnknownJson(options.message));
+    });
+    const services = Layer.mergeAll(
+      overrideService(EnvironmentAuth.EnvironmentAuth, {
+        authenticateWebSocketUpgrade: () =>
+          Effect.succeed({
+            sessionId: AuthSessionId.make("rpc-crash-test"),
+            subject: "one-time-token",
+            method: "bearer-access-token",
+            scopes: [],
+          }),
+      }),
+      overrideService(SessionStore.SessionStore, {
+        markConnected: () => Effect.void,
+        markDisconnected: () => Effect.void,
+        awaitInvalidation: () => Effect.never,
+      }),
+      AnalyticsService.layer.pipe(
+        Layer.provide(
+          ManagedPolicy.layerTest({
+            schemaVersion: 1,
+            organization: "Test",
+            limits: { telemetry: false },
+          }),
+        ),
+        Layer.provide(FetchHttpClient.layer),
+      ),
+    ).pipe(Layer.provide(Layer.fresh(layerConfigSources)));
+    const route = Ws.makeWsRoute(() =>
+      Effect.die(new Error("wss://private.invalid/ws?wsTicket=fake-ticket Bearer fake-token")),
+    );
+    const context = yield* Layer.build(
+      HttpRouter.serve(route, { disableListenLog: true }).pipe(
+        Layer.provideMerge(
+          NodeHttpServer.layer(NodeHttp.createServer, {
+            host: "127.0.0.1",
+            port: 0,
+          }),
+        ),
+        Layer.provide(services),
+        Layer.provide(Logger.layer([logger], { mergeWithExisting: false })),
+      ),
+    );
+    const server = Context.get(context, HttpServer.HttpServer);
+    const origin = HttpServer.formatAddress(server.address).replace(/^http/, "ws");
+    const closed = yield* Effect.acquireRelease(
+      Effect.sync(
+        () =>
+          new WebSocket(
+            `${origin}/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}`,
+            { origin: "t3code://app" },
+          ),
+      ),
+      (socket) => Effect.sync(() => socket.terminate()),
+    ).pipe(
+      Effect.flatMap((socket) =>
+        Effect.promise(
+          () =>
+            new Promise<string>((resolve) => {
+              socket.once("close", () => resolve("close"));
+              socket.once("error", () => resolve("error"));
+            }),
+        ),
+      ),
+      Effect.timeoutOrElse({
+        duration: "5 seconds",
+        orElse: () => Effect.succeed("timeout"),
+      }),
+    );
+    assert.notEqual(closed, "timeout");
+    assert.isTrue(
+      logged.some(
+        (entry) => entry.includes("WebSocket RPC server failed") && entry.includes("Die"),
+      ),
+      encodeUnknownJson(logged),
+    );
+    assert.notMatch(logged.join(" "), /private\.invalid|fake-ticket|fake-token|rpc-crash-test/);
   }).pipe(Effect.scoped),
 );
 

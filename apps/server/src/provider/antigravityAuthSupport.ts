@@ -161,8 +161,8 @@ export interface AntigravityAuthorizationUrl {
   readonly state: string;
 }
 
-function authSupportError(detail: string) {
-  return new AcpErrors.AcpTransportError({ detail, cause: undefined });
+function authSupportError(detail: string, cause?: unknown) {
+  return new AcpErrors.AcpTransportError({ detail, cause });
 }
 
 // The 1.5 CLI answers `authenticate` with this internal error when it has no sign-in and no display.
@@ -708,27 +708,37 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
       orElse: () =>
         Effect.fail(authSupportError("Antigravity browser suppression verification timed out.")),
     }),
-    Effect.mapError((error) =>
-      error._tag === "AcpTransportError"
-        ? error
-        : authSupportError("Antigravity browser suppression could not be verified."),
-    ),
+    Effect.mapError((error) => {
+      if (error._tag === "AcpTransportError") return error;
+      const missing =
+        error._tag === "PlatformError" &&
+        (error.reason._tag === "NotFound" || error.message.includes("ENOENT"));
+      return authSupportError(
+        missing
+          ? `Antigravity browser suppression could not be verified: ${helperExecutable} was not found.`
+          : "Antigravity browser suppression could not be verified.",
+        error,
+      );
+    }),
   );
 
   for (const directory of [geminiHome, acpDirectory]) {
     yield* fs
       .makeDirectory(directory, { recursive: true, mode: 0o700 })
       .pipe(
-        Effect.mapError(() =>
-          authSupportError("The Antigravity profile directory could not be created."),
+        Effect.mapError((cause) =>
+          authSupportError("The Antigravity profile directory could not be created.", cause),
         ),
       );
     if (platform !== "win32") {
       yield* fs
         .chmod(directory, 0o700)
         .pipe(
-          Effect.mapError(() =>
-            authSupportError("The Antigravity profile directory permissions could not be set."),
+          Effect.mapError((cause) =>
+            authSupportError(
+              "The Antigravity profile directory permissions could not be set.",
+              cause,
+            ),
           ),
         );
     }
@@ -736,8 +746,8 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   yield* fs
     .writeFileString(path.join(acpDirectory, "settings.json"), antigravityProfileSettings(auth))
     .pipe(
-      Effect.mapError(() =>
-        authSupportError("The Antigravity profile settings could not be written."),
+      Effect.mapError((cause) =>
+        authSupportError("The Antigravity profile settings could not be written.", cause),
       ),
     );
   const skillsSync = yield* syncAntigravityUserSkillsConfig({

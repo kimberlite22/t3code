@@ -269,7 +269,9 @@ export const makeLocalHost = Effect.gen(function* () {
         messageId: MessageId.make(key),
         text,
         attachments: [],
-        mode,
+        // `auto` steers an active steerable turn, starts an idle thread, and queues while a turn
+        // is starting or unsteerable instead of failing with ThreadManagementNoSteerableRunError.
+        mode: mode === "steer" ? "auto" : "queue",
         createdBy: "agent",
         creationSource: "mcp",
       })
