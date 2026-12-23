@@ -592,7 +592,7 @@ it("shows usage left of the chat, toggled with thread details, and in them when 
   await expect.element(page.getByText("Whole account")).not.toBeInTheDocument();
   await expect.element(details.getByText("Add project script")).not.toBeInTheDocument();
   await expect.element(card.getByText("3 of 5 turns counted")).toBeVisible();
-  await expect.element(card.getByText("tokens = 1%")).toBeVisible();
+  await expect.element(card.getByText("tokens = 1% of a session")).toBeVisible();
 
   // Bars start at the oldest counted turn; one in between without a count keeps its place.
   await expect.element(card.getByRole("button", { name: /^Turn / })).toHaveLength(4);
