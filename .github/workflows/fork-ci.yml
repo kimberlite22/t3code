@@ -128,6 +128,7 @@ jobs:
         packages/contracts/src/swarm.ts
         packages/provider-core/src/server/ProviderAdapter.ts
         packages/shared/src/t3McpToolPresentation.ts
+        scripts/smoke-built-server.ts
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -235,6 +236,10 @@ jobs:
           (cd scripts && vp exec e2e-web install chromium)
           vp run scenarios --target web scenarios/thread-opens-by-link.e2e.ts
 
+      - name: Verify server answers WebSocket server.probe
+        if: ${{ !cancelled() }}
+        run: node scripts/smoke-built-server.ts --server-entry apps/server/src/bin.ts
+
       - name: Lint and typecheck changed files
         if: ${{ !cancelled() }}
         run: vp exec effect-tsgo vp check --no-fmt $CHECK_FILES
@@ -336,6 +341,7 @@ jobs:
 
   build-windows:
     name: Build Windows x64 installer
+    needs: [check-and-test]
     if: github.repository != 'pingdotgg/t3code' && github.event_name == 'workflow_dispatch' && inputs.build_windows == true
     runs-on: windows-latest
     timeout-minutes: 45
@@ -376,6 +382,9 @@ jobs:
 
       - name: Build desktop bundle
         run: vp run build:desktop
+
+      - name: Verify built server answers WebSocket server.probe
+        run: node scripts/smoke-built-server.ts
 
       - name: Build Windows x64 NSIS installer
         env:
