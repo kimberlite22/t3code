@@ -1034,6 +1034,10 @@ export const ThreadLimitShares = Schema.Struct({
           kind: usageWindowFields.kind,
           /** Limit movement the estimate is based on. */
           observedPercentagePoints: Schema.Finite,
+          /** What 1% of the limit comes to over all the account's threads, at API prices. */
+          perPercent: Schema.optionalKey(
+            Schema.Struct({ usd: Schema.Finite, tokens: Schema.Finite }),
+          ),
           share: Schema.NullOr(
             Schema.Struct({
               threadPercent: Schema.Finite,

@@ -94,6 +94,23 @@ export function formatUsd(value: number, locale?: string): string {
   return numberFormatter(formatLocale(locale), true).format(value);
 }
 
+const estimateFormatters = new Map<string, Intl.NumberFormat>();
+
+/** Rounded to what an estimate can tell: $2,510 rather than $2,512.34. */
+export function formatUsdEstimate(value: number, locale?: string): string {
+  const key = formatLocale(locale);
+  let formatter = estimateFormatters.get(key);
+  if (formatter === undefined) {
+    formatter = new Intl.NumberFormat(key, {
+      style: "currency",
+      currency: "USD",
+      maximumSignificantDigits: 3,
+    });
+    estimateFormatters.set(key, formatter);
+  }
+  return formatter.format(value);
+}
+
 export function formatCount(value: number, locale?: string): string {
   return numberFormatter(formatLocale(locale), false).format(Math.round(value));
 }

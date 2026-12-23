@@ -29,6 +29,8 @@ type Account = ThreadLimitShares["accounts"][number];
 interface AccountDetails {
   readonly plan: string | null;
   readonly limits: OrchestrationV2UsageLimits | undefined;
+  /** Kept with delegated tasks, whose turns have no readings of their own. */
+  readonly taskReadings: readonly OrchestrationV2UsageLimits[];
 }
 
 const LOOKBACK_DAYS = 14;
@@ -121,6 +123,7 @@ function observeWindow(
   const series = [...byTime.values()].sort((a, b) => a.at - b.at);
   let points = 0;
   let cost = 0;
+  const measured = new Set<AccountRun>();
   for (const [index, to] of series.entries()) {
     const from = series[index - 1];
     if (
@@ -149,12 +152,15 @@ function observeWindow(
     if (!known) continue;
     points += to.used - from.used;
     cost += spent;
+    for (const run of active) measured.add(run);
   }
-  return { points, cost };
+  return { points, cost, measured: [...measured] };
 }
 
 export function estimateLimitShares(input: {
   readonly threadId: string;
+  /** From here on, `runs` holds everything that ran on the accounts. */
+  readonly since: number;
   readonly runs: readonly AccountRun[];
   readonly accounts: readonly (AccountDetails & {
     readonly instanceIds: readonly ProviderInstanceId[];
@@ -162,14 +168,19 @@ export function estimateLimitShares(input: {
   readonly rates: RateTable;
 }): ThreadLimitShares {
   const costs = new Map(input.runs.map((run) => [run.id, runCost(run, input.rates)]));
-  const accounts = input.accounts.flatMap(({ instanceIds, plan, limits }): Account[] => {
+  const accounts = input.accounts.flatMap((account): Account[] => {
+    const { instanceIds, plan, limits, taskReadings } = account;
     const runs = input.runs.filter((run) => instanceIds.some((id) => id === run.instanceId));
     const own = runs
       .filter((run) => run.threadId === input.threadId && run.completedAt !== null)
       .sort((a, b) => b.completedAt! - a.completedAt!);
     const latest = own[0];
     if (latest === undefined) return [];
-    const readings = [...runs.flatMap((run) => run.limits), ...(limits ? [limits] : [])];
+    const readings = [
+      ...runs.flatMap((run) => run.limits),
+      ...taskReadings,
+      ...(limits ? [limits] : []),
+    ].filter(({ checkedAt }) => Date.parse(checkedAt) >= input.since);
     // The account's current windows, or the last ones seen when the provider is gone.
     const windows = new Map(
       (limits ? [limits] : readings).flatMap((reading) =>
@@ -177,23 +188,31 @@ export function estimateLimitShares(input: {
       ),
     );
     const counted = own.filter((run) => costs.get(run.id));
+    const model = (counted[0] ?? latest).model;
     const shares = new Map<string, Account["turns"][number]["shares"]>();
     // A window without a reset, such as a spend cap, has no share to work out.
     // Another model's own limit is not this thread's business.
     const estimated = [...windows.values()]
       .filter((window) => window.resetAt !== null && own.some((run) => counts(window, run)))
       .map((window) => {
-        const { points, cost } = observeWindow(window, runs, costs, readings);
-        const base = {
+        const { points, cost, measured } = observeWindow(window, runs, costs, readings);
+        const observed = {
           id: window.id,
           label: window.label,
           kind: window.kind,
           observedPercentagePoints: points,
         };
-        const priced = counted.filter((run) => counts(window, run));
-        if (points < NEEDED_PERCENTAGE_POINTS || cost <= 0 || priced.length === 0)
-          return { ...base, share: null };
+        if (points < NEEDED_PERCENTAGE_POINTS || cost <= 0) return { ...observed, share: null };
         const costPerPercent = cost / points;
+        const base = {
+          ...observed,
+          perPercent: {
+            usd: costPerPercent,
+            tokens: costPerPercent * tokensPerDollar(measured, costs),
+          },
+        };
+        const priced = counted.filter((run) => counts(window, run));
+        if (priced.length === 0) return { ...base, share: null };
         let threadPercent = 0;
         for (const run of priced) {
           const percent = costs.get(run.id)!.total / costPerPercent;
@@ -206,9 +225,10 @@ export function estimateLimitShares(input: {
             threadPercent,
             averageTurnPercent: threadPercent / priced.length,
             tokensPerPercent: tokensPerPercent(
-              priced.filter((run) => run.model === latest.model),
+              priced.filter((run) => run.model === model),
               costs,
               costPerPercent,
+              lookupRate(input.rates, model),
             ),
           },
         };
@@ -223,7 +243,7 @@ export function estimateLimitShares(input: {
       {
         providerInstanceId: instanceIds.find((id) => id === latest.instanceId) ?? instanceIds[0]!,
         plan,
-        model: latest.model,
+        model,
         windows: estimated,
         turns: own.slice(0, listed).map((run) => ({
           runId: RunId.make(run.id),
@@ -253,10 +273,28 @@ export function estimateLimitShares(input: {
   };
 }
 
+function tokensPerDollar(
+  runs: readonly AccountRun[],
+  costs: ReadonlyMap<string, Cost | null>,
+): number {
+  let tokens = 0;
+  let cost = 0;
+  for (const run of runs) {
+    const other = run.tokens?.otherUsage;
+    tokens +=
+      (run.tokens?.inputTokens ?? 0) +
+      (run.tokens?.outputTokens ?? 0) +
+      (other ? other.inputTokens + other.outputTokens : 0);
+    cost += costs.get(run.id)?.total ?? 0;
+  }
+  return tokens / cost;
+}
+
 function tokensPerPercent(
   runs: readonly AccountRun[],
   costs: ReadonlyMap<string, Cost | null>,
   costPerPercent: number,
+  rate: ReturnType<typeof lookupRate>,
 ) {
   const tokens = { cached: 0, newInput: 0, output: 0 };
   const cost = { cached: 0, newInput: 0, output: 0 };
@@ -271,15 +309,19 @@ function tokensPerPercent(
     cost.newInput += spent.newInput;
     cost.output += spent.output;
   }
-  // A free or unused kind of token has no count that makes up 1%.
-  if (cost.cached <= 0 || cost.newInput <= 0 || cost.output <= 0) return null;
   const mixedCost = cost.cached + cost.newInput + cost.output;
-  return {
+  const input = rate?.inputCostPerToken ?? 0;
+  // A kind of token the thread has not used yet goes by its list price.
+  const each = (kind: keyof typeof cost, price: number) =>
+    costPerPercent / (cost[kind] > 0 ? cost[kind] / tokens[kind] : price);
+  const perPercent = {
     mixed: ((tokens.cached + tokens.newInput + tokens.output) / mixedCost) * costPerPercent,
-    cached: (tokens.cached / cost.cached) * costPerPercent,
-    newInput: (tokens.newInput / cost.newInput) * costPerPercent,
-    output: (tokens.output / cost.output) * costPerPercent,
+    cached: each("cached", rate?.cacheReadCostPerToken ?? input),
+    newInput: each("newInput", input),
+    output: each("output", rate?.outputCostPerToken ?? 0),
   };
+  // No number of free tokens makes up 1%.
+  return Object.values(perPercent).every(Number.isFinite) ? perPercent : null;
 }
 
 function recordedTokens(records: readonly UsageRecord[]): Tokens | null {
@@ -310,35 +352,40 @@ const decodeLimits = Schema.decodeUnknownEffect(
   Schema.NullOr(Schema.fromJsonString(OrchestrationV2UsageLimits)),
 );
 
-/** A turn's reading from its start, and the one kept with its result. */
+/** The reading from the start of a turn or task, and those kept with its result. */
 function recordedLimits(
   start: OrchestrationV2UsageLimits | null,
   usage: OrchestrationV2DelegatedTaskUsage | null,
 ): OrchestrationV2UsageLimits[] {
-  const end = (usage?.subscription.windows ?? []).flatMap((window) =>
-    window.afterCheckedAt === null
-      ? []
-      : [
-          {
-            checkedAt: window.afterCheckedAt,
-            windows: [
-              {
-                id: window.id,
-                label: window.label,
-                kind: window.kind,
-                ...(window.modelIds === undefined ? {} : { modelIds: window.modelIds }),
-                resetAt: window.resetAt,
-                status:
-                  window.afterUsedPercent === null
-                    ? ("unavailable" as const)
-                    : ("available" as const),
-                usedPercent: window.afterUsedPercent,
-              },
-            ],
-          },
-        ],
+  const kept = (usage?.subscription.windows ?? []).flatMap((window) =>
+    [
+      // Only the later reset time is kept, which does not fit a reading from before the reset.
+      window.status === "reset"
+        ? { at: null, used: null }
+        : { at: window.beforeCheckedAt, used: window.beforeUsedPercent },
+      { at: window.afterCheckedAt, used: window.afterUsedPercent },
+    ].flatMap(({ at, used }) =>
+      at === null
+        ? []
+        : [
+            {
+              checkedAt: at,
+              windows: [
+                {
+                  id: window.id,
+                  label: window.label,
+                  kind: window.kind,
+                  ...(window.modelIds === undefined ? {} : { modelIds: window.modelIds }),
+                  resetAt: window.resetAt,
+                  status: used === null ? ("unavailable" as const) : ("available" as const),
+                  usedPercent: used,
+                },
+              ],
+            },
+          ],
+    ),
   );
-  return start === null ? end : [start, ...end];
+  return start === null ? kept : [start, ...kept];
 }
 
 /** Providers signed in to one account share its limits. */
@@ -353,13 +400,42 @@ export const make = Effect.gen(function* () {
   const registry = yield* ProviderRegistry;
   const usage = yield* UsageService;
 
+  const readTasks = Effect.fn("ThreadLimitShares.readTasks")(function* (
+    instanceIds: readonly ProviderInstanceId[],
+    since: DateTime.Utc,
+  ) {
+    // Tasks have no index by account, but their threads do through the turns that ran on it.
+    const rows = yield* sql<{
+      readonly instanceId: string;
+      readonly usage: string | null;
+      readonly start: string | null;
+    }>`
+      SELECT json_extract(payload_json, '$.providerInstanceId') AS instanceId,
+        json_extract(payload_json, '$.usage') AS usage,
+        json_extract(payload_json, '$.usageLimitsAtStart') AS start
+      FROM orchestration_v2_projection_subagents
+      WHERE child_thread_id IN (
+          SELECT thread_id FROM orchestration_v2_projection_runs
+          WHERE provider_instance_id IN ${sql.in(instanceIds)}
+            AND COALESCE(completed_at, 'infinity') >= ${DateTime.formatIso(since)}
+        )
+        AND origin = 'app_owned' AND json_valid(payload_json)
+    `;
+    return yield* Effect.forEach(rows, (row) =>
+      Effect.all([decodeLimits(row.start), decodeUsage(row.usage)]).pipe(
+        Effect.map(([start, recorded]) => ({
+          instanceId: row.instanceId,
+          readings: recordedLimits(start, recorded),
+        })),
+      ),
+    );
+  });
+
   const readRuns = Effect.fn("ThreadLimitShares.readRuns")(function* (
     threadId: ThreadId,
     instanceIds: readonly ProviderInstanceId[],
+    since: DateTime.Utc,
   ) {
-    const since = DateTime.formatIso(
-      DateTime.subtract(yield* DateTime.now, { days: LOOKBACK_DAYS }),
-    );
     const rows = yield* sql<{
       readonly id: string;
       readonly threadId: string;
@@ -385,7 +461,7 @@ export const make = Effect.gen(function* () {
       WHERE json_valid(run.payload_json)
         AND json_extract(run.payload_json, '$.startedAt') IS NOT NULL
         AND ((run.provider_instance_id IN ${sql.in(instanceIds)}
-            AND COALESCE(run.completed_at, 'infinity') >= ${since})
+            AND COALESCE(run.completed_at, 'infinity') >= ${DateTime.formatIso(since)})
           OR run.thread_id = ${threadId})
     `;
     return yield* Effect.forEach(rows, (row) =>
@@ -419,11 +495,13 @@ export const make = Effect.gen(function* () {
   const recoverTokens = Effect.fn("ThreadLimitShares.recoverTokens")(function* (
     threadId: ThreadId,
     runs: readonly StoredRun[],
+    taskReadings: readonly OrchestrationV2UsageLimits[],
   ) {
     const now = DateTime.toEpochMillis(yield* DateTime.now);
-    const firstReading = runs
-      .flatMap((run) => run.limits)
-      .reduce((first, { checkedAt }) => Math.min(first, Date.parse(checkedAt)), Infinity);
+    const firstReading = [...runs.flatMap((run) => run.limits), ...taskReadings].reduce(
+      (first, { checkedAt }) => Math.min(first, Date.parse(checkedAt)),
+      Infinity,
+    );
     const unread = runs
       .filter(
         (run) =>
@@ -513,7 +591,10 @@ export const make = Effect.gen(function* () {
         FROM orchestration_v2_projection_runs WHERE thread_id = ${threadId}
       `).map((row) => row.instanceId);
       const providers = yield* registry.getProviders;
-      const accounts = new Map<string, { instanceIds: ProviderInstanceId[] } & AccountDetails>();
+      const accounts = new Map<
+        string,
+        { instanceIds: ProviderInstanceId[] } & Omit<AccountDetails, "taskReadings">
+      >();
       for (const instanceId of used) {
         const provider = providers.find((candidate) => candidate.instanceId === instanceId);
         const key = provider ? accountOf(provider) : instanceId;
@@ -527,23 +608,35 @@ export const make = Effect.gen(function* () {
         });
       }
       if (accounts.size === 0)
-        return estimateLimitShares({ threadId, runs: [], accounts: [], rates: new Map() });
-      const [runs, rates] = yield* Effect.all(
-        [
-          readRuns(
-            threadId,
-            [...accounts.values()].flatMap((account) => account.instanceIds),
-          ),
-          usage.readRates,
-        ],
-        { concurrency: 2 },
+        return estimateLimitShares({
+          threadId,
+          since: 0,
+          runs: [],
+          accounts: [],
+          rates: new Map(),
+        });
+      const since = DateTime.subtract(yield* DateTime.now, { days: LOOKBACK_DAYS });
+      const instanceIds = [...accounts.values()].flatMap((account) => account.instanceIds);
+      const [runs, tasks, rates] = yield* Effect.all(
+        [readRuns(threadId, instanceIds, since), readTasks(instanceIds, since), usage.readRates],
+        { concurrency: 3 },
       );
-      const saved = yield* recoverTokens(threadId, runs);
+      const saved = yield* recoverTokens(
+        threadId,
+        runs,
+        tasks.flatMap((task) => task.readings),
+      );
       return yield* withPrompts(
         estimateLimitShares({
           threadId,
+          since: DateTime.toEpochMillis(since),
           runs: runs.map((run) => ({ ...run, tokens: saved.get(run.id) ?? run.tokens })),
-          accounts: [...accounts.values()],
+          accounts: [...accounts.values()].map((account) => ({
+            ...account,
+            taskReadings: tasks.flatMap(({ instanceId, readings }) =>
+              account.instanceIds.some((id) => id === instanceId) ? readings : [],
+            ),
+          })),
           rates,
         }),
       );

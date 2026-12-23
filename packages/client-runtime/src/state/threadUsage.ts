@@ -39,6 +39,48 @@ export interface ThreadUsageSummary {
 const isGeneral = (window: Window, { windows }: Account) =>
   windows.find(({ kind }) => kind === window.kind) === window;
 
+/** One general limit used up completely; a figure is null while it cannot be estimated. */
+export interface FullLimit {
+  readonly id: string;
+  readonly label: string;
+  /** At this thread's own mix of cached, new and output tokens. */
+  readonly threadTokens: number | null;
+  readonly averageTokens: number | null;
+  /** What the same use costs at API prices. */
+  readonly usd: number | null;
+  /** The subscription's price over this limit's period; null for a session, which has none. */
+  readonly paidUsd: number | null;
+  /** The part of `usd` the subscription does not charge for, from 0 to 1. */
+  readonly subsidized: number | null;
+}
+
+const WEEKS_PER_MONTH = 365.25 / 7 / 12;
+
+/** What an account's full limits hold and are worth; empty until one of them can be estimated. */
+export function fullLimits(account: Account, monthlyPriceUsd: number | null): FullLimit[] {
+  const limits = account.windows
+    .filter((window) => isGeneral(window, account) && window.kind !== "other")
+    .map(({ id, label, kind, perPercent, share }): FullLimit => {
+      const usd = perPercent ? perPercent.usd * 100 : null;
+      const paidUsd =
+        monthlyPriceUsd === null || kind === "session"
+          ? null
+          : kind === "weekly"
+            ? monthlyPriceUsd / WEEKS_PER_MONTH
+            : monthlyPriceUsd;
+      return {
+        id,
+        label,
+        threadTokens: share?.tokensPerPercent ? share.tokensPerPercent.mixed * 100 : null,
+        averageTokens: perPercent ? perPercent.tokens * 100 : null,
+        usd,
+        paidUsd,
+        subsidized: usd === null || paidUsd === null ? null : Math.max(0, 1 - paidUsd / usd),
+      };
+    });
+  return limits.some(({ usd }) => usd !== null) ? limits : [];
+}
+
 function accountUsage(
   { account, windows, waiting }: Pick<ThreadUsageAccount, "account" | "windows" | "waiting">,
   sources: ReadonlyArray<Account>,

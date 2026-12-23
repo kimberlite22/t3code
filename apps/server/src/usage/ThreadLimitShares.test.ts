@@ -66,9 +66,15 @@ const rates = parseRateTable({ model: rate, "claude-model": rate, "gemini-model"
 const estimate = (runs: readonly AccountRun[]) =>
   estimateLimitShares({
     threadId: "mine",
+    since: minute(0),
     runs,
     accounts: [
-      { instanceIds: [ProviderInstanceId.make("claude")], plan: "Plan", limits: undefined },
+      {
+        instanceIds: [ProviderInstanceId.make("claude")],
+        plan: "Plan",
+        limits: undefined,
+        taskReadings: [],
+      },
     ],
     rates,
   });
@@ -87,6 +93,9 @@ it("splits the account's movement between threads by what their tokens cost", ()
   assert.closeTo(window!.share!.tokensPerPercent!.output, 16_000, 1e-6);
   assert.closeTo(window!.share!.tokensPerPercent!.cached, 800_000, 1e-6);
   assert.closeTo(window!.share!.tokensPerPercent!.mixed, 1_010_000 / 3, 1e-6);
+  // All 3,078,000 tokens cost 960,000 over 12 points.
+  assert.closeTo(window!.perPercent!.usd, 80_000, 1e-6);
+  assert.closeTo(window!.perPercent!.tokens, 256_500, 1e-6);
   assert.deepEqual(
     shares.accounts[0]!.turns.map((turn) => [turn.runId, turn.shares.length]),
     [
@@ -94,6 +103,18 @@ it("splits the account's movement between threads by what their tokens cost", ()
       ["a", 1],
     ],
   );
+});
+
+it("prices a kind of token the thread has not used by its list price", () => {
+  const turn = run("a", "mine", [0, 20], 0, [reading(0, 10), reading(20, 20)]);
+  const [window] = estimate([{ ...turn, tokens: { ...turn.tokens!, cachedInputTokens: 0 } }])
+    .accounts[0]!.windows;
+  assert.deepEqual(window!.share!.tokensPerPercent, {
+    mixed: 100_000,
+    cached: 1_000_000,
+    newInput: 100_000,
+    output: 20_000,
+  });
 });
 
 it("learns only while every running turn has a token count and the window stays the same", () => {
@@ -139,7 +160,7 @@ it("counts a turn only towards the limit of its own model family", () => {
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
-it.effect("counts turns that were cut off from the provider's own session", () =>
+it.effect("counts cut-off turns from the session, and reads limits kept with delegated tasks", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* TestClock.setTime(minute(120));
@@ -149,7 +170,7 @@ it.effect("counts turns that were cut off from the provider's own session", () =
       VALUES ('provider-thread', 'mine', 'claudeAgent', 'idle', ${iso(0)},
         ${encodeJson({ nativeThreadRef: { driver: "claudeAgent", nativeId: "session" } })})
     `;
-    const turn = Effect.fn(function* (ordinal: number, usedAtStart: number) {
+    const turn = Effect.fn(function* (ordinal: number, usedAtStart: number | null) {
       const [from, to] = [(ordinal - 1) * 20, ordinal * 20];
       yield* sql`
         INSERT INTO orchestration_v2_projection_runs
@@ -160,13 +181,48 @@ it.effect("counts turns that were cut off from the provider's own session", () =
             userMessageId: `message-${ordinal}`,
             startedAt: iso(from),
             modelSelection: { model: "model" },
-            usageLimitsAtStart: reading(from, usedAtStart),
+            usageLimitsAtStart: usedAtStart === null ? null : reading(from, usedAtStart),
           })})
       `;
     });
     yield* turn(1, 10);
-    yield* turn(2, 14);
-    yield* turn(3, 22);
+    yield* turn(2, null);
+    yield* turn(3, null);
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_subagents
+        (subagent_id, thread_id, parent_node_id, provider, child_thread_id, origin, status,
+          updated_at, payload_json)
+      VALUES ('task', 'parent', 'node', 'claudeAgent', 'mine', 'app_owned', 'completed', ${iso(40)},
+        ${encodeJson({
+          providerInstanceId: "claude",
+          usage: {
+            tokens: {
+              status: "unavailable",
+              inputTokens: 0,
+              cachedInputTokens: 0,
+              cacheCreationTokens: 0,
+              outputTokens: 0,
+              reasoningTokens: 0,
+              totalTokens: 0,
+            },
+            subscription: {
+              scope: "account",
+              providerInstanceId: "claude",
+              windows: [
+                {
+                  ...reading(20, 14).windows[0],
+                  status: "available",
+                  beforeUsedPercent: 14,
+                  afterUsedPercent: 22,
+                  observedDeltaPercentagePoints: 8,
+                  beforeCheckedAt: iso(20),
+                  afterCheckedAt: iso(40),
+                },
+              ],
+            },
+          },
+        })})
+    `;
     const said = (at: number): UsageRecord => ({
       provider: "claude",
       timestampMs: minute(at),

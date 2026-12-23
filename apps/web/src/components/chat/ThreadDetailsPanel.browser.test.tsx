@@ -253,7 +253,7 @@ function setup(input: {
       ? {
           scratchWorkspaceRoot: SCRATCH_ROOT,
           environment: { capabilities: { pullRequests: true } },
-          settings: {},
+          settings: { providerInstances: {} },
         }
       : undefined,
   );
@@ -476,7 +476,8 @@ it("shows usage left of the chat, toggled with thread details, and in them when 
     turn(3, "Move the **usage panel** to the left of the chat", 12),
     turn(2, "Find where token usage is drawn", 2),
   ];
-  state.limitSharesAtom = Atom.make(
+  type LimitWindow = ThreadLimitShares["accounts"][number]["windows"][number];
+  const shares = (weekly: Pick<LimitWindow, "observedPercentagePoints" | "perPercent" | "share">) =>
     AsyncResult.success<ThreadLimitShares>({
       neededPercentagePoints: 3,
       lookbackDays: 14,
@@ -491,26 +492,22 @@ it("shows usage left of the chat, toggled with thread details, and in them when 
               label: "5 hour",
               kind: "session",
               observedPercentagePoints: 28,
+              perPercent: { usd: 3.49, tokens: 8.4e6 },
               share: {
                 threadPercent: 21,
                 averageTurnPercent: 7,
                 tokensPerPercent: { mixed: 2.4e6, cached: 5e6, newInput: 125e3, output: 5e4 },
               },
             },
-            {
-              id: "weekly",
-              label: "Weekly",
-              kind: "weekly",
-              observedPercentagePoints: 1,
-              share: null,
-            },
+            { id: "weekly", label: "Weekly", kind: "weekly", ...weekly },
           ],
           turns,
           older: { finishedTurns: 1, countedTurns: 0, tokens: null },
         },
       ],
-    }),
-  );
+    });
+  const limitShares = Atom.make(shares({ observedPercentagePoints: 1, share: null }));
+  state.limitSharesAtom = limitShares;
   const account = ProviderInstanceId.make("codex");
   const checkedAt = "2026-12-21T15:00:00.000Z";
   vi.setSystemTime(checkedAt);
@@ -618,6 +615,29 @@ it("shows usage left of the chat, toggled with thread details, and in them when 
   await expect
     .element(page.getByText("Weekly needs 3% of use to estimate, 1% so far"))
     .toBeVisible();
+
+  await act(() =>
+    appAtomRegistry.set(
+      limitShares,
+      shares({
+        observedPercentagePoints: 20,
+        perPercent: { usd: 27.28, tokens: 65.6e6 },
+        share: {
+          threadPercent: 2.7,
+          averageTurnPercent: 0.9,
+          tokensPerPercent: { mixed: 18.7e6, cached: 39e6, newInput: 975e3, output: 39e4 },
+        },
+      }),
+    ),
+  );
+  await card.getByRole("button", { name: "What 100% gets you" }).click();
+  // $100 a month is $23 a week, against $2,728 at API prices.
+  await expect
+    .element(card.getByRole("row", { name: /^At API prices\s+\$349\s+\$2,730$/ }))
+    .toBeVisible();
+  await expect.element(card.getByRole("row", { name: /^You pay\s+\$23$/ })).toBeVisible();
+  await expect.element(card.getByRole("row", { name: /^Subsidized\s+99%$/ })).toBeVisible();
+  await capture("left-full");
 
   // One toggle opens and closes both sides.
   await act(() => useRightPanelStore.getState().setThreadPanelOpen(threadRef, "inline", false));

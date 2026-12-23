@@ -72,6 +72,7 @@ import { UsageAccessReads } from "../usage/UsageAccessReads";
 import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
 import { AcpSessionManagementSection } from "./AcpSessionManagementSection";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
+import { MonthlyPriceRow } from "./MonthlyPriceRow";
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
 import {
   type CustomModelSave,
@@ -1482,6 +1483,15 @@ export function ProviderInstanceCard({
                 aria-label={gt`Usage access for ${{ provider: displayName }}`}
               />
             }
+          />
+        ) : null}
+        {environmentId ? (
+          <MonthlyPriceRow
+            environmentId={environmentId}
+            instance={instance}
+            provider={liveProvider}
+            disabled={readOnly}
+            onUpdate={onUpdate}
           />
         ) : null}
       </SettingsSection>
