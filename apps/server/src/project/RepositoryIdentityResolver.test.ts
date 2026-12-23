@@ -349,9 +349,11 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
 
         yield* git(cwd, ["init"]);
         yield* git(cwd, ["remote", "add", "origin", "git@github.com:julius/t3code.git"]);
-        yield* git(cwd, ["config", "remote.upstream.gh-resolved", "base"]);
+        // Git refuses to add a remote that already has any setting, so the mark comes after it.
+        const markUpstream = git(cwd, ["config", "remote.upstream.gh-resolved", "base"]);
         if (change === "replace") {
           yield* git(cwd, ["remote", "add", "upstream", "git@github.com:T3Tools/previous.git"]);
+          yield* markUpstream;
         }
 
         const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
@@ -366,6 +368,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
           "upstream",
           "git@github.com:T3Tools/t3code.git",
         ]);
+        if (change === "add") yield* markUpstream;
         expect(yield* resolver.resolve(cwd)).toEqual(initialIdentity);
         const identity = yield* resolver.resolve(cwd, { refresh: true });
 
