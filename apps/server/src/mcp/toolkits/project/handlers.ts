@@ -11,6 +11,7 @@ import {
   ProjectId,
   type TaskFolderError,
   type Project as ProjectRecord,
+  type ProjectScript,
   type RunId,
   type ServerProvider,
   T3_PROJECT_FILE_NAME,
@@ -201,6 +202,28 @@ const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(functio
   if (branch.length === 0) return yield* unreadable;
   return { type: "worktree" as const, baseRef: branch };
 });
+
+function sameProjectScripts(
+  actual: ReadonlyArray<ProjectScript>,
+  expected: ReadonlyArray<ProjectScript>,
+): boolean {
+  if (actual.length !== expected.length) return false;
+  return actual.every((left, index) => {
+    const right = expected[index]!;
+    return (
+      left.id === right.id &&
+      left.name === right.name &&
+      left.command === right.command &&
+      left.icon === right.icon &&
+      left.runOnWorktreeCreate === right.runOnWorktreeCreate &&
+      (left.runOnSettle ?? undefined) === (right.runOnSettle ?? undefined) &&
+      (left.stopOnSettle ?? undefined) === (right.stopOnSettle ?? undefined) &&
+      (left.async ?? undefined) === (right.async ?? undefined) &&
+      (left.previewUrl ?? undefined) === (right.previewUrl ?? undefined) &&
+      (left.autoOpenPreview ?? undefined) === (right.autoOpenPreview ?? undefined)
+    );
+  });
+}
 
 const access = Effect.gen(function* () {
   yield* readCaller();
@@ -970,7 +993,23 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
       const updated = yield* projects
         .update({ ...input, commandId: yield* newCommandId() })
         .pipe(Effect.mapError(projectFailure));
-      return (yield* withSavedProjectSettings)(updated);
+      const saved = (yield* withSavedProjectSettings)(updated);
+      if (input.scripts !== undefined && !sameProjectScripts(saved.scripts, input.scripts)) {
+        const otherFieldsSaved = Object.entries(input).some(
+          ([key, value]) =>
+            key !== "environmentId" &&
+            key !== "projectId" &&
+            key !== "scripts" &&
+            value !== undefined,
+        );
+        return yield* new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message:
+            `Project scripts did not persist: requested ${input.scripts.length} script(s), but effective settings hold ${saved.scripts.length}.` +
+            (otherFieldsSaved ? " Non-script fields in this update were already saved." : ""),
+        });
+      }
+      return saved;
     }),
   ),
   t3_project_delete: McpToolAccess.writesEnvironment((input) =>

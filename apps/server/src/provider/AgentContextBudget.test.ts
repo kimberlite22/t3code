@@ -34,6 +34,7 @@ import * as IssueTrackerRegistry from "../issue/IssueTrackerRegistry.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
+import * as McpToolExposure from "../mcp/McpToolExposure.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import {
@@ -45,6 +46,7 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStoreV2 from "../orchestration-v2/ProjectionStore.ts";
 import * as PullRequestSyncReactor from "../orchestration-v2/PullRequestSyncReactor.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
+import * as SwarmService from "../orchestration-v2/SwarmService.ts";
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
@@ -304,8 +306,9 @@ const layerPeersAndHandoff = Layer.mergeAll(
   ThreadIssueService.layer,
 ).pipe(Layer.provideMerge(layerPeerForwarding));
 
-const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
+const layerAdvertisedTools = McpHttpServer.layerProductionTools.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provide(SwarmService.layer),
   Layer.provide(PullRequestSyncReactor.layer),
   Layer.provide(layerPeersAndHandoff),
 );
@@ -359,26 +362,49 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
   it.effect("agent context matches the committed budget", () =>
     Effect.gen(function* () {
       const mcp = yield* McpServer.McpServer;
+      const exposure = McpToolExposure.make(
+        () => [],
+        () => Effect.void,
+      );
+      // No agent in a thread is offered these, so they cost no agent any context.
+      const threadTools = mcp.tools
+        .filter(({ annotations }) => {
+          const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
+          return (
+            enabledWhen !== McpInvocationContext.hiddenFromThreads &&
+            enabledWhen !== McpInvocationContext.linkedCallersOnly
+          );
+        })
+        .map(({ tool }) => ({
+          name: tool.name,
+          description: tool.description,
+          inputSchema: tool.inputSchema,
+        }));
+      expect(threadTools.map((tool) => tool.name)).toEqual(
+        expect.arrayContaining(["swarm_manage", "swarm_post", "swarm_read"]),
+      );
       const measured = {
         claudeSystemAppendBytes: utf8Bytes(claudeSystemAppend()),
         codexAdditionalContextBytes: utf8Bytes(codexAdditionalContext()),
         // The model sees these fields. outputSchema and annotations are protocol metadata.
         mcpToolListJsonBytes: utf8Bytes(
           JSON.stringify(
-            mcp.tools
-              // No agent in a thread is offered these, so they cost no agent any context.
-              .filter(({ annotations }) => {
-                const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
-                return (
-                  enabledWhen !== McpInvocationContext.hiddenFromThreads &&
-                  enabledWhen !== McpInvocationContext.linkedCallersOnly
-                );
-              })
-              .map(({ tool }) => ({
-                name: tool.name,
-                description: tool.description,
-                inputSchema: tool.inputSchema,
-              })),
+            threadTools.filter(
+              (tool) =>
+                tool.name !== McpToolExposure.TOOL_SEARCH &&
+                tool.name !== McpToolExposure.TOOL_CALL,
+            ),
+          ),
+        ),
+        productionMcpCatalogJsonBytes: utf8Bytes(JSON.stringify(threadTools)),
+        deferredMcpToolListJsonBytes: utf8Bytes(
+          JSON.stringify(
+            threadTools.filter((tool) => exposure.isListed("budget", tool.name, "deferred")),
+          ),
+        ),
+        deferredProxyMcpToolListJsonBytes: utf8Bytes(
+          JSON.stringify(
+            threadTools.filter((tool) => exposure.isListed("budget", tool.name, "deferred-proxy")),
           ),
         ),
       };

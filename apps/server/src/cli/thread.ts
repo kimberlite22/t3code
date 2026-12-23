@@ -1,6 +1,8 @@
 import { graphemeSegmenter } from "../utils/graphemePrefix.ts";
 
 import {
+  AuthOrchestrationReadScope,
+  type EnvironmentOrchestrationWorktreeThreadsResponse,
   ModelSelection,
   NonNegativeInt,
   OrchestratorMcpFailure,
@@ -36,6 +38,7 @@ import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 import * as Struct from "effect/Struct";
 import { Argument, Command, Flag, GlobalFlag } from "effect/cli";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
@@ -46,6 +49,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
 import { unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
+import * as RunningServer from "./runningServer.ts";
 
 /**
  * Short enough that a run which stops to ask the user something is noticed
@@ -267,6 +271,81 @@ export const ThreadToolSessionConnector = Context.Reference<typeof mcpToolSessio
     defaultValue: () => mcpToolSession,
   },
 );
+
+export type WorktreeThreadsLookupFn = (input: {
+  readonly origin: string;
+  readonly worktreePath: string;
+  readonly includeArchived: boolean;
+}) => Effect.Effect<
+  EnvironmentOrchestrationWorktreeThreadsResponse,
+  ThreadServerUnreachableError,
+  EnvironmentAuth.EnvironmentAuth
+>;
+
+const defaultWorktreeThreadsLookup: WorktreeThreadsLookupFn = ({
+  origin,
+  worktreePath,
+  includeArchived,
+}) =>
+  RunningServer.serverClient(origin, [AuthOrchestrationReadScope]).pipe(
+    Effect.flatMap((client) =>
+      client.orchestration.worktreeThreads({
+        headers: {},
+        query: { worktreePath, ...(includeArchived ? { includeArchived: "1" as const } : {}) },
+      }),
+    ),
+    Effect.scoped,
+    Effect.provide(FetchHttpClient.layer),
+    Effect.mapError((cause) => new ThreadServerUnreachableError({ origin, cause })),
+  );
+
+export const WorktreeThreadsLookup = Context.Reference<WorktreeThreadsLookupFn>(
+  "@t3tools/server/cli/thread/WorktreeThreadsLookup",
+  {
+    defaultValue: () => defaultWorktreeThreadsLookup,
+  },
+);
+
+const lookupThreadsByWorktree = Effect.fn("cli.thread.lookupThreadsByWorktree")(function* (flags: {
+  readonly baseDir: Option.Option<string>;
+  readonly project: Option.Option<string>;
+  readonly json: boolean;
+  readonly worktree: string;
+  readonly includeArchived: boolean;
+}) {
+  if (Option.isSome(flags.project)) {
+    return yield* new ThreadUsageError({ detail: "Pass either --worktree or --project, not both." });
+  }
+  const path = yield* Path.Path;
+  const resolvedWorktree = path.resolve(
+    yield* HostProcess.WorkingDirectory,
+    yield* expandHomePath(flags.worktree),
+  );
+  const logLevel = yield* GlobalFlag.LogLevel;
+  const config = yield* resolveCliAuthConfig(flags, logLevel, { quietLogs: flags.json });
+  const minimumLogLevel = flags.json ? "Error" : config.logLevel;
+  return yield* Effect.gen(function* () {
+    const runtimeState = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
+    if (Option.isNone(runtimeState)) {
+      return yield* new ThreadServerNotRunningError({ baseDir: config.baseDir });
+    }
+    const lookup = yield* WorktreeThreadsLookup;
+    return yield* lookup({
+      origin: runtimeState.value.origin,
+      worktreePath: resolvedWorktree,
+      includeArchived: flags.includeArchived,
+    });
+  }).pipe(
+    Effect.scoped,
+    Effect.provideService(References.MinimumLogLevel, minimumLogLevel),
+    Effect.provide(
+      EnvironmentAuth.layerRuntime.pipe(
+        Layer.provide(ServerConfig.layer(config)),
+        Layer.provide(Layer.succeed(References.MinimumLogLevel, minimumLogLevel)),
+      ),
+    ),
+  );
+});
 
 /**
  * Signs in as a short-lived MCP client of the running server, the same way an
@@ -1078,41 +1157,78 @@ const decodeThreadId = (value: string) =>
 const threadListCommand = Command.make("list", {
   ...projectLocationFlags,
   project: Flag.String("project").pipe(
-    Flag.withDescription("Project id or a path inside the project. Defaults to this directory."),
-    Flag.withDefault("."),
+    Flag.withDescription(
+      "Project id or a path inside the project. Defaults to this directory. Cannot be combined with --worktree.",
+    ),
+    Flag.optional,
+  ),
+  worktree: Flag.String("worktree").pipe(
+    Flag.withDescription(
+      "Look up threads attached to this git worktree path (including subagents), newest first.",
+    ),
+    Flag.optional,
+  ),
+  includeArchived: Flag.Boolean("include-archived").pipe(
+    Flag.withDescription("Include archived threads when filtering with --worktree."),
+    Flag.withDefault(false),
   ),
   json: jsonFlag,
 }).pipe(
   Command.withDescription("List a project's threads, newest first."),
   Command.withHandler((flags) =>
-    withThreadTools(
-      flags,
-      Effect.fn("cli.thread.list")(function* (tools) {
-        const project = yield* resolveProject(tools, flags.project);
-        const threads: Array<OrchestratorMcpThreadListItem> = [];
-        let cursor: number | null = 0;
-        while (cursor !== null) {
-          const page: OrchestratorMcpThreadListResult = yield* tools.call(
-            "t3_thread_list",
-            { projectId: project.id, includeSubagents: true, limit: 100, cursor },
-            OrchestratorMcpThreadListResult,
-          );
-          threads.push(
-            ...page.threads.filter((thread) => thread.relationshipToParent !== "subagent"),
-          );
-          cursor = page.nextCursor;
-        }
-        if (flags.json) {
-          return yield* printJson(
-            yield* Effect.forEach(threads, (thread) => withAllPullRequests(tools, thread)),
-          );
-        }
-        for (const thread of threads) {
-          const status = thread.waitingForInput === true ? "needs input" : thread.status;
-          yield* Console.log(`${thread.threadId}  ${status.padEnd(11)}  ${thread.title}`);
-        }
-      }),
-    ).pipe(reportThreadErrors),
+    Option.isSome(flags.worktree)
+      ? lookupThreadsByWorktree({
+          baseDir: flags.baseDir,
+          project: flags.project,
+          json: flags.json,
+          worktree: flags.worktree.value,
+          includeArchived: flags.includeArchived,
+        }).pipe(
+          Effect.flatMap(({ threads }) =>
+            flags.json
+              ? printJson(threads)
+              : Effect.forEach(
+                  threads,
+                  (thread) =>
+                    Console.log(
+                      `${thread.threadId}  ${thread.status.padEnd(11)}  ${thread.link}`,
+                    ),
+                  { discard: true },
+                ),
+          ),
+          reportThreadErrors,
+        )
+      : withThreadTools(
+          flags,
+          Effect.fn("cli.thread.list")(function* (tools) {
+            const project = yield* resolveProject(
+              tools,
+              Option.getOrElse(flags.project, () => "."),
+            );
+            const threads: Array<OrchestratorMcpThreadListItem> = [];
+            let cursor: number | null = 0;
+            while (cursor !== null) {
+              const page: OrchestratorMcpThreadListResult = yield* tools.call(
+                "t3_thread_list",
+                { projectId: project.id, includeSubagents: true, limit: 100, cursor },
+                OrchestratorMcpThreadListResult,
+              );
+              threads.push(
+                ...page.threads.filter((thread) => thread.relationshipToParent !== "subagent"),
+              );
+              cursor = page.nextCursor;
+            }
+            if (flags.json) {
+              return yield* printJson(
+                yield* Effect.forEach(threads, (thread) => withAllPullRequests(tools, thread)),
+              );
+            }
+            for (const thread of threads) {
+              const status = thread.waitingForInput === true ? "needs input" : thread.status;
+              yield* Console.log(`${thread.threadId}  ${status.padEnd(11)}  ${thread.title}`);
+            }
+          }),
+        ).pipe(reportThreadErrors),
   ),
 );
 

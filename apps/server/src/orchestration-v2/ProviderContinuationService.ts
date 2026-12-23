@@ -1,9 +1,15 @@
 import {
   CommandId,
   type MessageId,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadShell,
+  type ProviderInstanceId,
+  type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -18,6 +24,63 @@ import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { delegatedCompletionText, isUndeliveredMailboxSteer } from "./NotificationMailbox.ts";
 
 const CONTINUATION_MESSAGE_TEXT = "Background task completed.";
+// Scheduler sweeps usage-limit recovery every 5 seconds; leave enough room for recovery to win at resetAt.
+const USAGE_LIMIT_CONTINUATION_GRACE_MS = 15_000;
+
+const affectsUsageLimitDeferral = (event: OrchestrationV2DomainEvent): boolean =>
+  event.type === "run.created" ||
+  event.type === "run.updated" ||
+  event.type.startsWith("thread.");
+
+function activeUsageLimitReset(
+  shell: Pick<
+    OrchestrationV2ThreadShell,
+    | "status"
+    | "lastErrorClass"
+    | "latestRunId"
+    | "providerInstanceId"
+    | "usageLimitResetAt"
+    | "limitRecovery"
+  > | null,
+  blockedRunProviderInstanceId: ProviderInstanceId | null,
+  nowMs: number,
+):
+  | { readonly blockedRunId: RunId; readonly resetAt: string; readonly delayMs: number }
+  | undefined {
+  if (
+    shell === null ||
+    shell.status !== "failed" ||
+    shell.lastErrorClass !== "usage_limit" ||
+    shell.latestRunId === null ||
+    (blockedRunProviderInstanceId !== null &&
+      blockedRunProviderInstanceId !== shell.providerInstanceId)
+  ) {
+    return undefined;
+  }
+  const candidates = [
+    shell.usageLimitResetAt,
+    shell.limitRecovery?.runId === shell.latestRunId ? shell.limitRecovery.resetAt : null,
+  ];
+  let latestResetAt: string | undefined;
+  let latestResetMs = Number.NEGATIVE_INFINITY;
+  for (const candidate of candidates) {
+    if (candidate === null || candidate === undefined) continue;
+    const parsed = DateTime.make(candidate);
+    if (Option.isSome(parsed)) {
+      const parsedMs = DateTime.toEpochMillis(parsed.value);
+      if (parsedMs > latestResetMs) {
+        latestResetMs = parsedMs;
+        latestResetAt = candidate;
+      }
+    }
+  }
+  if (latestResetAt === undefined || latestResetMs <= nowMs) return undefined;
+  return {
+    blockedRunId: shell.latestRunId,
+    resetAt: latestResetAt,
+    delayMs: latestResetMs - nowMs,
+  };
+}
 
 function currentDelegatedCompletionDelivery(
   projection: Pick<OrchestrationV2ThreadProjection, "messages" | "runs" | "providerTurns">,
@@ -59,7 +122,58 @@ export const layer = Layer.effectDiscard(
     const threads = yield* ThreadManagementService.ThreadManagementService;
     const retryAttempts = yield* Ref.make(new Map<string, number>());
     const delayedRetryKeys = yield* Ref.make(new Set<string>());
+    const usageLimitWakeSignals = yield* Ref.make(
+      new Map<ThreadId, Set<Deferred.Deferred<void>>>(),
+    );
     const continuations = yield* KeyedLock.makeRunner<ThreadId>();
+
+    const registerUsageLimitWakeSignal = Effect.fnUntraced(function* (threadId: ThreadId) {
+      const signal = yield* Deferred.make<void>();
+      yield* Ref.update(usageLimitWakeSignals, (current) => {
+        const updated = new Map(current);
+        const waiters = new Set(updated.get(threadId));
+        waiters.add(signal);
+        updated.set(threadId, waiters);
+        return updated;
+      });
+      const unregister = Ref.update(usageLimitWakeSignals, (current) => {
+        const waiters = current.get(threadId);
+        if (waiters === undefined || !waiters.has(signal)) return current;
+        const updated = new Map(current);
+        const remaining = new Set(waiters);
+        remaining.delete(signal);
+        if (remaining.size === 0) updated.delete(threadId);
+        else updated.set(threadId, remaining);
+        return updated;
+      });
+      return { signal, unregister } as const;
+    });
+
+    const notifyUsageLimitWakeSignals = (threadId: ThreadId) =>
+      Ref.modify(usageLimitWakeSignals, (current) => {
+        const waiters = current.get(threadId);
+        if (waiters === undefined) {
+          return [[] as ReadonlyArray<Deferred.Deferred<void>>, current] as const;
+        }
+        const updated = new Map(current);
+        updated.delete(threadId);
+        return [[...waiters], updated] as const;
+      }).pipe(
+        Effect.flatMap((waiters) =>
+          Effect.forEach(waiters, (signal) => Deferred.succeed(signal, undefined), {
+            discard: true,
+          }),
+        ),
+      );
+
+    yield* threads.streamDomainEvents.pipe(
+      Stream.filter(affectsUsageLimitDeferral),
+      Stream.runForEach((event) => notifyUsageLimitWakeSignals(event.threadId)),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("orchestration-v2.provider-continuation.limit-watch-failed", { cause }),
+      ),
+      Effect.forkScoped({ startImmediately: true }),
+    );
 
     const clearRetryAttempt = (key: string) =>
       Ref.update(retryAttempts, (current) => {
@@ -160,6 +274,151 @@ export const layer = Layer.effectDiscard(
             yield* request.dispatchIfCurrent(Effect.void);
           }
           return;
+        }
+        // Unpersisted message_text wakes (such as Codex background commands or native subagents)
+        // are not held in a volatile sleep fiber because a server restart would drop them;
+        // delegated completions are persisted in SQLite and buffered wakes live only in the live adapter.
+        const canDeferForUsageLimit =
+          request.delegatedCompletion !== undefined || request.delivery !== "message_text";
+        if (canDeferForUsageLimit) {
+          const initialShell = yield* threads.getThreadShell(request.threadId);
+          if (
+            initialShell !== null &&
+            initialShell.status === "failed" &&
+            initialShell.lastErrorClass === "usage_limit" &&
+            initialShell.latestRunId !== null
+          ) {
+            const { signal, unregister } = yield* registerUsageLimitWakeSignal(request.threadId);
+            const shell = yield* threads.getThreadShell(request.threadId);
+            const blockedRunProviderInstanceId =
+              shell?.latestRunId == null
+                ? null
+                : ((
+                    yield* threads
+                      .getThreadRecords(request.threadId, ["runs"], {
+                        runIds: [shell.latestRunId],
+                      })
+                      .pipe(Effect.onError(() => unregister))
+                  ).runs[0]?.providerInstanceId ?? null);
+            const activeLimit = activeUsageLimitReset(
+              shell,
+              blockedRunProviderInstanceId,
+              DateTime.toEpochMillis(yield* DateTime.now),
+            );
+            if (activeLimit === undefined) {
+              yield* unregister;
+            } else if (request.delegatedCompletion !== undefined) {
+              const completion = request.delegatedCompletion;
+              const retryKey = delegatedCompletionRetryKey(request, completion);
+              const delivery = currentDelegatedCompletionDelivery(projection, completion);
+              if (delivery === undefined) {
+                yield* unregister;
+                yield* clearRetryAttempt(retryKey);
+                return;
+              }
+              const waitMs = Math.max(
+                request.delayMs ?? 0,
+                activeLimit.delayMs + USAGE_LIMIT_CONTINUATION_GRACE_MS,
+              );
+              const scheduled = yield* Ref.modify(delayedRetryKeys, (current) => {
+                if (current.has(retryKey)) return [false, current] as const;
+                const updated = new Set(current);
+                updated.add(retryKey);
+                return [true, updated] as const;
+              });
+              if (!scheduled) {
+                yield* unregister;
+                return;
+              }
+              const { delayMs: _delay, ...readyRequest } = request;
+              const clearDelayedRetry = Ref.update(delayedRetryKeys, (current) => {
+                if (!current.has(retryKey)) return current;
+                const updated = new Set(current);
+                updated.delete(retryKey);
+                return updated;
+              });
+              yield* Effect.logInfo("orchestration-v2.provider-continuation.usage-limit-deferred", {
+                threadId: request.threadId,
+                providerThreadId: request.providerThreadId,
+                resetAt: activeLimit.resetAt,
+                delayMs: waitMs,
+              });
+              yield* Deferred.await(signal).pipe(
+                Effect.timeoutOption(`${waitMs} millis`),
+                Effect.andThen(unregister),
+                Effect.andThen(clearDelayedRetry),
+                Effect.andThen(requests.offer(readyRequest)),
+                Effect.ensuring(unregister.pipe(Effect.andThen(clearDelayedRetry))),
+                Effect.forkScoped,
+              );
+              return;
+            } else {
+              const retryKey = `usage-limit:${request.threadId}:${activeLimit.blockedRunId}:${request.messageId ?? request.providerThreadId}`;
+              const waitMs = activeLimit.delayMs + USAGE_LIMIT_CONTINUATION_GRACE_MS;
+              const scheduled = yield* Ref.modify(delayedRetryKeys, (current) => {
+                if (current.has(retryKey)) return [false, current] as const;
+                const updated = new Set(current);
+                updated.add(retryKey);
+                return [true, updated] as const;
+              });
+              if (!scheduled) {
+                yield* unregister;
+                return;
+              }
+              const clearDelayedRetry = Ref.update(delayedRetryKeys, (current) => {
+                if (!current.has(retryKey)) return current;
+                const updated = new Set(current);
+                updated.delete(retryKey);
+                return updated;
+              });
+              yield* Effect.logInfo("orchestration-v2.provider-continuation.usage-limit-deferred", {
+                threadId: request.threadId,
+                providerThreadId: request.providerThreadId,
+                resetAt: activeLimit.resetAt,
+                delayMs: waitMs,
+              });
+              yield* Deferred.await(signal).pipe(
+                Effect.timeoutOption(`${waitMs} millis`),
+                Effect.andThen(unregister),
+                Effect.andThen(clearDelayedRetry),
+                Effect.andThen(
+                  Effect.gen(function* () {
+                    const afterShell = yield* threads.getThreadShell(request.threadId);
+                    if (
+                      afterShell === null ||
+                      afterShell.archivedAt !== null ||
+                      afterShell.deletedAt !== null
+                    ) {
+                      if (request.clearIfCurrent !== undefined) {
+                        yield* request.clearIfCurrent();
+                      } else if (request.dispatchIfCurrent !== undefined) {
+                        yield* request.dispatchIfCurrent(Effect.void);
+                      }
+                      return;
+                    }
+                    yield* requests.offer(request);
+                  }),
+                ),
+                Effect.catchCause((cause) =>
+                  Effect.logWarning(
+                    "orchestration-v2.provider-continuation.usage-limit-wake-failed",
+                    {
+                      threadId: request.threadId,
+                      providerThreadId: request.providerThreadId,
+                      cause,
+                    },
+                  ).pipe(
+                    Effect.andThen(
+                      request.clearIfCurrent !== undefined ? request.clearIfCurrent() : Effect.void,
+                    ),
+                  ),
+                ),
+                Effect.ensuring(unregister.pipe(Effect.andThen(clearDelayedRetry))),
+                Effect.forkScoped,
+              );
+              return;
+            }
+          }
         }
         if (request.delegatedCompletion !== undefined) {
           const completion = request.delegatedCompletion;

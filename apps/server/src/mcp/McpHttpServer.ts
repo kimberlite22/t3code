@@ -2042,12 +2042,14 @@ export const layerMilestoneEvents = Layer.effectDiscard(
   Layer.provide(layerWebhookTransport),
 );
 
-const layerSwarm = servedToolkitRegistration(
+export const layerSwarm = servedToolkitRegistration(
   OrchestratorSwarmToolkit,
   OrchestratorHandlers.swarmLayer,
 );
+/** Every tool registration mounted on the production /mcp transport. */
+export const layerProductionTools = Layer.mergeAll(layerTools, layerToolSearch, layerSwarm);
 export const layer = layerMcpTransport(
-  Layer.mergeAll(layerTools, layerToolSearch, layerSwarm, layerMilestoneEvents).pipe(
+  Layer.mergeAll(layerProductionTools, layerMilestoneEvents).pipe(
     Layer.provide(ToolFailures.layer),
   ),
 );

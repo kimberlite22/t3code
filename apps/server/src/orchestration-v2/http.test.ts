@@ -1880,3 +1880,111 @@ it.effect(
       expect(start.items[0]?.sourceItemId).toBe("item:compat:u");
     }),
 );
+
+const worktreeLookupPath = "C:\\worktrees\\repo\\feature-1";
+const worktreeSubagentThread = Schema.decodeSync(OrchestrationV2AppThread)({
+  id: "wt-subagent",
+  projectId: "source-project",
+  title: "Fix overlap",
+  providerInstanceId: "codex",
+  modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+  runtimeMode: "full-access",
+  interactionMode: "default",
+  branch: "t3/fix-overlap",
+  worktreePath: worktreeLookupPath,
+  activeProviderThreadId: null,
+  lineage: {
+    rootThreadId: "source-thread",
+    parentThreadId: "source-thread",
+    relationshipToParent: "subagent",
+  },
+  forkedFrom: null,
+  createdBy: "agent",
+  creationSource: "mcp",
+  createdAt: now,
+  updatedAt: DateTime.add(now, { minutes: 2 }),
+  archivedAt: null,
+  settledOverride: null,
+  settledAt: null,
+  lastVisitedAt: null,
+  deletedAt: null,
+});
+const worktreeArchivedThread = Schema.decodeSync(OrchestrationV2AppThread)({
+  id: "wt-archived",
+  projectId: "source-project",
+  title: "Old run",
+  providerInstanceId: "codex",
+  modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+  runtimeMode: "full-access",
+  interactionMode: "default",
+  branch: "t3/old",
+  worktreePath: worktreeLookupPath,
+  activeProviderThreadId: null,
+  lineage: { rootThreadId: "wt-archived", parentThreadId: null, relationshipToParent: null },
+  forkedFrom: null,
+  createdBy: "user",
+  creationSource: "web",
+  createdAt: now,
+  updatedAt: DateTime.add(now, { minutes: 1 }),
+  archivedAt: DateTime.add(now, { minutes: 1 }),
+  settledOverride: null,
+  settledAt: null,
+  lastVisitedAt: null,
+  deletedAt: null,
+});
+
+it.effect("looks up owning active and archived threads for a worktree path", () =>
+  Effect.gen(function* () {
+    const { eventSink, handler } = yield* serveOrchestrationHttp(() => true);
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("create-wt-subagent"),
+          type: "thread.created",
+          threadId: worktreeSubagentThread.id,
+          occurredAt: now,
+          payload: worktreeSubagentThread,
+        },
+        {
+          id: EventId.make("create-wt-archived"),
+          type: "thread.created",
+          threadId: worktreeArchivedThread.id,
+          occurredAt: now,
+          payload: worktreeArchivedThread,
+        },
+      ],
+    });
+
+    const query = (pathValue: string, includeArchived = false) =>
+      Effect.promise(() =>
+        handler(
+          new Request(
+            `http://localhost/api/orchestration/worktree-threads?worktreePath=${encodeURIComponent(pathValue)}${includeArchived ? "&includeArchived=1" : ""}`,
+          ),
+        ),
+      ).pipe(Effect.flatMap((response) => Effect.promise(() => response.json())));
+
+    const activeOnly = (yield* query("c:/worktrees/repo/feature-1/")) as {
+      readonly environmentId: string;
+      readonly threads: ReadonlyArray<{
+        readonly threadId: string;
+        readonly link: string;
+        readonly relationshipToParent: string | null;
+        readonly archived: boolean;
+      }>;
+    };
+    expect(activeOnly.environmentId).toBe(environmentId);
+    expect(activeOnly.threads.map((item) => item.threadId)).toEqual(["wt-subagent"]);
+    expect(activeOnly.threads[0]?.relationshipToParent).toBe("subagent");
+    expect(activeOnly.threads[0]?.archived).toBe(false);
+    expect(activeOnly.threads[0]?.link).toContain("wt-subagent");
+
+    const withArchived = (yield* query(worktreeLookupPath, true)) as {
+      readonly threads: ReadonlyArray<{ readonly threadId: string; readonly archived: boolean }>;
+    };
+    expect(withArchived.threads.map((item) => [item.threadId, item.archived])).toEqual([
+      ["wt-subagent", false],
+      ["wt-archived", true],
+    ]);
+  }),
+);

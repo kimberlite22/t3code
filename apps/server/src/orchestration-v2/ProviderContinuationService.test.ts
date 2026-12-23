@@ -10,6 +10,7 @@ import {
   ProviderThreadId,
   RunId,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Notification,
 } from "@t3tools/contracts";
@@ -493,6 +494,473 @@ describe("ProviderContinuationService", () => {
         Effect.scoped,
       );
     }),
+  );
+
+  const seedUsageLimitFailedRun = (input: {
+    readonly runId: RunId;
+    readonly now: DateTime.Utc;
+    readonly resetAt: string;
+    readonly delegated?: {
+      readonly messageId: MessageId;
+      readonly taskId: NodeId;
+    };
+  }) =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const rootNodeId = NodeId.make(`node:${input.runId}:root`);
+      const events: Array<OrchestrationV2DomainEvent> = [
+        {
+          id: EventId.make(`evt:${input.runId}:run`),
+          type: "run.created",
+          threadId,
+          runId: input.runId,
+          occurredAt: input.now,
+          payload: {
+            id: input.runId,
+            threadId,
+            ordinal: 1,
+            providerInstanceId: instanceId,
+            modelSelection,
+            providerThreadId: null,
+            userMessageId: MessageId.make(`message:${input.runId}:user`),
+            rootNodeId,
+            activeAttemptId: null,
+            status: "failed",
+            requestedAt: input.now,
+            startedAt: input.now,
+            completedAt: input.now,
+            checkpointId: null,
+            contextHandoffId: null,
+            ...(input.delegated === undefined
+              ? {}
+              : {
+                  delegatedCompletion: {
+                    disposition: "open" as const,
+                    nextGeneration: 2,
+                    delivery: {
+                      generation: 1,
+                      messageId: input.delegated.messageId,
+                      taskIds: [input.delegated.taskId],
+                    },
+                  },
+                }),
+          },
+        },
+        {
+          id: EventId.make(`evt:${input.runId}:error`),
+          type: "turn-item.updated",
+          threadId,
+          runId: input.runId,
+          nodeId: rootNodeId,
+          occurredAt: input.now,
+          payload: {
+            id: TurnItemId.make(`item:${input.runId}:error`),
+            threadId,
+            runId: input.runId,
+            nodeId: rootNodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "failed",
+            title: "Usage limit reached",
+            startedAt: input.now,
+            completedAt: input.now,
+            updatedAt: input.now,
+            type: "error",
+            failure: {
+              class: "usage_limit",
+              message: "Usage limit reached.",
+              code: null,
+              retryable: true,
+              resetAt: input.resetAt,
+            },
+          },
+        },
+      ];
+      if (input.delegated !== undefined) {
+        events.push({
+          id: EventId.make(`evt:${input.runId}:subagent`),
+          type: "subagent.updated",
+          threadId,
+          runId: input.runId,
+          nodeId: input.delegated.taskId,
+          occurredAt: input.now,
+          payload: {
+            id: input.delegated.taskId,
+            threadId,
+            runId: input.runId,
+            parentNodeId: rootNodeId,
+            origin: "app_owned",
+            createdBy: "agent",
+            driver,
+            providerInstanceId: instanceId,
+            providerThreadId: null,
+            childThreadId: null,
+            nativeTaskRef: null,
+            prompt: "Delegated work",
+            title: "Delegated work",
+            model: null,
+            completionWake: "always",
+            completionDelivery: { state: "claimed", observedByRunId: null },
+            status: "completed",
+            result: "done",
+            startedAt: input.now,
+            completedAt: input.now,
+            updatedAt: input.now,
+          },
+        });
+      }
+      yield* sink.write({ events });
+    });
+
+  it.effect(
+    "defers buffered wakes past resetAt and the recovery grace, then dispatches",
+    () =>
+      Effect.gen(function* () {
+        yield* createThread(threadId);
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const now = yield* DateTime.now;
+        const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 30 }));
+        yield* seedUsageLimitFailedRun({
+          runId: RunId.make("run:usage-limit-buffered"),
+          now,
+          resetAt,
+        });
+
+        let clearedCount = 0;
+        const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+        yield* requests.offer({
+          threadId,
+          providerThreadId,
+          driver,
+          detail: "Buffered task finished.",
+          clearIfCurrent: () =>
+            Effect.sync(() => {
+              clearedCount += 1;
+            }),
+        });
+        yield* Effect.yieldNow;
+
+        // Before resetAt and during the 15s recovery grace window, no continuation run may start.
+        yield* TestClock.adjust("30 minutes");
+        yield* TestClock.adjust("10 seconds");
+        yield* Effect.yieldNow;
+        assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 1);
+
+        const messageCommitted = yield* awaitEvent(
+          (event) => event.type === "message.updated" && event.threadId === threadId,
+        );
+        yield* TestClock.adjust("6 seconds");
+        yield* Fiber.join(messageCommitted);
+
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.lengthOf(after.runs, 2);
+        assert.equal(after.messages[0]?.text, "Buffered task finished.");
+        assert.equal(clearedCount, 0);
+      }).pipe(Effect.provide(harnessLayer("continuation-usage-limit-buffered")), Effect.scoped),
+  );
+
+  it.effect(
+    "defers delegated completions past resetAt and the recovery grace, then dispatches",
+    () =>
+      Effect.gen(function* () {
+        yield* createThread(threadId);
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const now = yield* DateTime.now;
+        const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 30 }));
+        const limitedRunId = RunId.make("run:usage-limit-delegated");
+        const delegatedMessageId = MessageId.make("message:usage-limit-delegated");
+        const childTaskId = NodeId.make("node:usage-limit-delegated-child");
+        yield* seedUsageLimitFailedRun({
+          runId: limitedRunId,
+          now,
+          resetAt,
+          delegated: { messageId: delegatedMessageId, taskId: childTaskId },
+        });
+
+        const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+        yield* requests.offer({
+          threadId,
+          providerThreadId,
+          driver,
+          detail: null,
+          delivery: "message_text",
+          delegatedCompletion: {
+            parentRunId: limitedRunId,
+            generation: 1,
+            messageId: delegatedMessageId,
+          },
+        });
+        yield* Effect.yieldNow;
+
+        yield* TestClock.adjust("30 minutes");
+        yield* TestClock.adjust("10 seconds");
+        yield* Effect.yieldNow;
+        assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 1);
+
+        const messageCommitted = yield* awaitEvent(
+          (event) =>
+            event.type === "message.updated" &&
+            event.threadId === threadId &&
+            event.payload.id === delegatedMessageId,
+        );
+        yield* TestClock.adjust("6 seconds");
+        yield* Fiber.join(messageCommitted);
+
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.lengthOf(after.runs, 2);
+        assert.isTrue(after.messages.some((message) => message.id === delegatedMessageId));
+      }).pipe(Effect.provide(harnessLayer("continuation-usage-limit-delegated")), Effect.scoped),
+  );
+
+  it.effect(
+    "preserves multiple Codex message_text wakes without messageId during a usage limit",
+    () =>
+      Effect.gen(function* () {
+        yield* createThread(threadId);
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const now = yield* DateTime.now;
+        const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 30 }));
+        yield* seedUsageLimitFailedRun({
+          runId: RunId.make("run:usage-limit-codex-pair"),
+          now,
+          resetAt,
+        });
+
+        const secondCommitted = yield* awaitEvent(
+          (event) =>
+            event.type === "message.updated" &&
+            event.threadId === threadId &&
+            event.payload.text === "Second Codex result.",
+        );
+        const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+        yield* requests.offer({
+          threadId,
+          providerThreadId,
+          driver,
+          detail: "First Codex result.",
+          delivery: "message_text",
+        });
+        yield* requests.offer({
+          threadId,
+          providerThreadId,
+          driver,
+          detail: "Second Codex result.",
+          delivery: "message_text",
+        });
+        yield* Fiber.join(secondCommitted);
+
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(
+          after.messages.map((message) => message.text),
+          ["First Codex result.", "Second Codex result."],
+        );
+      }).pipe(Effect.provide(harnessLayer("continuation-usage-limit-codex-pair")), Effect.scoped),
+  );
+
+  it.effect(
+    "releases waiting delegated and buffered wakes promptly on early resume without discarding buffered output",
+    () =>
+      Effect.gen(function* () {
+        yield* createThread(threadId);
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const now = yield* DateTime.now;
+        const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 30 }));
+        const limitedRunId = RunId.make("run:usage-limit-early-resume");
+        const delegatedMessageId = MessageId.make("message:early-resume-delegated");
+        const childTaskId = NodeId.make("node:early-resume-child");
+        yield* seedUsageLimitFailedRun({
+          runId: limitedRunId,
+          now,
+          resetAt,
+          delegated: { messageId: delegatedMessageId, taskId: childTaskId },
+        });
+
+        let clearedCount = 0;
+        const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+        yield* requests.offer({
+          threadId,
+          providerThreadId,
+          driver,
+          detail: null,
+          delivery: "message_text",
+          delegatedCompletion: {
+            parentRunId: limitedRunId,
+            generation: 1,
+            messageId: delegatedMessageId,
+          },
+        });
+        yield* requests.offer({
+          threadId,
+          providerThreadId,
+          driver,
+          detail: "Buffered Claude output.",
+          clearIfCurrent: () =>
+            Effect.sync(() => {
+              clearedCount += 1;
+            }),
+        });
+        yield* Effect.yieldNow;
+
+        yield* TestClock.adjust("5 minutes");
+        yield* Effect.yieldNow;
+        assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 1);
+
+        const delegatedCommitted = yield* awaitEvent(
+          (event) =>
+            event.type === "message.updated" &&
+            event.threadId === threadId &&
+            event.payload.id === delegatedMessageId,
+        );
+        const bufferedCommitted = yield* awaitEvent(
+          (event) =>
+            event.type === "message.updated" &&
+            event.threadId === threadId &&
+            event.payload.text === "Buffered Claude output.",
+        );
+
+        // User starts a new run 25 minutes before resetAt.
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("cmd:early-resume-user"),
+          threadId,
+          messageId: MessageId.make("message:early-resume-user"),
+          text: "Continue now",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        yield* Fiber.join(delegatedCommitted);
+        yield* Fiber.join(bufferedCommitted);
+
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(clearedCount, 0);
+        assert.isTrue(after.messages.some((message) => message.id === delegatedMessageId));
+        assert.isTrue(
+          after.messages.some((message) => message.text === "Buffered Claude output."),
+        );
+      }).pipe(Effect.provide(harnessLayer("continuation-usage-limit-early-resume")), Effect.scoped),
+  );
+
+  it.effect(
+    "releases a waiting delegated wake promptly when the thread switches provider before resetAt",
+    () => {
+      const altInstanceId = ProviderInstanceId.make("codex-alt");
+      const altAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
+        ...idleAdapter,
+        instanceId: altInstanceId,
+      };
+      const twoProviderLayer = ProviderReplayHarness.layerWithRegistry(
+        { name: "continuation-usage-limit-provider-switch" },
+        ProviderAdapterRegistry.layerFromAdapters([idleAdapter, altAdapter]),
+        {
+          runEffectWorker: false,
+          settings: {
+            providerInstances: {
+              [instanceId]: { driver, enabled: true },
+              [altInstanceId]: { driver, enabled: true },
+            },
+          },
+        },
+      );
+      return Effect.gen(function* () {
+        yield* createThread(threadId);
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const now = yield* DateTime.now;
+        const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 30 }));
+        const limitedRunId = RunId.make("run:usage-limit-switch");
+        const delegatedMessageId = MessageId.make("message:switch-delegated");
+        const childTaskId = NodeId.make("node:switch-child");
+        yield* seedUsageLimitFailedRun({
+          runId: limitedRunId,
+          now,
+          resetAt,
+          delegated: { messageId: delegatedMessageId, taskId: childTaskId },
+        });
+
+        const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+        yield* requests.offer({
+          threadId,
+          providerThreadId,
+          driver,
+          detail: null,
+          delivery: "message_text",
+          delegatedCompletion: {
+            parentRunId: limitedRunId,
+            generation: 1,
+            messageId: delegatedMessageId,
+          },
+        });
+        yield* Effect.yieldNow;
+
+        yield* TestClock.adjust("5 minutes");
+        yield* Effect.yieldNow;
+        assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 1);
+
+        const delegatedCommitted = yield* awaitEvent(
+          (event) =>
+            event.type === "message.updated" &&
+            event.threadId === threadId &&
+            event.payload.id === delegatedMessageId,
+        );
+        yield* orchestrator.dispatch({
+          type: "thread.model-selection.set",
+          commandId: CommandId.make("cmd:switch-provider"),
+          threadId,
+          modelSelection: { instanceId: altInstanceId, model: "gpt-5.4" },
+        });
+        yield* Fiber.join(delegatedCommitted);
+
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.lengthOf(after.runs, 2);
+        assert.isTrue(after.messages.some((message) => message.id === delegatedMessageId));
+      }).pipe(Effect.provide(twoProviderLayer), Effect.scoped);
+    },
+  );
+
+  it.effect(
+    "retires a deferred buffered wake via clearIfCurrent when the limited thread is archived",
+    () =>
+      Effect.gen(function* () {
+        yield* createThread(threadId);
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const now = yield* DateTime.now;
+        const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 30 }));
+        yield* seedUsageLimitFailedRun({
+          runId: RunId.make("run:usage-limit-archive"),
+          now,
+          resetAt,
+        });
+
+        const cleared = yield* Deferred.make<void>();
+        const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+        yield* requests.offer({
+          threadId,
+          providerThreadId,
+          driver,
+          detail: "Background task done",
+          clearIfCurrent: () => Deferred.succeed(cleared, undefined),
+        });
+        yield* Effect.yieldNow;
+
+        yield* TestClock.adjust("5 minutes");
+        yield* Effect.yieldNow;
+        assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 1);
+
+        yield* orchestrator.dispatch({
+          type: "thread.archive",
+          commandId: CommandId.make("cmd:archive-limited-thread"),
+          threadId,
+        });
+        yield* Deferred.await(cleared);
+
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.lengthOf(after.runs, 1);
+      }).pipe(Effect.provide(harnessLayer("continuation-usage-limit-archive")), Effect.scoped),
   );
 
   it.effect("a wake held by another thread's lock does not delay other threads' wakes", () =>
