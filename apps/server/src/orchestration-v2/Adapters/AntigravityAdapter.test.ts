@@ -392,6 +392,7 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
   const promptCallbacks = yield* Queue.unbounded<void>();
   const inactivityChecks = yield* Queue.unbounded<"done" | "rearm" | "retired">();
   const parkedPollerAsleep = yield* Latch.make(false);
+  const transcriptPolls = yield* Queue.unbounded<number>();
   const controllers: Array<FakeAcpRuntimeController> = [];
   let spawnCount = 0;
 
@@ -481,6 +482,7 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
           onPromptInactivityCheck: (outcome) => Queue.offer(inactivityChecks, outcome),
           onParkedSubagentPollSleep: (asleep) =>
             Effect.asVoid(asleep ? parkedPollerAsleep.open : parkedPollerAsleep.close),
+          onTranscriptPollScheduled: (pollMs) => Queue.offer(transcriptPolls, pollMs),
         },
       })
     : yield* makeAntigravityAdapter(adapterOptions);
@@ -525,6 +527,7 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
     inactivityChecks,
     /** Runs the parked-subagent poller's next read; advancing during a real file read would skip it. */
     pollParkedSubagents: Effect.andThen(parkedPollerAsleep.await, TestClock.adjust("3 seconds")),
+    transcriptPolls,
     continuation: { createdBy: "agent" as const, creationSource: "provider" as const },
   };
 });
@@ -2961,6 +2964,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         yield* Queue.take(agy.offered);
         assert.lengthOf(agy.offers, 2);
         assert.isTrue(Option.isSome(yield* agy.offers[1]!.dispatchIfCurrent!(Effect.void)));
+        yield* Queue.clear(agy.transcriptPolls);
         const wake = yield* agy.thread.startTurn("wake", agy.continuation);
         const revived = yield* agy.harness.awaitEventOf(
           "subagent.updated",
@@ -2975,9 +2979,11 @@ describe("AntigravityAdapter work after the prompt ends", () => {
             e.turnItem.type === "assistant_message" &&
             e.turnItem.text === "Second.",
         );
+        // The reply is emitted before the follower finishes its real roster read.
+        const pollMs = yield* Queue.take(agy.transcriptPolls);
         yield* Queue.clear(agy.scheduledFinalizes);
         yield* profile.writeMembers("worker-1", "mentions");
-        yield* TestClock.adjust("5 seconds");
+        yield* TestClock.adjust(pollMs);
         assert.equal(yield* Queue.take(agy.scheduledFinalizes), "3000 millis");
         yield* TestClock.adjust("3 seconds");
         assert.equal((yield* wake.awaitTerminal()).status, "completed");
