@@ -3046,6 +3046,146 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       ),
   );
 
+  it.effect("starts a child in another project from that project's own default branch", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const git = yield* GitVcsDriver.GitVcsDriver;
+        const otherProjectId = ProjectId.make("project:mcp-other");
+        const root = yield* fileSystem.realPath(
+          yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-mcp-delegate-project-" }),
+        );
+        const remote = `${root}/remote`;
+        const workspaceRoot = `${root}/checkout`;
+        yield* fileSystem.makeDirectory(remote);
+        const run = (cwd: string, args: ReadonlyArray<string>) =>
+          git.execute({ operation: "delegate-project-test", cwd, args });
+        for (const args of [
+          ["init", "-b", "main"],
+          ["config", "user.email", "delegate@example.test"],
+          ["config", "user.name", "Delegate"],
+          ["commit", "--allow-empty", "-m", "main"],
+        ])
+          yield* run(remote, args);
+        yield* run(root, ["clone", remote, workspaceRoot]);
+        // Someone else's work in the project folder must not become the child's base.
+        yield* run(workspaceRoot, ["checkout", "-b", "someone-elses-work"]);
+
+        const commands: Array<OrchestrationV2ServerCommand> = [];
+        let parentRunStatus: "running" | "completed" = "running";
+        let parentRuntimeMode: "full-access" | "approval-required" = "full-access";
+        const task = makeSubagent({
+          id: taskId,
+          threadId: parentThreadId,
+          childThreadId,
+          providerInstanceId: codexInstanceId,
+          model: "gpt-5.4",
+          status: "running",
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const target = { projectId: otherProjectId };
+          yield* service.delegateTask(scope, {
+            task: "Fix the other repository.",
+            isolation: "worktree",
+            target,
+          });
+          yield* service.delegateTask(scope, { task: "Read the other repository.", target });
+          assert.lengthOf(commands, 2);
+          assert.deepInclude(commands[0], {
+            projectId: otherProjectId,
+            workspaceStrategy: {
+              type: "worktree",
+              baseRef: "origin/main",
+              startFromOrigin: true,
+            },
+          });
+          assert.deepInclude(commands[1], { projectId: otherProjectId });
+          assert.notProperty(commands[1], "workspaceStrategy");
+
+          const missing = yield* service
+            .delegateTask(scope, {
+              task: "Nowhere.",
+              target: { projectId: ProjectId.make("project:mcp-missing") },
+            })
+            .pipe(Effect.flip);
+          assert.equal(missing.code, "invalid_request");
+
+          parentRuntimeMode = "approval-required";
+          const escalated = yield* service
+            .delegateTask(scope, { task: "Escalate.", runtimeMode: "full-access", target })
+            .pipe(Effect.flip);
+          assert.equal(escalated.code, "runtime_mode_escalation_denied");
+
+          parentRunStatus = "completed";
+          const stale = yield* service
+            .delegateTask(scope, { task: "Too late.", target })
+            .pipe(Effect.flip);
+          assert.equal(stale.code, "parent_not_active");
+          assert.lengthOf(commands, 2);
+        }).pipe(
+          Effect.provide(
+            layerOrchestratorMcp({
+              providers: [
+                providerSnapshot({
+                  instanceId: codexInstanceId,
+                  driver: ProviderDriverKind.make("codex"),
+                  model: "gpt-5.4",
+                }),
+              ],
+              adapterInstanceIds: [codexInstanceId],
+              wrapThreads: (real) =>
+                ThreadManagementService.ThreadManagementService.of({
+                  ...real,
+                  hasReceipt: () => Effect.succeed(false),
+                  getThreadShell: () => Effect.succeed(null),
+                  getThreadRecords: (threadId) => {
+                    if (threadId !== parentThreadId) return Effect.succeed(childProjection);
+                    const parent = parentProjection(commands.length > 0 ? [task] : []);
+                    return Effect.succeed({
+                      ...parent,
+                      thread: {
+                        ...parent.thread,
+                        runtimeMode: parentRuntimeMode,
+                        branch: "feature/parent",
+                        worktreePath: "/work/parent",
+                      },
+                      runs: parent.runs.map((parentRun) => ({
+                        ...parentRun,
+                        status: parentRunStatus,
+                      })),
+                    });
+                  },
+                  dispatch: (command) =>
+                    Effect.sync(() => {
+                      commands.push(command);
+                      return { sequence: 1, storedEvents: [subagentUpdatedEvent(1, task)] };
+                    }),
+                }),
+              wrapProjects: (real) =>
+                ProjectService.ProjectService.of({
+                  ...real,
+                  getById: (id) =>
+                    id === otherProjectId
+                      ? Effect.succeedSome(
+                          makeProject({ id: otherProjectId, title: "other", workspaceRoot }),
+                        )
+                      : Effect.succeedNone,
+                }),
+              wrapThreadLaunch: (real) =>
+                ThreadLaunchService.ThreadLaunchService.of({
+                  ...real,
+                  isNonGitProject: () => Effect.succeed(false),
+                  childWorktreeRepositories: () => Effect.undefined,
+                  checkWorktreeBase: () => Effect.void,
+                }),
+            }),
+          ),
+        );
+      }),
+    ),
+  );
+
   it.effect("driver-only delegation skips an instance the project turned off", () =>
     Effect.gen(function* () {
       const altInstanceId = ProviderInstanceId.make("codex-alt");

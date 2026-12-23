@@ -11620,6 +11620,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
         ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
+        // The parent's checkout and pull request belong to its own project's repository.
+        ...(command.projectId === undefined ||
+        command.projectId === parentProjection.thread.projectId
+          ? {}
+          : {
+              projectId: command.projectId,
+              branch: null,
+              worktreePath: null,
+              branchPullRequest: null,
+            }),
       };
       const task: OrchestrationV2Subagent = {
         id: taskNodeId,

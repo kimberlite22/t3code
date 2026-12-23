@@ -344,6 +344,83 @@ it.effect.each([
 });
 
 it.effect(
+  "a child in another project leaves the parent's checkout behind and needs its provider on in both",
+  () => {
+    const projectId = ProjectId.make("project:thread-management:delegate-parent");
+    const otherProjectId = ProjectId.make("project:thread-management:delegate-other");
+    const disabledProjectId = ProjectId.make("project:thread-management:delegate-disabled");
+    const parentId = ThreadId.make("thread:thread-management:delegate-parent");
+    const layer = makeLayer({
+      settings: {
+        projectSettingsOverrides: {
+          [disabledProjectId]: { providerInstances: { [codexInstanceId]: { enabled: false } } },
+        },
+      },
+    });
+
+    return Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      yield* threads.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("delegate-project:create"),
+        threadId: parentId,
+        projectId,
+        title: "Parent",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: "feature/parent",
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* threads.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("delegate-project:message"),
+        threadId: parentId,
+        messageId: MessageId.make("delegate-project:message"),
+        text: "Delegate work",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const parentRun = (yield* threads.getThreadRecords(parentId, ["runs"])).runs[0]!;
+      const delegate = (target: ProjectId) =>
+        threads.dispatch({
+          type: "delegated_task.request",
+          commandId: CommandId.make(`delegate-project:${target}`),
+          parentThreadId: parentId,
+          parentRunId: parentRun.id,
+          parentNodeId: parentRun.rootNodeId!,
+          projectId: target,
+          task: "Do child work",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          createdBy: "agent",
+          creationSource: "mcp",
+        });
+
+      expect(yield* Effect.flip(delegate(disabledProjectId))).toMatchObject({
+        projectId: disabledProjectId,
+        instanceId: codexInstanceId,
+      });
+      yield* delegate(otherProjectId);
+      const { subagents } = yield* threads.getThreadRecords(parentId, ["subagents"]);
+      expect(subagents).toHaveLength(1);
+      const child = (yield* threads.getThreadRecords(subagents[0]!.childThreadId!, [])).thread;
+      expect(child).toMatchObject({
+        projectId: otherProjectId,
+        branch: null,
+        worktreePath: null,
+        lineage: { parentThreadId: parentId, relationshipToParent: "subagent" },
+      });
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect(
   "waitForThread waits past an ended run for delegated work, not for an independent queued message",
   () => {
     const projectId = ProjectId.make("project:thread-management:wait");
