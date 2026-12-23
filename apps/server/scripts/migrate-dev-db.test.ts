@@ -9,7 +9,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { runMigrations } from "../src/persistence/Migrations.ts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { dropResumableFamilies, runMigrateDevDb } from "./migrate-dev-db.ts";
+import { dropResumableFamilies, runMigrateDevDb, seedDemoSwarm } from "./migrate-dev-db.ts";
 
 const withDatabase = <A, E, R>(
   databasePath: string,
@@ -327,5 +327,62 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
       ).pipe(Effect.flip);
       assert.equal(error._tag, "MigrateDevDbSharedHomeError");
     }),
+  );
+
+  it.effect(
+    "seeds an idempotent devReplay demo swarm with working, waiting, failed, and asking agents and clears pending swarm deliveries on dropResumableFamilies",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "migrate-dev-db-swarm-" });
+        const dbPath = path.join(dir, "statev2.sqlite");
+
+        const first = yield* seedDemoSwarm(dbPath);
+        const second = yield* seedDemoSwarm(dbPath);
+        assert.deepStrictEqual(second, first);
+        assert.deepStrictEqual(first.peers, ["builder", "reviewer", "tester", "designer"]);
+
+        yield* withDatabase(
+          dbPath,
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const peers = yield* sql<{ readonly name: string; readonly provider: string }>`
+              SELECT name, json_extract(payload, '$.providerInstanceId') AS provider
+              FROM swarm_peers WHERE swarm_id = ${first.swarmId} ORDER BY rowid`;
+            assert.deepStrictEqual(peers, [
+              { name: "builder", provider: "devReplay" },
+              { name: "reviewer", provider: "devReplay" },
+              { name: "tester", provider: "devReplay" },
+              { name: "designer", provider: "devReplay" },
+            ]);
+            const asking = yield* sql<{ readonly kind: string; readonly status: string }>`
+              SELECT kind, status FROM orchestration_v2_projection_runtime_requests
+              WHERE thread_id = 'demo-swarm-peer-designer'`;
+            assert.deepStrictEqual(asking, [{ kind: "user_input", status: "pending" }]);
+
+            // Simulate a copied pending swarm delivery and verify dropResumableFamilies clears it.
+            yield* sql`
+              UPDATE swarm_inbox SET pending = 9, steer_seq = 9, retry_at = 1
+              WHERE swarm_id = ${first.swarmId} AND name = 'coordinator'`;
+          }),
+        );
+
+        yield* dropResumableFamilies(dbPath, { sharedHome: path.join(dir, "other-home") });
+        yield* withDatabase(
+          dbPath,
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const [inbox] = yield* sql<{
+              readonly pending: number;
+              readonly steer_seq: number;
+              readonly retry_at: number;
+            }>`
+              SELECT pending, steer_seq, retry_at FROM swarm_inbox
+              WHERE swarm_id = ${first.swarmId} AND name = 'coordinator'`;
+            assert.deepStrictEqual(inbox, { pending: 0, steer_seq: 0, retry_at: 0 });
+          }),
+        );
+      }),
   );
 });

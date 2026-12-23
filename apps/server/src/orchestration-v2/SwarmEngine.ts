@@ -567,7 +567,7 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
     },
     (effect, id) => lock(id)(effect),
   );
-  const tick = Effect.fn("Swarm.tick")(function* () {
+  const tick = Effect.fn("Swarm.tick")(function* (skip?: ReadonlySet<string>) {
     const time = yield* Clock.currentTimeMillis;
     const ready = yield* sql<{ id: string }>`
       SELECT DISTINCT i.swarm_id AS id FROM swarm_inbox i
@@ -578,7 +578,9 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
           OR (i.steer_seq>i.read_seq AND json_extract(p.payload,'$.state')='working'))`.pipe(
       Effect.mapError(dbFailure),
     );
-    for (const { id } of ready) yield* retry(id);
+    for (const { id } of ready) {
+      if (!skip?.has(id)) yield* retry(id);
+    }
     const due = yield* sql<{ id: string }>`
       SELECT id FROM message_swarms AS s
       WHERE status='active' AND json_extract(payload,'$.stallTimeoutSeconds')>0
@@ -589,7 +591,9 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
             AND json_extract(p.payload,'$.state')='working'
             AND p.activity+1000*json_extract(s.payload,'$.stallTimeoutSeconds')<=${time})
         )`.pipe(Effect.mapError(dbFailure));
-    for (const { id } of due) yield* checkStall(id);
+    for (const { id } of due) {
+      if (!skip?.has(id)) yield* checkStall(id);
+    }
   });
   const create = Effect.fn("Swarm.create")(function* (
     scope: McpThreadInvocationScope,
