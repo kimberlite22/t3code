@@ -1774,14 +1774,18 @@ export const make = Effect.gen(function* () {
     maxStaleMs: number | undefined,
   ) {
     let oldestReusedScanAtMs = startedAtMs;
+    let reusedScan = false;
     const scanReadersCouldReuse =
       !scansFromMemory &&
       maxStaleMs !== undefined &&
       maxStaleMs > 0 &&
       lastScanReaderCompletedAtMs > 0 &&
       startedAtMs - lastScanReaderCompletedAtMs <= maxStaleMs;
-    if (scanReadersCouldReuse && lastScanReaderCompletedAtMs < oldestReusedScanAtMs) {
-      oldestReusedScanAtMs = lastScanReaderCompletedAtMs;
+    if (scanReadersCouldReuse) {
+      reusedScan = true;
+      if (lastScanReaderCompletedAtMs < oldestReusedScanAtMs) {
+        oldestReusedScanAtMs = lastScanReaderCompletedAtMs;
+      }
     }
 
     const scans = Effect.forEach(
@@ -1862,8 +1866,11 @@ export const make = Effect.gen(function* () {
               )
                 ? freshFullScanAtMs(dir, windowStartMs, startedAtMs, maxStaleMs)
                 : undefined;
-            if (freshAt !== undefined && freshAt < oldestReusedScanAtMs) {
-              oldestReusedScanAtMs = freshAt;
+            if (freshAt !== undefined) {
+              reusedScan = true;
+              if (freshAt < oldestReusedScanAtMs) {
+                oldestReusedScanAtMs = freshAt;
+              }
             }
             return scanTranscriptDir(
               dir,
@@ -1891,7 +1898,7 @@ export const make = Effect.gen(function* () {
       lastScanReaderCompletedAtMs = Math.max(lastScanReaderCompletedAtMs, scanReadersCompletedAtMs);
     }
     const scanned: readonly ScannedDir[] = [...transcripts, ...pending, ...flattenedScanDirs];
-    return { scanned, effectiveScannedAtMs: oldestReusedScanAtMs };
+    return { scanned, effectiveScannedAtMs: oldestReusedScanAtMs, reusedScan };
   });
 
   const summaryCache = new Map<
@@ -2124,14 +2131,15 @@ export const make = Effect.gen(function* () {
       return {
         scannedDirs: collected.scanned,
         effectiveScannedAtMs: collected.effectiveScannedAtMs,
+        reusedScan: collected.reusedScan,
         fromMemory,
         skipsPricing,
       };
     });
-    const [{ scannedDirs, effectiveScannedAtMs, fromMemory, skipsPricing }] = yield* Effect.all(
-      [collect, provisional ? Effect.void : ensureRates(false)],
-      { concurrency: 2 },
-    );
+    const [{ scannedDirs, effectiveScannedAtMs, reusedScan, fromMemory, skipsPricing }] =
+      yield* Effect.all([collect, provisional ? Effect.void : ensureRates(false)], {
+        concurrency: 2,
+      });
 
     const priceOverrides = createOverrideRateTable(settings.usagePriceOverrides);
     const modelAliases = resolveModelAliases(settings.usageModelAliases);
@@ -2769,10 +2777,7 @@ export const make = Effect.gen(function* () {
 
     const aggregated = aggregator.finish();
     // Reused scans keep their scan time: clients let the newest read win when two servers share a directory.
-    const readAt =
-      effectiveScannedAtMs < startedAtMs
-        ? DateTime.makeUnsafe(effectiveScannedAtMs)
-        : yield* DateTime.now;
+    const readAt = reusedScan ? DateTime.makeUnsafe(effectiveScannedAtMs) : yield* DateTime.now;
     const finishedAtMs = yield* Clock.currentTimeMillis;
     const pendingAccessRequests = yield* accessRequests(settings).pipe(
       Effect.provideContext(readerContext),
@@ -2808,7 +2813,7 @@ export const make = Effect.gen(function* () {
       rememberSummary(
         summaryCacheKey(input, settings, scanRatesVersion, scanFileCacheVersion),
         summary,
-        effectiveScannedAtMs < startedAtMs ? effectiveScannedAtMs : finishedAtMs,
+        reusedScan ? effectiveScannedAtMs : finishedAtMs,
       );
       if (isDaily) {
         rememberPersistedSummary(

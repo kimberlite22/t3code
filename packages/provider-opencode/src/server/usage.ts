@@ -140,9 +140,10 @@ interface CachedDatabaseSnapshot {
 }
 
 interface CachedRootScan {
-  readonly startedAtMs: number;
+  readonly scanSeq: number;
   readonly scannedAtMs: number;
   readonly coveredSinceMs: number;
+  readonly dbStamps: ReadonlyMap<string, string>;
   readonly files: readonly { readonly path: string; readonly records: readonly UsageRecord[] }[];
   readonly missing: boolean;
   readonly error: boolean;
@@ -161,6 +162,9 @@ const rowCache = new Map<string, { version: string; rows: Map<number, CachedRow>
 const dbSnapshotCache = new Map<string, CachedDatabaseSnapshot>();
 // Recent root scans keyed by canonical root dir, reused within `maxStaleMs` or `fromMemory`.
 const rootScanCache = new Map<string, CachedRootScan>();
+// Monotonic sequence per root so older concurrent scans cannot overwrite newer publications or failures.
+let nextRootScanSeq = 0;
+const latestRootScanSeq = new Map<string, number>();
 const loadedStateDirs = new Map<string, Effect.Effect<void>>();
 const persistStateByDir = new Map<
   string,
@@ -1280,7 +1284,7 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
   retentionCutoffMs = sinceMs,
   options?: { readonly stateDir?: string },
 ): Effect.fn.Return<OpenCodeUsageReadResult, never, FileSystem.FileSystem | Path.Path> {
-  const scanStartedAtMs = yield* Clock.currentTimeMillis;
+  const scanSeq = ++nextRootScanSeq;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   if (options?.stateDir !== undefined) {
@@ -1359,6 +1363,7 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
               ) {
                 return {
                   path: dbPath,
+                  fullStamp,
                   records: cachedSnapshot.records,
                   missingTables: cachedSnapshot.missingTables,
                   failed: false,
@@ -1887,6 +1892,7 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
                   }
                   return {
                     path: dbPath,
+                    fullStamp,
                     records: dbRecords,
                     missingTables,
                     failed: sqlFailed,
@@ -1910,10 +1916,12 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
       }),
     { concurrency: DB_SCAN_CONCURRENCY },
   );
+  const dbStamps = new Map<string, string>();
   for (const scanned of dbScanResults) {
     found = true;
     databaseRows += scanned.rows;
     databasePages += scanned.pages;
+    dbStamps.set(scanned.path, scanned.fullStamp);
     if (scanned.missingTables || scanned.failed) error = true;
     if (scanned.changed) snapshotChanged = true;
     let filtered: UsageRecord[] | null = null;
@@ -2012,34 +2020,45 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
       }
     }
   }
+  const previousSeq = latestRootScanSeq.get(root) ?? 0;
   // A kept root would answer the next cached read as ok, hiding this failure.
-  if (error) rootScanCache.delete(root);
+  if (error && scanSeq >= previousSeq) {
+    latestRootScanSeq.set(root, scanSeq);
+    rootScanCache.delete(root);
+  }
   if (snapshotChanged && options?.stateDir !== undefined) {
     yield* schedulePersistForStateDir(options.stateDir);
   }
   const result = { files, missing: !found && !error, error };
-  if (!error) {
+  if (!error && scanSeq >= previousSeq) {
     const scannedAtMs = yield* Clock.currentTimeMillis;
     const previousRoot = rootScanCache.get(root);
-    if (previousRoot === undefined || scanStartedAtMs >= previousRoot.startedAtMs) {
-      const keepWider =
-        !snapshotChanged &&
-        files.length === databases.length &&
-        previousRoot !== undefined &&
-        previousRoot.coveredSinceMs < sinceMs &&
-        files.length === previousRoot.files.length &&
-        files.every((file, index) => previousRoot.files[index]?.path === file.path);
-      const coveredSinceMs = keepWider ? previousRoot.coveredSinceMs : sinceMs;
-      const cachedFiles = keepWider ? previousRoot.files : files;
-      rootScanCache.set(root, {
-        startedAtMs: scanStartedAtMs,
-        scannedAtMs,
-        coveredSinceMs,
-        files: cachedFiles,
-        missing: result.missing,
-        error: false,
-      });
-    }
+    const sameDbStamps =
+      previousRoot !== undefined &&
+      previousRoot.dbStamps.size === dbStamps.size &&
+      [...dbStamps.entries()].every(
+        ([dbPath, stamp]) => previousRoot.dbStamps.get(dbPath) === stamp,
+      );
+    const keepWider =
+      !snapshotChanged &&
+      sameDbStamps &&
+      files.length === databases.length &&
+      previousRoot !== undefined &&
+      previousRoot.coveredSinceMs < sinceMs &&
+      files.length === previousRoot.files.length &&
+      files.every((file, index) => previousRoot.files[index]?.path === file.path);
+    const coveredSinceMs = keepWider ? previousRoot.coveredSinceMs : sinceMs;
+    const cachedFiles = keepWider ? previousRoot.files : files;
+    latestRootScanSeq.set(root, scanSeq);
+    rootScanCache.set(root, {
+      scanSeq,
+      scannedAtMs,
+      coveredSinceMs,
+      dbStamps: keepWider ? previousRoot.dbStamps : dbStamps,
+      files: cachedFiles,
+      missing: result.missing,
+      error: false,
+    });
   }
   yield* Effect.annotateCurrentSpan({
     "usage.database_rows": databaseRows,

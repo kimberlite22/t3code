@@ -579,7 +579,7 @@ interface WorkerMetaRow {
   readonly rawName2: string;
   readonly modelId: number;
   readonly timestampMs: number | null;
-  readonly usages: readonly WorkerUsage[];
+  readonly usages: readonly (WorkerUsage | null)[];
 }
 
 type WorkerDbResult =
@@ -727,15 +727,13 @@ function extractMetadata(bytes, step) {
   const primaryUsage = usageBytes === undefined ? undefined : fields(usageBytes, USAGE_FIELDS);
   const usages = [];
   if (primaryUsage !== undefined) {
-    const extracted = extractUsage(primaryUsage);
-    if (extracted !== null) usages.push(extracted);
+    usages.push(extractUsage(primaryUsage));
   }
   for (const retry of data.get(step ? 28 : 17) ?? []) {
     if (!(retry instanceof Uint8Array)) throw new Error("Invalid retry metadata");
     const retryUsage = bytesAt(fields(retry, RETRY_FIELDS), 2);
     if (retryUsage !== undefined) {
-      const extracted = extractUsage(fields(retryUsage, USAGE_FIELDS));
-      if (extracted !== null) usages.push(extracted);
+      usages.push(extractUsage(fields(retryUsage, USAGE_FIELDS)));
     }
   }
   return {
@@ -837,6 +835,7 @@ function buildWorkerDatabaseData(
   ] as const) {
     for (const [index, entry] of entries.entries()) {
       for (const [usageIndex, usage] of entry.usages.entries()) {
+        if (usage === null) continue;
         const modelId = usage.modelId || entry.modelId;
         const generation = source === "step" ? generationModels.get(entry.idx) : undefined;
         const matches = (item: { readonly modelId: number }) =>
@@ -890,16 +889,12 @@ function buildWorkerDatabaseData(
 
 /**
  * Merges duplicate generation/step candidates within a single database only when they share
- * identical model metadata and do not bridge multiple groups, preserving exact resolveCandidates
- * model attribution while cutting cache size and resolve work ~3x.
+ * identical model metadata and introduce no new keys (all keys already belong to the same
+ * earlier group), preserving exact resolveCandidates ordering and model attribution across DBs.
  */
 function compactDatabaseCandidates(candidates: readonly UsageCandidate[]): UsageCandidate[] {
   if (candidates.length < 2) return [...candidates];
-  const groups: Array<{
-    candidate: UsageCandidate;
-    keys: string[];
-    keySet: Set<string>;
-  }> = [];
+  const groups: UsageCandidate[] = [];
   const byKey = new Map<string, number>();
 
   const canMerge = (a: UsageCandidate, b: UsageCandidate): boolean =>
@@ -908,8 +903,7 @@ function compactDatabaseCandidates(candidates: readonly UsageCandidate[]): Usage
     a.record.model === b.record.model;
 
   const mergeInto = (targetIndex: number, incoming: UsageCandidate) => {
-    const target = groups[targetIndex]!;
-    const a = target.candidate;
+    const a = groups[targetIndex]!;
     const b = incoming;
     // Target always has the earlier owner because candidates are visited in order.
     const bestTime =
@@ -919,14 +913,7 @@ function compactDatabaseCandidates(candidates: readonly UsageCandidate[]): Usage
         : a;
     const x = a.record.totals;
     const y = b.record.totals;
-    for (const key of b.keys) {
-      if (!target.keySet.has(key)) {
-        target.keySet.add(key);
-        target.keys.push(key);
-      }
-      byKey.set(key, targetIndex);
-    }
-    target.candidate = {
+    groups[targetIndex] = {
       record: {
         ...a.record,
         timestampMs: bestTime.record.timestampMs,
@@ -940,40 +927,41 @@ function compactDatabaseCandidates(candidates: readonly UsageCandidate[]): Usage
       },
       modelId: a.modelId,
       modelQuality: a.modelQuality,
-      keys: target.keys,
+      keys: a.keys,
       timestampQuality: bestTime.timestampQuality,
     };
   };
 
   for (const candidate of candidates) {
     let matchedIndex: number | undefined;
-    let bridgesMultiple = false;
+    let allKeysInSameGroup = candidate.keys.length > 0;
     for (const key of candidate.keys) {
       const existing = byKey.get(key);
-      if (existing === undefined) continue;
+      if (existing === undefined) {
+        allKeysInSameGroup = false;
+        break;
+      }
       if (matchedIndex === undefined) matchedIndex = existing;
       else if (matchedIndex !== existing) {
-        bridgesMultiple = true;
+        allKeysInSameGroup = false;
         break;
       }
     }
     if (
+      allKeysInSameGroup &&
       matchedIndex !== undefined &&
-      !bridgesMultiple &&
-      canMerge(groups[matchedIndex]!.candidate, candidate)
+      canMerge(groups[matchedIndex]!, candidate)
     ) {
       mergeInto(matchedIndex, candidate);
       continue;
     }
     const groupIndex = groups.length;
-    const keys = [...candidate.keys];
-    const keySet = new Set(keys);
-    groups.push({ candidate, keys, keySet });
-    for (const key of keys) {
+    groups.push(candidate);
+    for (const key of candidate.keys) {
       if (!byKey.has(key)) byKey.set(key, groupIndex);
     }
   }
-  return groups.map((group) => group.candidate);
+  return groups;
 }
 
 const readDatabasesInWorkers = (
@@ -1024,6 +1012,7 @@ const readDatabasesInWorkers = (
         let workerDone = false;
         worker.once("message", (batch: readonly WorkerDbResult[]) => {
           workerDone = true;
+          if (settled) return;
           for (const entry of batch) results.set(entry.canonical, entry);
           remaining -= 1;
           if (remaining === 0) finish(results);
@@ -1094,7 +1083,7 @@ export const makeAntigravityUsageCache = (): AntigravityUsageCache => ({
 });
 
 export const ANTIGRAVITY_CACHE_FILE_NAME = "usage-antigravity-cache-v1.json";
-const ANTIGRAVITY_CACHE_VERSION = 3 as const;
+const ANTIGRAVITY_CACHE_VERSION = 4 as const;
 
 type SerializedCandidate = readonly [
   timestampMs: number,
