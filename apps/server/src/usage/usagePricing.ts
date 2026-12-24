@@ -358,9 +358,19 @@ function ratesAt(
   totals: UsageTokenTotals,
   modelCalls?: number,
 ): TokenRates {
-  // Tiers apply per request; a multi-call turn sums its calls, so compare the average.
-  const prompt = promptTokens(totals) / Math.max(1, modelCalls ?? 1);
-  const tier = rate.contextTiers.find((tier) => prompt > tier.thresholdTokens)?.rate;
+  let tier: SpeedRates | undefined;
+  const tiers = rate.contextTiers;
+  if (tiers.length > 0) {
+    // Tiers apply per request; a multi-call turn sums its calls, so compare the average.
+    const prompt = promptTokens(totals) / Math.max(1, modelCalls ?? 1);
+    for (let i = 0; i < tiers.length; i += 1) {
+      const candidate = tiers[i]!;
+      if (prompt > candidate.thresholdTokens) {
+        tier = candidate.rate;
+        break;
+      }
+    }
+  }
   if (speed === "standard") return tier ?? rate;
   return tier?.[speed] ?? rate[speed] ?? tier ?? rate;
 }
@@ -454,6 +464,26 @@ export interface PricedUsageWithSavings extends PricedUsage {
   readonly cacheSavingsUsd: number | null;
 }
 
+export interface MutableCategoryCost {
+  input: number;
+  cacheRead: number;
+  cacheWrite: number;
+  output: number;
+}
+
+export interface PricingAccumulator {
+  costUsd: number;
+  cacheSavingsUsd: number;
+  pricedCachedInputTokens: number;
+  categoryCostUsd: MutableCategoryCost | null;
+  fastCostUsd: number;
+  ultrafastCostUsd: number;
+  speedPremiumUsd: number;
+  unpricedRecords: number;
+  unpricedTokens: number;
+  providerReportedRecords: number;
+}
+
 function costByCategory(record: PricedRecord, rates: TokenRates): UsageCategoryCost {
   const { totals } = record;
   const oneHour = Math.min(record.cacheCreation1hTokens ?? 0, totals.cacheCreationTokens);
@@ -533,6 +563,104 @@ export function priceUsageWithCacheSavings(
     speedPremiumUsd: premiumUsd * scale,
     cacheSavingsUsd: savings,
   };
+}
+
+/** Accumulates pricing and cache savings directly into a mutable bucket without per-record allocations. */
+export function accumulateUsagePricing(
+  bucket: PricingAccumulator,
+  table: RateTable,
+  record: PricedRecord,
+  overrides?: RateTable,
+): void {
+  const { model, totals, reportedCostUsd } = record;
+  const override =
+    overrides !== undefined && overrides.size > 0 ? overrides.get(model.trim()) : undefined;
+  const reported =
+    override === undefined &&
+    reportedCostUsd !== null &&
+    reportedCostUsd >= 0 &&
+    Number.isFinite(reportedCostUsd)
+      ? reportedCostUsd
+      : null;
+  const rate = override ?? recordRate(table, record);
+  if (rate === null) {
+    if (reported === null) {
+      bucket.unpricedRecords += 1;
+      bucket.unpricedTokens +=
+        totals.uncachedInputTokens +
+        totals.cachedInputTokens +
+        totals.cacheCreationTokens +
+        totals.outputTokens;
+    } else {
+      bucket.costUsd += reported;
+      if (record.speed === "fast") bucket.fastCostUsd += reported;
+      else if (record.speed === "ultrafast") bucket.ultrafastCostUsd += reported;
+      bucket.providerReportedRecords += 1;
+    }
+    return;
+  }
+
+  const effectiveRates = ratesAt(rate, record.speed, totals, record.modelCalls);
+  if (effectiveRates.cacheReadCostPerToken !== null) {
+    bucket.cacheSavingsUsd +=
+      totals.cachedInputTokens *
+      (effectiveRates.inputCostPerToken - effectiveRates.cacheReadCostPerToken);
+    bucket.pricedCachedInputTokens += totals.cachedInputTokens;
+  }
+
+  const oneHour = Math.min(record.cacheCreation1hTokens ?? 0, totals.cacheCreationTokens);
+  const inputCost = totals.uncachedInputTokens * effectiveRates.inputCostPerToken;
+  const cacheReadPrice = effectiveRates.cacheReadCostPerToken ?? effectiveRates.inputCostPerToken;
+  const cacheReadCost = totals.cachedInputTokens * cacheReadPrice;
+  const cacheWriteCost =
+    (totals.cacheCreationTokens - oneHour) * effectiveRates.cacheCreationCostPerToken +
+    oneHour * effectiveRates.cacheCreation1hCostPerToken;
+  const outputCost = totals.outputTokens * effectiveRates.outputCostPerToken;
+  const listCostUsd = inputCost + cacheReadCost + cacheWriteCost + outputCost;
+
+  if (reported !== null && listCostUsd <= 0) {
+    bucket.costUsd += reported;
+    if (record.speed === "fast") bucket.fastCostUsd += reported;
+    else if (record.speed === "ultrafast") bucket.ultrafastCostUsd += reported;
+    bucket.providerReportedRecords += 1;
+    return;
+  }
+
+  let premiumUsd = 0;
+  if (record.speed !== "standard") {
+    const stdRates = ratesAt(rate, "standard", totals, record.modelCalls);
+    const stdCacheReadPrice = stdRates.cacheReadCostPerToken ?? stdRates.inputCostPerToken;
+    const stdCostUsd =
+      totals.uncachedInputTokens * stdRates.inputCostPerToken +
+      totals.cachedInputTokens * stdCacheReadPrice +
+      (totals.cacheCreationTokens - oneHour) * stdRates.cacheCreationCostPerToken +
+      oneHour * stdRates.cacheCreation1hCostPerToken +
+      totals.outputTokens * stdRates.outputCostPerToken;
+    premiumUsd = listCostUsd - stdCostUsd;
+  }
+
+  const scale = reported === null ? 1 : reported / listCostUsd;
+  const costUsd = reported === null ? listCostUsd : reported;
+  bucket.costUsd += costUsd;
+  if (record.speed === "fast") bucket.fastCostUsd += costUsd;
+  else if (record.speed === "ultrafast") bucket.ultrafastCostUsd += costUsd;
+  bucket.speedPremiumUsd += premiumUsd * scale;
+  if (reported !== null) bucket.providerReportedRecords += 1;
+
+  const sum = bucket.categoryCostUsd;
+  if (sum === null) {
+    bucket.categoryCostUsd = {
+      input: inputCost * scale,
+      cacheRead: cacheReadCost * scale,
+      cacheWrite: cacheWriteCost * scale,
+      output: outputCost * scale,
+    };
+  } else {
+    sum.input += inputCost * scale;
+    sum.cacheRead += cacheReadCost * scale;
+    sum.cacheWrite += cacheWriteCost * scale;
+    sum.output += outputCost * scale;
+  }
 }
 
 /** Reasoning tokens are already included in outputTokens; do not charge twice. */

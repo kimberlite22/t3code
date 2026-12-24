@@ -49,6 +49,7 @@ export class AntigravityUsage extends Context.Service<
       readonly maxStaleMs?: number;
     }) => Effect.Effect<ReadonlyArray<ProviderUsageScan>, UsageReadError>;
     readonly awaitPersisted: Effect.Effect<void>;
+    readonly warmCache: Effect.Effect<void>;
   }
 >()("t3/provider/Drivers/AntigravityUsage") {}
 
@@ -302,7 +303,7 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return AntigravityUsage.of({ scan, awaitPersisted });
+  return AntigravityUsage.of({ scan, awaitPersisted, warmCache: ensureLoaded });
 });
 
 export const layer = Layer.effect(AntigravityUsage, make);
@@ -311,8 +312,10 @@ export const antigravityUsageReader: ProviderUsageReader<AntigravitySettings, An
   kind: "scan",
   provider: "antigravity",
   savesSessions: true,
+  dedupeScope: "global",
   rateModel: antigravityRateModel,
   awaitPersisted: () => AntigravityUsage.pipe(Effect.flatMap((usage) => usage.awaitPersisted)),
+  warmCache: () => AntigravityUsage.pipe(Effect.flatMap((usage) => usage.warmCache)),
   scan: ({ instances, settings, windowStartMs, fromMemory, maxStaleMs }) => {
     const read = new Set(instances.map(({ instanceId }) => instanceId));
     const unreadInstanceIds = Object.entries(settings.providerInstances)
