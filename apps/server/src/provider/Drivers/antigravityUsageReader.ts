@@ -693,6 +693,14 @@ const tsAt = (v) => { const s = numberAt(v, 1); return s > 0 ? s * 1000 + Math.f
 const blob = (v) => { if (!(v instanceof Uint8Array)) throw new Error("Invalid Antigravity metadata blob"); return v; };
 
 function extractUsage(u) {
+  const input = numberAt(u, 2);
+  const output = numberAt(u, 3);
+  const cacheWrite = numberAt(u, 4);
+  const cacheRead = numberAt(u, 5);
+  const reasoning = numberAt(u, 9);
+  const otherOut = numberAt(u, 10);
+  const outputTokens = Math.max(output, reasoning + otherOut);
+  if (input + cacheRead + cacheWrite + outputTokens === 0) return null;
   const keys = [];
   for (const key of [11, 12, 7]) {
     const id = textAt(u, key);
@@ -700,12 +708,12 @@ function extractUsage(u) {
   }
   return {
     modelId: numberAt(u, 1),
-    input: numberAt(u, 2),
-    output: numberAt(u, 3),
-    cacheWrite: numberAt(u, 4),
-    cacheRead: numberAt(u, 5),
-    reasoning: numberAt(u, 9),
-    otherOut: numberAt(u, 10),
+    input,
+    output,
+    cacheWrite,
+    cacheRead,
+    reasoning,
+    otherOut,
     keys,
   };
 }
@@ -717,11 +725,18 @@ function extractMetadata(bytes, step) {
   const model = step ? nested(data, 24, STEP_MODEL_FIELDS) : data;
   const usageBytes = bytesAt(data, step ? 9 : 4);
   const primaryUsage = usageBytes === undefined ? undefined : fields(usageBytes, USAGE_FIELDS);
-  const usages = primaryUsage === undefined ? [] : [extractUsage(primaryUsage)];
+  const usages = [];
+  if (primaryUsage !== undefined) {
+    const extracted = extractUsage(primaryUsage);
+    if (extracted !== null) usages.push(extracted);
+  }
   for (const retry of data.get(step ? 28 : 17) ?? []) {
     if (!(retry instanceof Uint8Array)) throw new Error("Invalid retry metadata");
     const retryUsage = bytesAt(fields(retry, RETRY_FIELDS), 2);
-    if (retryUsage !== undefined) usages.push(extractUsage(fields(retryUsage, USAGE_FIELDS)));
+    if (retryUsage !== undefined) {
+      const extracted = extractUsage(fields(retryUsage, USAGE_FIELDS));
+      if (extracted !== null) usages.push(extracted);
+    }
   }
   return {
     rawName1: textAt(model, step ? 12 : 19),
@@ -874,8 +889,9 @@ function buildWorkerDatabaseData(
 }
 
 /**
- * Merges duplicate generation/step candidates within a single database when their model
- * resolution cannot depend on cross-DB model learning, cutting cache size and resolve work ~3x.
+ * Merges duplicate generation/step candidates within a single database only when they share
+ * identical model metadata and do not bridge multiple groups, preserving exact resolveCandidates
+ * model attribution while cutting cache size and resolve work ~3x.
  */
 function compactDatabaseCandidates(candidates: readonly UsageCandidate[]): UsageCandidate[] {
   if (candidates.length < 2) return [...candidates];
@@ -887,14 +903,15 @@ function compactDatabaseCandidates(candidates: readonly UsageCandidate[]): Usage
   const byKey = new Map<string, number>();
 
   const canMerge = (a: UsageCandidate, b: UsageCandidate): boolean =>
-    a.modelId === b.modelId || a.modelQuality === 4 || b.modelQuality === 4;
+    a.modelId === b.modelId &&
+    a.modelQuality === b.modelQuality &&
+    a.record.model === b.record.model;
 
   const mergeInto = (targetIndex: number, incoming: UsageCandidate) => {
     const target = groups[targetIndex]!;
     const a = target.candidate;
     const b = incoming;
     // Target always has the earlier owner because candidates are visited in order.
-    const bestModel = b.modelQuality > a.modelQuality ? b : a;
     const bestTime =
       b.timestampQuality > a.timestampQuality ||
       (b.timestampQuality === a.timestampQuality && b.record.timestampMs < a.record.timestampMs)
@@ -912,7 +929,6 @@ function compactDatabaseCandidates(candidates: readonly UsageCandidate[]): Usage
     target.candidate = {
       record: {
         ...a.record,
-        model: bestModel.record.model,
         timestampMs: bestTime.record.timestampMs,
         totals: {
           uncachedInputTokens: Math.max(x.uncachedInputTokens, y.uncachedInputTokens),
@@ -922,8 +938,8 @@ function compactDatabaseCandidates(candidates: readonly UsageCandidate[]): Usage
           reasoningTokens: Math.max(x.reasoningTokens, y.reasoningTokens),
         },
       },
-      modelId: bestModel.modelId,
-      modelQuality: bestModel.modelQuality,
+      modelId: a.modelId,
+      modelQuality: a.modelQuality,
       keys: target.keys,
       timestampQuality: bestTime.timestampQuality,
     };
@@ -931,14 +947,21 @@ function compactDatabaseCandidates(candidates: readonly UsageCandidate[]): Usage
 
   for (const candidate of candidates) {
     let matchedIndex: number | undefined;
+    let bridgesMultiple = false;
     for (const key of candidate.keys) {
       const existing = byKey.get(key);
-      if (existing !== undefined && canMerge(groups[existing]!.candidate, candidate)) {
-        matchedIndex = existing;
+      if (existing === undefined) continue;
+      if (matchedIndex === undefined) matchedIndex = existing;
+      else if (matchedIndex !== existing) {
+        bridgesMultiple = true;
         break;
       }
     }
-    if (matchedIndex !== undefined) {
+    if (
+      matchedIndex !== undefined &&
+      !bridgesMultiple &&
+      canMerge(groups[matchedIndex]!.candidate, candidate)
+    ) {
       mergeInto(matchedIndex, candidate);
       continue;
     }
@@ -953,60 +976,78 @@ function compactDatabaseCandidates(candidates: readonly UsageCandidate[]): Usage
   return groups.map((group) => group.candidate);
 }
 
-async function readDatabasesInWorkers(
+const readDatabasesInWorkers = (
   items: readonly StattedDb[],
-): Promise<Map<string, WorkerDbResult> | null> {
-  const cpuCount = Math.max(1, NodeOS.cpus().length);
-  const workerCount = Math.min(
-    items.length,
-    Math.min(MAX_WORKER_THREADS, Math.max(2, cpuCount - 2)),
-  );
-  // Longest-processing-time-first distribution keeps the largest DBs from straggling on one worker.
-  const sorted = [...items].sort((a, b) => b.size - a.size);
-  const buckets: Array<Array<{ readonly path: string; readonly canonical: string }>> = Array.from(
-    { length: workerCount },
-    () => [],
-  );
-  const loads = Array.from({ length: workerCount }, () => 0);
-  for (const item of sorted) {
-    let minIndex = 0;
-    for (let i = 1; i < workerCount; i += 1) {
-      if (loads[i]! < loads[minIndex]!) minIndex = i;
-    }
-    buckets[minIndex]!.push({ path: item.path, canonical: item.canonical });
-    loads[minIndex]! += Math.max(1, item.size);
-  }
-  const workers: NodeWorkerThreads.Worker[] = [];
-  try {
-    for (let i = 0; i < workerCount; i += 1) {
-      workers.push(new NodeWorkerThreads.Worker(antigravityWorkerSource, { eval: true }));
-    }
-    const batches = await Promise.all(
-      workers.map(
-        (worker, i) =>
-          new Promise<readonly WorkerDbResult[]>((resolve, reject) => {
-            worker.once("message", resolve);
-            worker.once("error", reject);
-            worker.once("exit", (code) => {
-              if (code !== 0)
-                reject(new Error(`Antigravity usage worker exited with code ${code}`));
-            });
-            // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node worker_threads.Worker.postMessage has no targetOrigin argument
-            worker.postMessage(buckets[i]!);
-          }),
-      ),
+): Effect.Effect<Map<string, WorkerDbResult> | null> =>
+  Effect.callback<Map<string, WorkerDbResult> | null>((resume) => {
+    const cpuCount = Math.max(1, NodeOS.cpus().length);
+    const workerCount = Math.min(
+      items.length,
+      Math.min(MAX_WORKER_THREADS, Math.max(2, cpuCount - 2)),
     );
-    const results = new Map<string, WorkerDbResult>();
-    for (const batch of batches) {
-      for (const entry of batch) results.set(entry.canonical, entry);
+    // Longest-processing-time-first distribution keeps the largest DBs from straggling on one worker.
+    const sorted = [...items].sort((a, b) => b.size - a.size);
+    const buckets: Array<Array<{ readonly path: string; readonly canonical: string }>> = Array.from(
+      { length: workerCount },
+      () => [],
+    );
+    const loads = Array.from({ length: workerCount }, () => 0);
+    for (const item of sorted) {
+      let minIndex = 0;
+      for (let i = 1; i < workerCount; i += 1) {
+        if (loads[i]! < loads[minIndex]!) minIndex = i;
+      }
+      buckets[minIndex]!.push({ path: item.path, canonical: item.canonical });
+      loads[minIndex]! += Math.max(1, item.size);
     }
-    return results;
-  } catch {
-    return null;
-  } finally {
-    await Promise.allSettled(workers.map((worker) => worker.terminate()));
-  }
-}
+
+    const workers: NodeWorkerThreads.Worker[] = [];
+    let settled = false;
+    const terminateAll = () => {
+      for (const worker of workers) void worker.terminate();
+    };
+    const finish = (value: Map<string, WorkerDbResult> | null) => {
+      if (settled) return;
+      settled = true;
+      terminateAll();
+      resume(Effect.succeed(value));
+    };
+
+    try {
+      for (let i = 0; i < workerCount; i += 1) {
+        workers.push(new NodeWorkerThreads.Worker(antigravityWorkerSource, { eval: true }));
+      }
+      const results = new Map<string, WorkerDbResult>();
+      let remaining = workerCount;
+      for (let i = 0; i < workerCount; i += 1) {
+        const worker = workers[i]!;
+        let workerDone = false;
+        worker.once("message", (batch: readonly WorkerDbResult[]) => {
+          workerDone = true;
+          for (const entry of batch) results.set(entry.canonical, entry);
+          remaining -= 1;
+          if (remaining === 0) finish(results);
+        });
+        worker.once("error", () => {
+          finish(null);
+        });
+        worker.once("exit", () => {
+          if (!workerDone) finish(null);
+        });
+        // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node worker_threads.Worker.postMessage has no targetOrigin argument
+        worker.postMessage(buckets[i]!);
+      }
+    } catch {
+      finish(null);
+    }
+
+    return Effect.sync(() => {
+      if (!settled) {
+        settled = true;
+        terminateAll();
+      }
+    });
+  });
 
 export type AntigravityDatabaseData = Effect.Success<ReturnType<typeof readDatabase>>;
 
@@ -1328,7 +1369,15 @@ const resolveCandidates = Effect.fn("readAntigravityUsage.resolveCandidates")(fu
   const append = (candidate: UsageCandidate, fileIndex: number) => {
     const index = groups.length;
     groups.push({ ...candidate, parent: index, size: 1, owner: index, fileIndex });
-    for (const key of candidate.keys) {
+    // Also index synthetic fallback dedupeKeys for keyless records so duplicate DB copies across
+    // roots merge here and uphold antigravityUsageReader's global dedupeScope invariant.
+    const mergeKeys =
+      candidate.keys.length > 0
+        ? candidate.keys
+        : candidate.record.dedupeKey !== null
+          ? [candidate.record.dedupeKey]
+          : [];
+    for (const key of mergeKeys) {
       const existing = identities.get(key);
       if (existing !== undefined) merge(index, existing);
       identities.set(key, index);
@@ -1675,9 +1724,10 @@ export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* 
   const workerResults =
     uncached.length >= WORKER_BATCH_MIN_DBS ||
     (uncached.length > 0 && uncachedBytes >= WORKER_BATCH_MIN_BYTES)
-      ? yield* Effect.promise(() => readDatabasesInWorkers(uncached))
+      ? yield* readDatabasesInWorkers(uncached)
       : null;
 
+  let workerBuiltCount = 0;
   for (const item of statted) {
     if (item.fingerprint === null) {
       errors.push(item.path);
@@ -1705,6 +1755,8 @@ export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* 
               item.mtimeMs,
             )
           : null;
+        workerBuiltCount += 1;
+        if (workerBuiltCount % 32 === 0) yield* Effect.yieldNow;
       } else {
         const read = yield* readDatabase(
           item.path,

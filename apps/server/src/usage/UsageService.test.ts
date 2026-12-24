@@ -3856,4 +3856,47 @@ describe("UsageService", () => {
         );
       }),
   );
+
+  it.effect(
+    "deduplicates copied keyless Antigravity conversation databases across roots in daily and hourly views",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-08-02T15:00:00Z"));
+        const { home } = yield* setup;
+        const primaryRoot = NodePath.join(home, "agy-primary");
+        const backupRoot = NodePath.join(home, "agy-backup");
+        yield* Effect.promise(() =>
+          writeAntigravityStep(NodePath.join(primaryRoot, "conversations")),
+        );
+        yield* Effect.promise(() =>
+          writeAntigravityStep(NodePath.join(backupRoot, "conversations")),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* UsageService.make;
+          const daily = yield* service.readSummary(WINDOW);
+          const hourly = yield* service.readSummary({
+            ...WINDOW,
+            resolution: "hour",
+            sinceTime: DateTime.formatIso(DateTime.makeUnsafe(Date.parse("2026-08-01T00:00:00Z"))),
+            untilTime: DateTime.formatIso(DateTime.makeUnsafe(Date.parse("2026-08-02T00:00:00Z"))),
+          });
+          const sumTokens = (summary: UsageSummary) => ({
+            input: summary.buckets.reduce((s, b) => s + b.totals.uncachedInputTokens, 0),
+            output: summary.buckets.reduce((s, b) => s + b.totals.outputTokens, 0),
+          });
+          assert.deepStrictEqual(sumTokens(daily), { input: 100, output: 7 });
+          assert.deepStrictEqual(sumTokens(hourly), { input: 100, output: 7 });
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            layerService({
+              prefix: "usage-service-agy-keyless-dup",
+              home,
+              settings: withDefaultInstances({ providerInstances: {} }, "antigravity"),
+              environment: { ANTIGRAVITY_DATA_DIR: `${primaryRoot},${backupRoot}` },
+            }),
+          ),
+        );
+      }),
+  );
 });

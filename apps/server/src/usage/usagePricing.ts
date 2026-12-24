@@ -484,94 +484,49 @@ export interface PricingAccumulator {
   providerReportedRecords: number;
 }
 
-function costByCategory(record: PricedRecord, rates: TokenRates): UsageCategoryCost {
-  const { totals } = record;
-  const oneHour = Math.min(record.cacheCreation1hTokens ?? 0, totals.cacheCreationTokens);
-  return {
-    input: totals.uncachedInputTokens * rates.inputCostPerToken,
-    cacheRead: totals.cachedInputTokens * (rates.cacheReadCostPerToken ?? rates.inputCostPerToken),
-    cacheWrite:
-      (totals.cacheCreationTokens - oneHour) * rates.cacheCreationCostPerToken +
-      oneHour * rates.cacheCreation1hCostPerToken,
-    output: totals.outputTokens * rates.outputCostPerToken,
-  };
-}
-
-function sumCategories(cost: UsageCategoryCost): number {
-  return cost.input + cost.cacheRead + cost.cacheWrite + cost.output;
-}
-
-function recordCacheSavingsUsd(record: PricedRecord, rates: TokenRates): number | null {
-  return rates.cacheReadCostPerToken === null
-    ? null
-    : record.totals.cachedInputTokens * (rates.inputCostPerToken - rates.cacheReadCostPerToken);
-}
-
-/** Single-pass pricing and cache-savings calculation to avoid repeating rate resolution per record. */
+/** Single-pass pricing and cache-savings calculation delegating to the live accumulator. */
 export function priceUsageWithCacheSavings(
   table: RateTable,
   record: PricedRecord,
   overrides?: RateTable,
 ): PricedUsageWithSavings {
-  const { model, totals, reportedCostUsd } = record;
-  const override = overrides?.get(model.trim());
-  const reported =
-    override === undefined &&
-    reportedCostUsd !== null &&
-    reportedCostUsd >= 0 &&
-    Number.isFinite(reportedCostUsd)
-      ? reportedCostUsd
-      : null;
-  const unsplit = (
-    costUsd: number,
-    costSource: UsageCostSource,
-    savings: number | null,
-  ): PricedUsageWithSavings => ({
-    costUsd,
-    costSource,
+  const acc: PricingAccumulator = {
+    costUsd: 0,
+    cacheSavingsUsd: 0,
+    pricedCachedInputTokens: 0,
     categoryCostUsd: null,
+    fastCostUsd: 0,
+    ultrafastCostUsd: 0,
     speedPremiumUsd: 0,
-    cacheSavingsUsd: savings,
-  });
-  const rate = override ?? recordRate(table, record);
-  if (rate === null) {
-    return reported === null
-      ? unsplit(0, "unpriced", null)
-      : unsplit(reported, "providerReported", null);
-  }
-
-  const effectiveRates = ratesAt(rate, record.speed, totals, record.modelCalls);
-  const savings = recordCacheSavingsUsd(record, effectiveRates);
-  const listCost = costByCategory(record, effectiveRates);
-  const listCostUsd = sumCategories(listCost);
-  if (reported !== null && listCostUsd <= 0) return unsplit(reported, "providerReported", savings);
-  const premiumUsd =
-    record.speed === "standard"
-      ? 0
-      : listCostUsd -
-        sumCategories(costByCategory(record, ratesAt(rate, "standard", totals, record.modelCalls)));
-  const scale = reported === null ? 1 : reported / listCostUsd;
+    unpricedRecords: 0,
+    unpricedTokens: 0,
+    providerReportedRecords: 0,
+  };
+  const hasCacheSavings = accumulateUsagePricing(acc, table, record, overrides);
   return {
-    costUsd: reported ?? listCostUsd,
-    costSource: reported === null ? "modelPriced" : "providerReported",
-    categoryCostUsd: {
-      input: listCost.input * scale,
-      cacheRead: listCost.cacheRead * scale,
-      cacheWrite: listCost.cacheWrite * scale,
-      output: listCost.output * scale,
-    },
-    speedPremiumUsd: premiumUsd * scale,
-    cacheSavingsUsd: savings,
+    costUsd: acc.costUsd,
+    costSource:
+      acc.unpricedRecords > 0
+        ? "unpriced"
+        : acc.providerReportedRecords > 0
+          ? "providerReported"
+          : "modelPriced",
+    categoryCostUsd: acc.categoryCostUsd,
+    speedPremiumUsd: acc.speedPremiumUsd,
+    cacheSavingsUsd: hasCacheSavings ? acc.cacheSavingsUsd : null,
   };
 }
 
-/** Accumulates pricing and cache savings directly into a mutable bucket without per-record allocations. */
+/**
+ * Accumulates pricing and cache savings directly into a mutable bucket without per-record allocations.
+ * Returns whether the model has a published cache-read price (so cache savings are known).
+ */
 export function accumulateUsagePricing(
   bucket: PricingAccumulator,
   table: RateTable,
   record: PricedRecord,
   overrides?: RateTable,
-): void {
+): boolean {
   const { model, totals, reportedCostUsd } = record;
   const override =
     overrides !== undefined && overrides.size > 0 ? overrides.get(model.trim()) : undefined;
@@ -597,11 +552,12 @@ export function accumulateUsagePricing(
       else if (record.speed === "ultrafast") bucket.ultrafastCostUsd += reported;
       bucket.providerReportedRecords += 1;
     }
-    return;
+    return false;
   }
 
   const effectiveRates = ratesAt(rate, record.speed, totals, record.modelCalls);
-  if (effectiveRates.cacheReadCostPerToken !== null) {
+  const hasCacheSavings = effectiveRates.cacheReadCostPerToken !== null;
+  if (hasCacheSavings) {
     bucket.cacheSavingsUsd +=
       totals.cachedInputTokens *
       (effectiveRates.inputCostPerToken - effectiveRates.cacheReadCostPerToken);
@@ -623,7 +579,7 @@ export function accumulateUsagePricing(
     if (record.speed === "fast") bucket.fastCostUsd += reported;
     else if (record.speed === "ultrafast") bucket.ultrafastCostUsd += reported;
     bucket.providerReportedRecords += 1;
-    return;
+    return hasCacheSavings;
   }
 
   let premiumUsd = 0;
@@ -661,6 +617,7 @@ export function accumulateUsagePricing(
     sum.cacheWrite += cacheWriteCost * scale;
     sum.output += outputCost * scale;
   }
+  return hasCacheSavings;
 }
 
 /** Reasoning tokens are already included in outputTokens; do not charge twice. */
@@ -682,10 +639,5 @@ export function cacheSavingsUsd(
   record: PricedRecord,
   overrides?: RateTable,
 ): number {
-  const rate = overrides?.get(record.model.trim()) ?? recordRate(table, record);
-  if (rate === null) return 0;
-  return (
-    recordCacheSavingsUsd(record, ratesAt(rate, record.speed, record.totals, record.modelCalls)) ??
-    0
-  );
+  return priceUsageWithCacheSavings(table, record, overrides).cacheSavingsUsd ?? 0;
 }

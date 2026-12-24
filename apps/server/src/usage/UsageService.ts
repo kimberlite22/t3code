@@ -526,7 +526,6 @@ export const make = Effect.gen(function* () {
     Array<{ readonly scannedAtMs: number; readonly windowStartMs: number }>
   >();
   let lastScanReaderCompletedAtMs = 0;
-  let lastScanReaderStartedAtMs = 0;
   const coverageKey = (source: TranscriptSource) =>
     source.transcriptDirs.length === 1 && source.transcriptDirs[0] === source.dir
       ? `${source.provider}\0${source.dir}`
@@ -1781,8 +1780,8 @@ export const make = Effect.gen(function* () {
       maxStaleMs > 0 &&
       lastScanReaderCompletedAtMs > 0 &&
       startedAtMs - lastScanReaderCompletedAtMs <= maxStaleMs;
-    if (scanReadersCouldReuse && lastScanReaderStartedAtMs < oldestReusedScanAtMs) {
-      oldestReusedScanAtMs = lastScanReaderStartedAtMs;
+    if (scanReadersCouldReuse && lastScanReaderCompletedAtMs < oldestReusedScanAtMs) {
+      oldestReusedScanAtMs = lastScanReaderCompletedAtMs;
     }
 
     const scans = Effect.forEach(
@@ -1824,6 +1823,11 @@ export const make = Effect.gen(function* () {
           Effect.provideContext(readerContext),
         ),
       { concurrency: "unbounded" },
+    ).pipe(
+      Effect.zipWith(Clock.currentTimeMillis, (dirsByReader, completedAtMs) => ({
+        dirsByReader,
+        completedAtMs,
+      })),
     );
 
     // Scan independent transcript directories concurrently with bounded concurrency; Effect.forEach preserves order.
@@ -1871,10 +1875,10 @@ export const make = Effect.gen(function* () {
         ).pipe(Effect.map((transcripts) => ({ transcripts, pending }))),
       ),
     );
-    const [{ transcripts, pending }, scanDirs] = yield* Effect.all(
-      [resolveAndScanTranscripts, scans],
-      { concurrency: "unbounded" },
-    );
+    const [
+      { transcripts, pending },
+      { dirsByReader: scanDirs, completedAtMs: scanReadersCompletedAtMs },
+    ] = yield* Effect.all([resolveAndScanTranscripts, scans], { concurrency: "unbounded" });
     const flattenedScanDirs = scanDirs.flat();
     if (
       !scansFromMemory &&
@@ -1884,11 +1888,7 @@ export const make = Effect.gen(function* () {
           source.refreshing === true || source.status === "partial" || source.status === "failed",
       )
     ) {
-      const scanReadersFinishedAtMs = yield* Clock.currentTimeMillis;
-      if (scanReadersFinishedAtMs >= lastScanReaderCompletedAtMs) {
-        lastScanReaderCompletedAtMs = scanReadersFinishedAtMs;
-        lastScanReaderStartedAtMs = startedAtMs;
-      }
+      lastScanReaderCompletedAtMs = Math.max(lastScanReaderCompletedAtMs, scanReadersCompletedAtMs);
     }
     const scanned: readonly ScannedDir[] = [...transcripts, ...pending, ...flattenedScanDirs];
     return { scanned, effectiveScannedAtMs: oldestReusedScanAtMs };

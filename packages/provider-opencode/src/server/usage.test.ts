@@ -706,18 +706,14 @@ describe("openCodeUsageReader", () => {
       };
       cache.version = 2;
       for (const snapshot of Object.values(cache.databases)) {
-        if (Array.isArray(snapshot.rf)) {
-          const rows: unknown[][] = [];
-          for (let i = 0; i < snapshot.rf.length; i += 11) {
-            const row = snapshot.rf.slice(i, i + 11);
-            row[9] = null;
-            rows.push(row);
-          }
-          snapshot.r = rows;
-          delete snapshot.rf;
-        } else if (Array.isArray(snapshot.r)) {
-          for (const row of snapshot.r) row[9] = null;
+        const rows: unknown[][] = [];
+        for (let i = 0; i < (snapshot.rf?.length ?? 0); i += 11) {
+          const row = snapshot.rf!.slice(i, i + 11);
+          row[9] = null;
+          rows.push(row);
         }
+        snapshot.r = rows;
+        delete snapshot.rf;
       }
       yield* fileSystem.remove(cachePath);
       yield* fileSystem.writeFileString(
