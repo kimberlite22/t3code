@@ -1,32 +1,23 @@
 import { useAtomValue } from "@effect/atom-react";
-import { sessionDeniesScope } from "@t3tools/client-runtime/state/session";
-import { createSwarmAtoms, type EnvironmentSwarm } from "@t3tools/client-runtime/state/swarms";
 import {
-  AuthOrchestrationReadScope,
-  type EnvironmentId,
-  type ScopedThreadRef,
-  type SwarmSummary,
-} from "@t3tools/contracts";
+  createSwarmAtoms,
+  createSwarmListAtom,
+  NO_SWARMS,
+  type EnvironmentSwarm,
+} from "@t3tools/client-runtime/state/swarms";
+import type { ScopedThreadRef, SwarmSummary } from "@t3tools/contracts";
 import { type SwarmLook, swarmLook } from "@t3tools/client-runtime/swarm";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
 import { serverEnvironment } from "./server";
 import { environmentSession } from "./session";
 
-const NO_SWARMS: ReadonlyArray<SwarmSummary> = [];
-
-const swarmListAtom = Atom.family((environmentId: EnvironmentId) =>
-  Atom.make((get): ReadonlyArray<SwarmSummary> => {
-    // A session that may not read them would only fail each time.
-    const session = get(environmentSession.sessionStateAtom(environmentId));
-    if (sessionDeniesScope(session, AuthOrchestrationReadScope)) return NO_SWARMS;
-    return AsyncResult.getOrElse(
-      get(serverEnvironment.swarmList({ environmentId, input: {} })),
-      () => NO_SWARMS,
-    );
-  }).pipe(Atom.withLabel(`web-swarm-list:${environmentId}`)),
-);
+const swarmListAtom = createSwarmListAtom({
+  sessionStateAtom: environmentSession.sessionStateAtom,
+  swarmList: (input) => serverEnvironment.swarmList(input),
+  labelPrefix: "web-swarm-list",
+});
 
 export const swarmAtoms = createSwarmAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,

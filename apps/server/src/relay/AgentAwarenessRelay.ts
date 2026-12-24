@@ -696,7 +696,16 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     const publishedStateByThread = yield* Ref.get(publishedStateByThreadRef);
     const relayMayHoldRow =
       hasLivePublishedState(publishedStateByThread, threadId) || pendingRemovals.has(threadId);
-    if (threadShell !== null && !isListedThreadLineage(threadShell.lineage) && !relayMayHoldRow) {
+    const linkedSwarmPeer =
+      threadShell !== null &&
+      threadShell.lineage.swarmPeer === true &&
+      threadShell.lineage.parentThreadId === null;
+    if (
+      threadShell !== null &&
+      !isListedThreadLineage(threadShell.lineage) &&
+      !linkedSwarmPeer &&
+      !relayMayHoldRow
+    ) {
       // Subagents and side chats have no relay rows to clear; per-event tombstones would needlessly redeliver user aggregates.
       return;
     }
@@ -892,10 +901,14 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     let current: AgentAwarenessThread | null = child;
     while (
       current?.lineage.relationshipToParent === "subagent" ||
-      current?.lineage.sideChat === true
+      current?.lineage.sideChat === true ||
+      current?.lineage.swarmPeer === true
     ) {
       const parentId: ThreadId | null = current.lineage.parentThreadId;
-      if (parentId === null || seen.has(parentId)) return null;
+      if (parentId === null) {
+        return current.lineage.swarmPeer === true ? current.id : null;
+      }
+      if (seen.has(parentId)) return null;
       seen.add(parentId);
       current = yield* readAwarenessThread(parentId);
     }

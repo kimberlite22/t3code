@@ -155,6 +155,7 @@ describe("V2 preview upgrade", () => {
         [174, "MessageSwarms"],
         [175, "SwarmDelivery"],
         [176, "SwarmSteering"],
+        [177, "SwarmPeerLineage"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);

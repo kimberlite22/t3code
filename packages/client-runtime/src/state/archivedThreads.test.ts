@@ -113,3 +113,38 @@ it("drops a thread another client unarchived, keeping one with the same id on an
   expect(snapshots[0]?.snapshot.threads.map((thread) => thread.id)).toEqual([archivedId]);
   registry.dispose();
 });
+
+it("drops archived swarm peers while keeping listed threads", () => {
+  const environmentId = EnvironmentId.make("env-a");
+  const listedId = ThreadId.make("thread-listed");
+  const swarmPeerId = ThreadId.make("thread-swarm-peer");
+  const snapshotsAtom = createArchivedThreadSnapshotsAtomFamily<Error>({
+    getSnapshotAtom: () =>
+      Atom.make(
+        AsyncResult.success<OrchestrationV2ArchivedShellSnapshot>({
+          schemaVersion: 1,
+          snapshotSequence: 1,
+          projects: [v2Project],
+          threads: [
+            { ...v2ThreadShell, id: listedId },
+            {
+              ...v2ThreadShell,
+              id: swarmPeerId,
+              lineage: { ...v2ThreadShell.lineage, swarmPeer: true },
+            },
+          ],
+        }),
+      ),
+    hiddenThreadTagsAtom: () => Atom.make(null),
+    hiddenThreadKeysAtom: Atom.make((): ReadonlySet<string> => new Set()),
+    liveThreadRefsAtom: Atom.make((): ReadonlyArray<ScopedThreadRef> => []),
+    anyEnvironmentHidingAtom: Atom.make(false),
+    labelPrefix: "test:archived-thread-snapshots",
+  });
+  const registry = AtomRegistry.make();
+  const { snapshots } = registry.get(
+    snapshotsAtom(makeArchivedThreadsEnvironmentKey([environmentId])),
+  );
+  expect(snapshots[0]?.snapshot.threads.map((thread) => thread.id)).toEqual([listedId]);
+  registry.dispose();
+});

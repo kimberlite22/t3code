@@ -1,6 +1,7 @@
 import type { ApplicationStoredEvent, ThreadId } from "@t3tools/contracts";
 
 import {
+  isAgentChildLineage,
   isSubagentTranscriptEvent,
   toShellApplicationEvent,
   type ShellApplicationEvent,
@@ -60,7 +61,7 @@ export function makeShellChangeLog(maxChanges = MAX_CHANGED_AGGREGATES) {
           ? sequence
           : (previous?.acknowledgedSequence ?? 0),
       subagentCreatedSequence:
-        event.type === "thread.created" && event.payload.lineage.relationshipToParent === "subagent"
+        event.type === "thread.created" && isAgentChildLineage(event.payload.lineage)
           ? sequence
           : (previous?.subagentCreatedSequence ?? 0),
     };

@@ -41,9 +41,10 @@ export const turnItemCanChangeUserWait = (item: { readonly type: string }) =>
   item.type === "secret_request" || item.type === "link_request" || item.type === "user_message";
 
 /**
- * What a T3 subagent or side chat waits on the user for, keyed so each wait alerts once. The
- * coordinator answers child questions, but not user-only cards. A wait only the user can end
- * has no card and outlives the run, so it skips the live-run gate; it is all a side chat sends.
+ * What a T3 subagent, swarm peer or side chat waits on the user for, keyed so each wait alerts
+ * once. A parent answers its subagents' questions, but not user-only cards; a swarm's coordinator
+ * cannot answer its peers' questions either. A wait only the user can end has no card and outlives
+ * the run, so it skips the live-run gate; it is all a side chat sends.
  */
 export function subagentUserWait(
   thread: Pick<
@@ -57,16 +58,17 @@ export function subagentUserWait(
 ): { readonly id: string; readonly waitsForInput: boolean } | null {
   const subagent =
     thread.lineage.relationshipToParent === "subagent" && !isProviderNativeSubagentThread(thread);
-  if (!subagent && thread.lineage.sideChat !== true) return null;
+  const swarmPeer = thread.lineage.swarmPeer === true && thread.lineage.parentThreadId !== null;
+  if (!subagent && !swarmPeer && thread.lineage.sideChat !== true) return null;
   const request = thread.pendingRuntimeRequest;
   if (
-    subagent &&
+    (subagent || swarmPeer) &&
     request !== null &&
     request.kind !== "auth_refresh" &&
-    (request.kind !== "user_input" || request.userOnly === true) &&
+    (swarmPeer || request.kind !== "user_input" || request.userOnly === true) &&
     // The activity run stays set when a follow-up is queued behind a blocked run.
     // A link card still asks the user after the run that posted it ends.
-    (thread.activityRunStatus != null || request.kind === "user_input")
+    (thread.activityRunStatus != null || request.userOnly === true)
   ) {
     return { id: request.id, waitsForInput: request.kind === "user_input" };
   }
@@ -135,10 +137,16 @@ export function projectThreadAwarenessV2(
   input: ProjectThreadAwarenessV2Input,
 ): AgentAwarenessState | null {
   const { environmentId, project, thread } = input;
-  if (!isListedThreadLineage(thread.lineage)) return null;
+  // A linked swarm peer has no local coordinator to roll waits up to, so it publishes its own waits.
+  const linkedSwarmPeer =
+    thread.lineage.swarmPeer === true && thread.lineage.parentThreadId === null;
+  if (!isListedThreadLineage(thread.lineage) && !linkedSwarmPeer) return null;
   const subagentRequest = input.pendingSubagentRequest ?? null;
   const phase = resolveThreadAwarenessPhaseV2(thread, subagentRequest);
   if (phase === null) {
+    return null;
+  }
+  if (linkedSwarmPeer && phase !== "waiting_for_approval" && phase !== "waiting_for_input") {
     return null;
   }
   // A stopped run, or a scheduled check that said nothing, has no result to announce.

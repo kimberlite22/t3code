@@ -28,6 +28,7 @@ import {
   childThreadInputsTitle,
   createEnvironmentThreadShellAtoms,
   quietThreadShellList,
+  resolveListedAncestorThreadRef,
 } from "./threadShell.ts";
 
 const environmentId = EnvironmentId.make("environment-v2");
@@ -787,6 +788,187 @@ describe("v2 thread shell lists", () => {
     expect(registry.get(coordinatorAtom)?.pendingSubagentRequest).toBe("user_input");
     disposeCoordinator();
     disposeNavigation();
+    registry.dispose();
+  });
+
+  it("handles server-stamped swarm peers from lineage without synthetic delegatedFrom", () => {
+    const { registry, threads, snapshotAtom, swarmPeersAtom } = makeHarness();
+    const coordinator = v2ThreadShell;
+    const peer = {
+      ...v2ThreadShell,
+      id: ThreadId.make("stamped-swarm-peer"),
+      status: "running" as const,
+      activityRunStatus: "running" as const,
+      lineage: {
+        ...v2ThreadShell.lineage,
+        parentThreadId: coordinator.id,
+        relationshipToParent: null,
+        swarmPeer: true,
+      },
+    };
+    const remotePeer = {
+      ...peer,
+      id: ThreadId.make("remote-stamped-swarm-peer"),
+      lineage: {
+        ...v2ThreadShell.lineage,
+        parentThreadId: null,
+        relationshipToParent: null,
+        swarmPeer: true,
+      },
+      delegatedFrom: { environmentId, threadId: coordinator.id, title: coordinator.title },
+    };
+    const approval = {
+      id: RuntimeRequestId.make("cat-file"),
+      kind: "command" as const,
+      createdAt: v2Now,
+    };
+    const coordinatorRef = { environmentId, threadId: coordinator.id };
+    const coordinatorAtom = threads.threadShellAtom(coordinatorRef);
+    const peerAtom = threads.threadShellAtom({ environmentId, threadId: peer.id });
+    const inputs = threads.childThreadInputsAtom(coordinatorRef);
+    const descendants = threads.descendantSubagentsAtom(coordinatorRef);
+    const disposeNavigation = registry.mount(threads.navigationThreadShellsAtom);
+    const disposeCoordinator = registry.mount(coordinatorAtom);
+    const disposePeer = registry.mount(peerAtom);
+    const disposeInputs = registry.mount(inputs);
+    const disposeDescendants = registry.mount(descendants);
+    const show = (shown: OrchestrationV2ThreadShell) =>
+      registry.set(snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        threads: [coordinator, shown],
+      });
+
+    // Even if swarmPeersAtom also lists the peer, lineage takes precedence and no synthetic delegatedFrom is patched.
+    registry.set(
+      swarmPeersAtom(environmentId),
+      new Map([[peer.id, { environmentId, threadId: coordinator.id, title: "Garden game" }]]),
+    );
+    show(peer);
+    expect(registry.get(threads.navigationThreadShellsAtom).map((thread) => thread.id)).toEqual([
+      coordinator.id,
+    ]);
+    expect(registry.get(peerAtom)?.delegatedFrom).toBeNull();
+    expect(registry.get(coordinatorAtom)?.remoteWorking).toBe(true);
+    expect(registry.get(descendants)).toEqual([]);
+
+    // Approvals and user questions roll up directly from lineage without synthetic delegatedFrom.
+    show({ ...peer, pendingRuntimeRequest: approval });
+    expect(registry.get(coordinatorAtom)?.pendingSubagentRequest).toBe("approval");
+    expect(registry.get(inputs).map((thread) => thread.id)).toEqual([peer.id]);
+
+    show({ ...peer, pendingRuntimeRequest: { ...approval, kind: "user_input" as const } });
+    expect(registry.get(coordinatorAtom)?.pendingSubagentRequest).toBe("user_input");
+    expect(registry.get(inputs).map((thread) => thread.id)).toEqual([peer.id]);
+
+    // Clearing swarmPeersAtom keeps the stamped peer hidden and active on its coordinator.
+    registry.set(swarmPeersAtom(environmentId), NO_SWARM_PEERS);
+    show({ ...peer, pendingRuntimeRequest: null });
+    expect(registry.get(threads.navigationThreadShellsAtom).map((thread) => thread.id)).toEqual([
+      coordinator.id,
+    ]);
+    expect(registry.get(coordinatorAtom)?.remoteWorking).toBe(true);
+    expect(registry.get(coordinatorAtom)?.pendingSubagentRequest).toBeNull();
+
+    // A remote stamped peer with null parentThreadId still resolves to its coordinator via delegatedFrom.
+    expect(
+      resolveListedAncestorThreadRef(
+        { environmentId: remoteEnvironmentId, threadId: remotePeer.id },
+        [
+          {
+            id: coordinator.id,
+            environmentId,
+            lineage: coordinator.lineage,
+            delegatedFrom: null,
+            archivedAt: null,
+          },
+          {
+            id: remotePeer.id,
+            environmentId: remoteEnvironmentId,
+            lineage: remotePeer.lineage,
+            delegatedFrom: remotePeer.delegatedFrom,
+            archivedAt: null,
+          },
+        ],
+      ),
+    ).toEqual(coordinatorRef);
+
+    disposeDescendants();
+    disposeInputs();
+    disposePeer();
+    disposeCoordinator();
+    disposeNavigation();
+    registry.dispose();
+  });
+
+  it("preserves local swarm peer badges when a remote delegated task in the same environment asks", () => {
+    const { registry, threads, snapshotAtom } = makeHarness([environmentId, remoteEnvironmentId]);
+    const coordinator = {
+      ...v2ThreadShell,
+      id: ThreadId.make("swarm-coordinator"),
+      status: "running" as const,
+      activityRunStatus: "running" as const,
+    };
+    const peer = {
+      ...v2ThreadShell,
+      id: ThreadId.make("local-swarm-peer"),
+      status: "running" as const,
+      activityRunStatus: "running" as const,
+      lineage: {
+        ...v2ThreadShell.lineage,
+        parentThreadId: coordinator.id,
+        relationshipToParent: null,
+        swarmPeer: true,
+      },
+    };
+    const delegator = {
+      ...v2ThreadShell,
+      id: ThreadId.make("delegating-thread"),
+      status: "completed" as const,
+      activityRunStatus: null,
+    };
+    const remoteTask = {
+      ...v2ThreadShell,
+      id: ThreadId.make("remote-delegated-task"),
+      status: "running" as const,
+      activityRunStatus: "running" as const,
+      delegatedFrom: { environmentId, threadId: delegator.id, title: delegator.title },
+    };
+    const request = {
+      id: RuntimeRequestId.make("req-1"),
+      kind: "command" as const,
+      createdAt: v2Now,
+    };
+    const coordinatorAtom = threads.threadShellAtom({ environmentId, threadId: coordinator.id });
+    const delegatorAtom = threads.threadShellAtom({ environmentId, threadId: delegator.id });
+    const disposeCoordinator = registry.mount(coordinatorAtom);
+    const disposeDelegator = registry.mount(delegatorAtom);
+
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [{ ...remoteTask, pendingRuntimeRequest: request }],
+    });
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [coordinator, { ...peer, pendingRuntimeRequest: request }, delegator],
+    });
+    expect(registry.get(coordinatorAtom)?.pendingSubagentRequest).toBe("approval");
+    expect(registry.get(delegatorAtom)?.pendingSubagentRequest).toBe("approval");
+
+    // A user_input question from the local swarm peer stays visible even while its coordinator runs
+    // and a remote delegated task in the same environment also has a pending request.
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        coordinator,
+        { ...peer, pendingRuntimeRequest: { ...request, kind: "user_input" as const } },
+        delegator,
+      ],
+    });
+    expect(registry.get(coordinatorAtom)?.pendingSubagentRequest).toBe("user_input");
+    expect(registry.get(delegatorAtom)?.pendingSubagentRequest).toBe("approval");
+
+    disposeDelegator();
+    disposeCoordinator();
     registry.dispose();
   });
 

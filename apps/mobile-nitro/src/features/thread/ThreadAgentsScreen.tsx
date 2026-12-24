@@ -38,6 +38,7 @@ import type { DetailRoutes } from "../../routes.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { peerLinkEnvironment } from "../../state/peerLinks.ts";
 import { serverEnvironment } from "../../state/server.ts";
+import { useCoordinatedSwarms } from "../../state/swarms.ts";
 import {
   environmentProjects,
   environmentThreadDetails,
@@ -70,6 +71,7 @@ import {
 } from "./SubagentMeta.tsx";
 import { resolveSubagentRowPresentation } from "./threadAgentsPresentation.ts";
 import { useThreadInspectorPreviewOpener } from "./threadInspectorContext.ts";
+import { ThreadSwarmPeers } from "./ThreadSwarmPeers.tsx";
 import { ThreadWorkflowGroup } from "./ThreadWorkflowGroup.tsx";
 import { useSubagentStop } from "./useSubagentStop.ts";
 
@@ -124,16 +126,17 @@ export function useThreadHasSubagents(threadRef: ScopedThreadRef | null): boolea
       : environmentThreadShells.quietThreadShellAtom(threadRef),
     selectHasRunningSubagents,
   );
+  const hasSwarm = useCoordinatedSwarms(threadRef).length > 0;
   return useMemo(() => {
     if (threadRef === null) return false;
-    if (hasRunningSubagent) return true;
+    if (hasRunningSubagent || hasSwarm) return true;
     return hasAnyThreadSubagents({
       currentThreadId: threadRef.threadId,
       projection: subagentsSource,
       shells: descendantShells,
       childShellsComplete: familySettled,
     });
-  }, [descendantShells, familySettled, hasRunningSubagent, subagentsSource, threadRef]);
+  }, [descendantShells, familySettled, hasRunningSubagent, hasSwarm, subagentsSource, threadRef]);
 }
 
 /**
@@ -548,7 +551,16 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
     projectsById,
     onOpen: open,
   };
-  const running = overview.liveCount;
+  const swarms = useCoordinatedSwarms(threadRef);
+  const running =
+    overview.liveCount +
+    swarms.reduce(
+      (total, swarm) =>
+        swarm.status === "active"
+          ? total + swarm.peers.filter((peer) => peer.state === "working").length
+          : total,
+      0,
+    );
 
   return (
     <View layout={{ flex: 1 }} style={{ background: theme.screen }}>
@@ -565,7 +577,10 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
         }}
       />
       <ScrollPage gap={16} paddingHorizontal={20} paddingTop={8} paddingBottom={24}>
-        {sections.length === 0 ? (
+        {swarms.length === 0 ? null : (
+          <ThreadSwarmPeers environmentId={threadRef.environmentId} swarms={swarms} onOpen={open} />
+        )}
+        {sections.length === 0 && swarms.length === 0 ? (
           <Text
             key="empty"
             fontSize={14}

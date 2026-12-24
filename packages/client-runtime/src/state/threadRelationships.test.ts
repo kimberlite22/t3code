@@ -75,6 +75,48 @@ describe("thread relationships", () => {
     },
   );
 
+  it("skips swarm peers when building fork or subagent edges", () => {
+    const coordinator = ThreadId.make("coordinator");
+    const peer = ThreadId.make("swarm-peer");
+    const graph = deriveThreadRelationshipGraph({
+      threads: [
+        {
+          id: coordinator,
+          activityRunStatus: "running",
+          status: "running",
+          lineage: { rootThreadId: coordinator, parentThreadId: null, relationshipToParent: null },
+        },
+        {
+          id: peer,
+          activityRunStatus: "running",
+          status: "running",
+          forkedFrom: null,
+          lineage: {
+            rootThreadId: coordinator,
+            parentThreadId: coordinator,
+            relationshipToParent: null,
+            swarmPeer: true,
+          },
+        },
+      ] as never,
+      projection: {
+        thread: {
+          id: peer,
+          forkedFrom: null,
+          lineage: {
+            rootThreadId: coordinator,
+            parentThreadId: coordinator,
+            relationshipToParent: null,
+            swarmPeer: true,
+          },
+        },
+        subagents: [],
+        contextTransfers: [],
+      } as never,
+    });
+    expect(graph.edges).toEqual([]);
+  });
+
   it("combines subagent and transfer edges with archived shell state", () => {
     const parent = ThreadId.make("thread-parent");
     const child = ThreadId.make("thread-child");

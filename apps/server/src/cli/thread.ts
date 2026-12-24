@@ -314,7 +314,9 @@ const lookupThreadsByWorktree = Effect.fn("cli.thread.lookupThreadsByWorktree")(
   readonly includeArchived: boolean;
 }) {
   if (Option.isSome(flags.project)) {
-    return yield* new ThreadUsageError({ detail: "Pass either --worktree or --project, not both." });
+    return yield* new ThreadUsageError({
+      detail: "Pass either --worktree or --project, not both.",
+    });
   }
   const path = yield* Path.Path;
   const resolvedWorktree = path.resolve(
@@ -1190,9 +1192,7 @@ const threadListCommand = Command.make("list", {
               : Effect.forEach(
                   threads,
                   (thread) =>
-                    Console.log(
-                      `${thread.threadId}  ${thread.status.padEnd(11)}  ${thread.link}`,
-                    ),
+                    Console.log(`${thread.threadId}  ${thread.status.padEnd(11)}  ${thread.link}`),
                   { discard: true },
                 ),
           ),
@@ -1213,8 +1213,13 @@ const threadListCommand = Command.make("list", {
                 { projectId: project.id, includeSubagents: true, limit: 100, cursor },
                 OrchestratorMcpThreadListResult,
               );
+              // Only a swarm peer has a parent without a relationship to it.
               threads.push(
-                ...page.threads.filter((thread) => thread.relationshipToParent !== "subagent"),
+                ...page.threads.filter(
+                  (thread) =>
+                    thread.relationshipToParent === "fork" ||
+                    (thread.relationshipToParent === null && thread.parentThreadId === null),
+                ),
               );
               cursor = page.nextCursor;
             }

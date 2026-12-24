@@ -631,11 +631,15 @@ export function useThreadActions() {
       family?._tag === "Success" ? [...knownThreads, ...family.value.threads] : knownThreads;
     const removedIds = new Set<ThreadId>(deletedIds);
     const visited = new Set<ThreadId>([threadRef.threadId, ...removedIds]);
-    // Mirror Orchestrator.liveDeletionCascadeIds: side chats and subagents cascade.
+    // Mirror Orchestrator.liveDeletionCascadeIds: side chats, subagents, and swarm peers cascade.
     for (const parentId of visited) {
       for (const { id, lineage } of entries) {
         if (lineage.parentThreadId !== parentId) continue;
-        if (lineage.sideChat === true || lineage.relationshipToParent === "subagent") {
+        if (
+          lineage.sideChat === true ||
+          lineage.relationshipToParent === "subagent" ||
+          lineage.swarmPeer === true
+        ) {
           visited.add(id);
           removedIds.add(id);
         }

@@ -22,6 +22,7 @@ import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import { ACTIVE_RUN_STATUSES, ThreadManagementService } from "./ThreadManagementService.ts";
+import { ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
 import { ThreadLaunchService } from "./ThreadLaunchService.ts";
 import { cachedUsageLimits } from "./DelegatedTaskUsage.ts";
 import { invalid, type Host, type Snapshot } from "./SwarmEngine.ts";
@@ -36,6 +37,7 @@ import {
   validateModelOptions,
   withWorkspaceModels,
 } from "../mcp/OrchestratorMcpService.ts";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { PeerForwarding } from "../peer/PeerForwarding.ts";
 import { RemoteDelegation } from "../peer/RemoteDelegation.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
@@ -44,10 +46,20 @@ export function branchName(swarmId: string, name: string) {
   return `swarm/${swarmId}/${name}`;
 }
 const encode = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
-const busy = (thread: Pick<OrchestrationV2ThreadShell, "activeRunId" | "status">) =>
+const runBusy = (thread: Pick<OrchestrationV2ThreadShell, "activeRunId" | "status">) =>
   thread.activeRunId !== null ||
   thread.status === "queued" ||
   ACTIVE_RUN_STATUSES.some((status) => status === thread.status);
+
+const peerBusy = (
+  thread: Pick<
+    OrchestrationV2ThreadShell,
+    "activeRunId" | "status" | "pendingBackgroundTasks" | "runningSubagentCount"
+  >,
+) =>
+  runBusy(thread) ||
+  backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []) ||
+  (thread.runningSubagentCount ?? 0) > 0;
 
 // A completed parent can still own the checkout through a later queued run or a child.
 export function holdsWorktree(
@@ -63,7 +75,7 @@ export function holdsWorktree(
   subagents: readonly Pick<OrchestrationV2Subagent, "status">[],
 ) {
   return (
-    busy(thread) ||
+    runBusy(thread) ||
     thread.activityRunStatus != null ||
     (thread.pendingBackgroundTasks?.length ?? 0) > 0 ||
     (thread.runningSubagentCount ?? 0) > 0 ||
@@ -75,6 +87,7 @@ export function holdsWorktree(
     subagents.some((task) => isOrchestrationV2WorkActive(task.status))
   );
 }
+const isMissing = Schema.is(ProjectionStoreThreadNotFoundError);
 const isFailure = Schema.is(OrchestratorMcpFailure);
 const asFailure = (cause: { message: string }) =>
   isFailure(cause) ? cause : invalid(cause.message);
@@ -93,6 +106,16 @@ export const makeLocalHost = Effect.gen(function* () {
     const p = yield* projects.getById(projectId);
     if (Option.isNone(p)) return yield* invalid("Swarm project is missing.");
     return p.value.workspaceRoot;
+  }, Effect.mapError(asFailure));
+  /** Finds deleted threads too, or null when there never was one. */
+  const stored = Effect.fn("SwarmHost.stored")(function* (threadId: ThreadId) {
+    return yield* threads.getThreadRecords(threadId, []).pipe(
+      Effect.map((records) => records.thread),
+      Effect.catchTags({
+        OrchestratorProjectionError: (error) =>
+          isMissing(error.cause) ? Effect.succeed(null) : Effect.fail(error),
+      }),
+    );
   }, Effect.mapError(asFailure));
   const shell = Effect.fn("SwarmHost.shell")(function* (threadId: ThreadId) {
     const thread = yield* threads.getThreadShell(threadId);
@@ -177,6 +200,12 @@ export const makeLocalHost = Effect.gen(function* () {
           workspaceStrategy,
           message: text,
           clientRequestId: key,
+          // The thread there shows it works for this swarm's coordinator, with a way back.
+          delegatedFrom: {
+            environmentId: here,
+            threadId: s.coordinatorThreadId,
+            title: s.title,
+          },
         },
       );
       return {
@@ -220,6 +249,12 @@ export const makeLocalHost = Effect.gen(function* () {
       createdBy: "agent",
       creationSource: "mcp",
       ...(parent.linkOrigin ? { linkOrigin: parent.linkOrigin } : {}),
+      swarm: {
+        environmentId: here,
+        swarmId: s.swarmId,
+        name,
+        coordinatorThreadId: s.coordinatorThreadId,
+      },
     });
     return {
       ...common,
@@ -231,16 +266,40 @@ export const makeLocalHost = Effect.gen(function* () {
   const snapshot = Effect.fn("SwarmHost.snapshot")(function* (
     threadId: ThreadId,
   ): Effect.fn.Return<Snapshot, OrchestratorMcpFailure> {
-    const t = yield* shell(threadId);
-    const { threadTokens } = yield* threads
-      .getThreadRecords(threadId, ["threadTokens"])
+    const t = yield* threads.getThreadShell(threadId).pipe(Effect.mapError(asFailure));
+    // A deleted peer never ends another turn, so it must not hold the coordinator's wake.
+    if (!t || t.deletedAt !== null)
+      return {
+        worktreePath: null,
+        branch: null,
+        busy: false,
+        runBusy: false,
+        failure: "Swarm thread is missing.",
+        runId: `missing:${threadId}`,
+        activeRunId: null,
+        updatedAt: 0,
+        latestAssistantText: null,
+        quota: null,
+        tokens: { input: 0, output: 0, total: 0, status: "unavailable" },
+      };
+    const isPeerBusy = peerBusy(t);
+    const { threadTokens, messages } = yield* threads
+      .getThreadRecords(threadId, ["threadTokens", "messages"], {
+        // An empty list reads no messages: only an ended run has a final reply.
+        messageRunIds: t.latestRunId === null || isPeerBusy ? [] : [t.latestRunId],
+        messageRoles: ["assistant"],
+        recentMessageLimit: 5,
+      })
       .pipe(Effect.mapError(asFailure));
     const quota = yield* cachedUsageLimits(providers, t.providerInstanceId);
     return {
       worktreePath: t.worktreePath,
       branch: t.branch,
-      busy: busy(t),
+      busy: isPeerBusy,
+      runBusy: runBusy(t),
+      latestAssistantText: messages.findLast((m) => m.text.trim() !== "")?.text ?? null,
       runId: t.latestRunId,
+      activeRunId: t.activeRunId,
       updatedAt: DateTime.toEpochMillis(t.updatedAt),
       failure:
         t.status === "failed" || t.status === "interrupted" || t.status === "cancelled"
@@ -256,7 +315,11 @@ export const makeLocalHost = Effect.gen(function* () {
     };
   });
   const isBusy: Host["isBusy"] = Effect.fn("SwarmHost.isBusy")(function* (s, p) {
-    return busy(yield* shell(p?.threadId ?? s.coordinatorThreadId));
+    return runBusy(yield* shell(p?.threadId ?? s.coordinatorThreadId));
+  });
+  const activeRun: Host["activeRun"] = Effect.fn("SwarmHost.activeRun")(function* (_, p) {
+    const t = yield* shell(p.threadId);
+    return t.activeRunId ?? t.latestRunId;
   });
   const send: Host["send"] = Effect.fn("SwarmHost.send")(function* (s, p, text, key, mode) {
     const threadId = p?.threadId ?? s.coordinatorThreadId;
@@ -301,9 +364,11 @@ export const makeLocalHost = Effect.gen(function* () {
         );
     }
   }, Effect.mapError(asFailure));
+  // A deleted thread was stopped with everything under it.
   const working = Effect.fn("SwarmHost.working")(function* (
-    rootThread: OrchestrationV2ThreadShell,
+    rootThread: OrchestrationV2ThreadShell | null,
   ) {
+    if (!rootThread || rootThread.deletedAt !== null) return false;
     const stack = [rootThread.id];
     const seen = new Set<ThreadId>();
     while (stack.length) {
@@ -322,12 +387,12 @@ export const makeLocalHost = Effect.gen(function* () {
     return false;
   }, Effect.mapError(asFailure));
   const inspect: Host["inspect"] = Effect.fn("SwarmHost.inspect")(function* (s, p) {
-    const t = yield* shell(p.threadId);
-    const worktreePath = p.worktreePath ?? t.worktreePath;
+    const t = yield* threads.getThreadShell(p.threadId);
+    const worktreePath = p.worktreePath ?? t?.worktreePath ?? null;
     const check: SwarmStranded = {
       name: p.name,
       worktreePath,
-      branch: p.branch ?? t.branch,
+      branch: p.branch ?? t?.branch ?? null,
       working: yield* working(t),
       dirty: false,
       unmerged: false,
@@ -336,10 +401,24 @@ export const makeLocalHost = Effect.gen(function* () {
     const cwd = yield* root(s.projectId);
     return yield* inspectWorktree(git, fs, cwd, worktreePath, check, s);
   }, Effect.mapError(asFailure));
+  // Git checks -d against the checkout it runs in, and the coordinator's has the peers' merges. A
+  // linked peer's coordinator is on another machine.
+  const deleteBranch = Effect.fn("SwarmHost.deleteBranch")(function* (s: Swarm, name: string) {
+    const coordinator = yield* threads
+      .getThreadShell(s.coordinatorThreadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    const coordinatorWorktree = coordinator?.worktreePath ?? null;
+    const cwd =
+      coordinatorWorktree && (yield* fs.exists(coordinatorWorktree))
+        ? coordinatorWorktree
+        : yield* root(s.projectId);
+    yield* deleteMergedBranch(git, cwd, branchName(s.swarmId, name), s);
+  });
   const remove: Host["remove"] = Effect.fn("SwarmHost.remove")(function* (s, p, force) {
-    if (p.workspaceMode !== "worktree" || !p.worktreePath || !(yield* fs.exists(p.worktreePath)))
-      return;
-    if (!force && (yield* working(yield* shell(p.threadId))))
+    if (p.workspaceMode !== "worktree") return;
+    if (!p.worktreePath || !(yield* fs.exists(p.worktreePath)))
+      return yield* deleteBranch(s, p.name).pipe(Effect.ignore({ log: "Debug" }));
+    if (!force && (yield* working(yield* threads.getThreadShell(p.threadId))))
       return yield* invalid("Swarm checkout ownership changed. Worktree retained.");
     const cwd = yield* root(s.projectId);
     if (
@@ -348,9 +427,72 @@ export const makeLocalHost = Effect.gen(function* () {
       (yield* git.readCurrentBranch(p.worktreePath)) !== p.branch
     )
       return yield* invalid("Swarm checkout ownership changed. Worktree retained.");
+    const { dirty } = yield* inspectWorktree(
+      git,
+      fs,
+      cwd,
+      p.worktreePath,
+      { ...p, working: false, dirty: false, unmerged: false },
+      s,
+    );
     yield* git.removeWorktree({ cwd, path: p.worktreePath, force });
+    if (!dirty) yield* deleteBranch(s, p.name).pipe(Effect.ignore({ log: "Debug" }));
   }, Effect.mapError(asFailure));
-  return { here, base, launch, snapshot, shell, isBusy, send, stop, inspect, remove };
+  const archiveThread = Effect.fn("SwarmHost.archiveThread")(function* (threadId: ThreadId) {
+    const t = yield* threads.getThreadShell(threadId);
+    // A peer that is not marked as one has its own list row, and archiving would take that away.
+    if (!t || t.deletedAt !== null || t.archivedAt !== null || t.lineage.swarmPeer !== true) return;
+    yield* threads.dispatch({
+      type: "thread.archive",
+      threadId,
+      commandId: CommandId.make(yield* random.uuidV4()),
+    });
+  }, Effect.mapError(asFailure));
+  const archive: Host["archive"] = Effect.fn("SwarmHost.archive")(function* (s, p) {
+    const limits = yield* shell(s.coordinatorThreadId);
+    yield* archiveThread(p.threadId).pipe(Effect.provideService(DispatchModeLimit, limits));
+  });
+  return {
+    here,
+    base,
+    launch,
+    snapshot,
+    shell,
+    stored,
+    isBusy,
+    activeRun,
+    send,
+    stop,
+    inspect,
+    remove,
+    archive,
+    archiveThread,
+  };
+});
+const resolveBase = (
+  git: GitVcsDriver["Service"],
+  cwd: string,
+  s: Pick<Swarm, "baseBranch" | "baseCommit">,
+) =>
+  git
+    .resolveCommit({ cwd, revision: s.baseBranch })
+    .pipe(Effect.orElseSucceed(() => ({ commitSha: s.baseCommit })));
+/** Deletes a peer's branch once the swarm's base holds it. Git refuses one its checkout lacks. */
+export const deleteMergedBranch = Effect.fn("SwarmHost.deleteMergedBranch")(function* (
+  git: GitVcsDriver["Service"],
+  cwd: string,
+  branch: string,
+  s: Pick<Swarm, "baseBranch" | "baseCommit">,
+) {
+  if (!(yield* git.listLocalBranchNames(cwd)).includes(branch)) return;
+  const base = yield* resolveBase(git, cwd, s);
+  const ahead = yield* git.execute({
+    cwd,
+    operation: "Swarm.unmerged",
+    args: ["rev-list", "--max-count=1", "refs/heads/" + branch, "--not", base.commitSha],
+  });
+  if (ahead.stdout) return;
+  yield* git.execute({ cwd, operation: "Swarm.deleteBranch", args: ["branch", "-d", branch] });
 });
 export const inspectWorktree = Effect.fn("SwarmHost.inspectWorktree")(function* (
   git: GitVcsDriver["Service"],
@@ -360,9 +502,7 @@ export const inspectWorktree = Effect.fn("SwarmHost.inspectWorktree")(function* 
   check: SwarmStranded,
   s: Pick<Swarm, "baseBranch" | "baseCommit">,
 ) {
-  const base = yield* git
-    .resolveCommit({ cwd, revision: s.baseBranch })
-    .pipe(Effect.orElseSucceed(() => ({ commitSha: s.baseCommit })));
+  const base = yield* resolveBase(git, cwd, s);
   if (!(yield* fs.exists(worktreePath))) {
     const present =
       check.branch !== null && (yield* git.listLocalBranchNames(cwd)).includes(check.branch);

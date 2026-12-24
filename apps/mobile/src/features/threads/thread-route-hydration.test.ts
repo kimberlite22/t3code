@@ -79,6 +79,18 @@ describe("reopenedThreadOutcome", () => {
 
   it("closes a reopened chat only when its detail says it was archived or deleted", () => {
     expect(reopenedThreadOutcome({ ...synced, thread: archived })).toBe("close");
+    expect(
+      reopenedThreadOutcome({
+        ...synced,
+        thread: { ...archived, lineage: { swarmPeer: true } },
+      }),
+    ).toBe("keep");
+    expect(
+      reopenedThreadOutcome({
+        ...synced,
+        thread: { ...archived, deletedAt: "2026-01-01", lineage: { swarmPeer: true } },
+      }),
+    ).toBe("close");
     expect(reopenedThreadOutcome({ ...synced, thread: { ...open, deletedAt: "2026-01-01" } })).toBe(
       "close",
     );

@@ -390,6 +390,33 @@ describe("AgentAwarenessRelay", () => {
     }),
   );
 
+  it.effect("publishes the coordinator as needing input while its swarm peer asks a question", () =>
+    Effect.gen(function* () {
+      const peer = waitingChild({
+        lineage: {
+          rootThreadId: THREAD_ID,
+          parentThreadId: THREAD_ID,
+          relationshipToParent: null,
+          swarmPeer: true,
+        },
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("peer-question"),
+          kind: "user_input",
+          createdAt: DateTime.makeUnsafe(NOW),
+        },
+      });
+      const { relay, publications } = yield* makeTestRelay({
+        readShell: (threadId) =>
+          Effect.succeed(threadId === THREAD_ID ? shell({ status: "completed" }) : peer),
+      });
+      yield* relay.publishThread(CHILD_THREAD_ID);
+      yield* relay.drain;
+      assert.equal(publications.length, 1);
+      assert.isTrue(publications[0]?.url.includes(`/threads/${THREAD_ID}/`) ?? false);
+      assert.equal(publications[0]?.state?.phase, "waiting_for_input");
+    }),
+  );
+
   it.effect("alerts once while a finished subagent waits on the user to act", () =>
     Effect.gen(function* () {
       const login = { taskId: "login", kind: "command" as const, awaited: true as const };

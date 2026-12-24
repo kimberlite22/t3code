@@ -3900,6 +3900,7 @@ it.effect("SQL list older settled threads below a cursor", () =>
       readonly settledDay: number | null;
       readonly project?: string;
       readonly subagent?: boolean;
+      readonly swarmPeer?: boolean;
       readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
       readonly archived?: boolean;
       readonly snoozedUntilDay?: number;
@@ -3926,6 +3927,7 @@ it.effect("SQL list older settled threads below a cursor", () =>
             parentThreadId: input.subagent === true ? id("b") : null,
             relationshipToParent: input.subagent === true ? "subagent" : null,
             rootThreadId: input.subagent === true ? id("b") : id(input.name),
+            ...(input.swarmPeer === true ? { swarmPeer: true } : {}),
           },
           delegatedFrom: input.delegatedFrom,
           forkedFrom: null,
@@ -3947,6 +3949,7 @@ it.effect("SQL list older settled threads below a cursor", () =>
     yield* createThread({ name: "recent", settledDay: 20 });
     yield* createThread({ name: "unsettled", settledDay: null });
     yield* createThread({ name: "child", settledDay: 1, subagent: true });
+    yield* createThread({ name: "peer", settledDay: 1, swarmPeer: true });
     yield* createThread({
       name: "remote",
       project: "project:b",
@@ -13705,6 +13708,8 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         const runningParentId = ThreadId.make("thread:awareness-catchup:running-parent");
         const liveChildId = ThreadId.make("thread:awareness-catchup:live-child");
         const idleChildId = ThreadId.make("thread:awareness-catchup:idle-child");
+        const livePeerId = ThreadId.make("thread:awareness-catchup:live-peer");
+        const idlePeerId = ThreadId.make("thread:awareness-catchup:idle-peer");
         const delegatedDeliveryParentId = ThreadId.make(
           "thread:awareness-catchup:delegated-delivery-parent",
         );
@@ -13716,6 +13721,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             readonly parentThreadId: ThreadId | null;
             readonly relationshipToParent: "subagent" | null;
             readonly rootThreadId: ThreadId;
+            readonly swarmPeer?: boolean;
           },
         ) =>
           store.apply({
@@ -13823,6 +13829,20 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           rootThreadId: runningParentId,
         });
         yield* createRun(idleChildId, "completed", afterCutoff);
+
+        // Swarm peers count like subagents: only while live, after the listed threads.
+        for (const [id, status, completedAt] of [
+          [livePeerId, "running", null],
+          [idlePeerId, "completed", afterCutoff],
+        ] as const) {
+          yield* createThread(id, afterCutoff, {
+            parentThreadId: runningParentId,
+            relationshipToParent: null,
+            rootThreadId: runningParentId,
+            swarmPeer: true,
+          });
+          yield* createRun(id, status, completedAt);
+        }
 
         // Older completed parent with a claimed app-owned delegated task delivery still holds running.
         const delegatedRunId = RunId.make(`run:awareness-catchup:${delegatedDeliveryParentId}`);
@@ -14005,6 +14025,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             recentCompletedId,
             runningParentId,
             liveChildId,
+            livePeerId,
           ],
         );
         const delegatedParent = matched.find((thread) => thread.id === delegatedDeliveryParentId);
