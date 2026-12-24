@@ -484,5 +484,15 @@ describe("worktreeUsedByOtherThread", () => {
     expect(used([childOf(settling)])).toBe(false);
     const archivedParent = sibling("archived-parent", { archivedAt: at(-1) });
     expect(used([childOf(archivedParent.id)], [archivedParent])).toBe(false);
+    const swarmPeer = sibling("swarm-peer", {
+      lineage: {
+        rootThreadId: settling,
+        parentThreadId: settling,
+        relationshipToParent: null,
+        swarmPeer: true,
+      },
+    });
+    expect(used([swarmPeer])).toBe(true);
+    expect(used([], [swarmPeer])).toBe(false);
   });
 });

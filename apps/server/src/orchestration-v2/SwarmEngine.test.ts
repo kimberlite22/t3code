@@ -148,7 +148,9 @@ const setup = Effect.fn("SwarmTest.setup")(function* (timeout = 600) {
       name,
       swarmId,
       brief: "Review",
-      ...(from ? { workspace: "inherit" as const, inheritFrom: from } : {}),
+      ...(from
+        ? { workspace: "inherit" as const, inheritFrom: from }
+        : { workspace: "worktree" as const }),
       target: { providerInstanceId: ProviderInstanceId.make("account2"), model: "reviewer" },
     });
   const finish = (name: string) => engine.reconcile(swarmId, ThreadId.make(name));
@@ -453,6 +455,7 @@ it.effect(
       expect(guarded.swarm.status).toBe("active");
       expect(guarded.stranded?.map((p) => p.name)).toEqual(["dirty", "ahead"]);
       expect(guarded.notice).toContain("force: true");
+      expect(guarded.notice).toContain("Unmerged local branches remain.");
       expect(removed).toEqual([]);
       const result = yield* engine.manage("user", { swarmId, action: "settle", force: true });
       expect(removed).toEqual(["clean", "dirty", "ahead"]);
@@ -841,6 +844,30 @@ it.effect("does not let an already-warned stalled peer hold future rounds foreve
     snapshots.set("worker", { busy: false, runId: "r3", latestAssistantText: "round 3 done" });
     yield* finish("worker");
     expect(sent.filter((m) => m.name === "coordinator")).toHaveLength(2);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("defaults new peers to workspace inherit unless worktree is requested", () =>
+  Effect.gen(function* () {
+    const { engine, host, swarmId, removed } = yield* setup(0);
+    const seenWorkspaces: Array<string | undefined> = [];
+    const { launch } = host;
+    host.launch = (scope, s, input, from) => {
+      seenWorkspaces.push(input.workspace);
+      return launch(scope, s, input, from);
+    };
+    const added = yield* engine.manage(owner, {
+      action: "add",
+      swarmId,
+      name: "reader",
+      brief: "Discuss",
+    });
+    expect(seenWorkspaces).toEqual(["inherit"]);
+    expect(added.peers[0]?.workspaceMode).toBe("inherit");
+    yield* engine.reconcile(swarmId, ThreadId.make("reader"));
+    const settled = yield* engine.manage(owner, { action: "settle", swarmId });
+    expect(settled.swarm.status).toBe("settled");
+    expect(removed).toEqual([]);
   }).pipe(Effect.provide(layer)),
 );
 
@@ -1365,6 +1392,7 @@ it.live(
           action: "add",
           name: "dev",
           brief: "Review",
+          workspace: "worktree",
           swarmId: swarm.swarmId,
         });
         const peer = added.peers[0]!;
@@ -1427,6 +1455,7 @@ it.live(
           action: "add",
           name: "starting",
           brief: "Prepare",
+          workspace: "worktree",
           swarmId,
         });
         const startingPeer = addedStarting.peers.find(

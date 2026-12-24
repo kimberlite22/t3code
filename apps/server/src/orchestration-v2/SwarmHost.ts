@@ -159,13 +159,13 @@ export const makeLocalHost = Effect.gen(function* () {
     if (from?.workspaceMode === "worktree" && !inheritedPath)
       return yield* invalid("The peer worktree is not ready.");
     const workspaceStrategy =
-      input.workspace !== "inherit"
+      input.workspace === "worktree"
         ? { type: "worktree" as const, branch, baseRef: s.baseCommit, startFromOrigin: false }
         : inheritedPath
           ? { type: "existing_worktree" as const, worktreePath: inheritedPath }
           : { type: "root" as const };
     const title = `${s.title} / ${name}`;
-    const text = `Swarm ${s.swarmId}, @${name}. Board tools: swarm_post, swarm_read, swarm_manage. @name in text is a reference only. In swarm_post, wake and steer start idle recipients now. For busy recipients, wake delivers after their turn and steer delivers between tool calls. Both accept peer names, coordinator or everyone.\n${s.goal ? encode(s.goal) + "\n" : ""}${brief}`;
+    const text = `Swarm ${s.swarmId}, @${name}. Board tools: swarm_post, swarm_read, swarm_manage. @name in text is a reference only. In swarm_post, wake starts idle peers now (coordinator wakes wait until working peers finish the round) and delivers to busy recipients after their turn; steer delivers immediately or between tool calls. Both accept peer names, coordinator or everyone. Ending a turn without posting sends your final reply to the coordinator.\n${s.goal ? encode(s.goal) + "\n" : ""}${brief}`;
     const key = `swarm:${s.swarmId}:${name}`;
     const common = {
       environmentId,
@@ -174,7 +174,7 @@ export const makeLocalHost = Effect.gen(function* () {
       options,
       worktreePath: inheritedPath,
       branch:
-        input.workspace === "inherit"
+        input.workspace !== "worktree"
           ? from
             ? from.branch
             : linked
@@ -205,6 +205,12 @@ export const makeLocalHost = Effect.gen(function* () {
             environmentId: here,
             threadId: s.coordinatorThreadId,
             title: s.title,
+          },
+          swarm: {
+            environmentId: here,
+            swarmId: s.swarmId,
+            name,
+            coordinatorThreadId: s.coordinatorThreadId,
           },
         },
       );

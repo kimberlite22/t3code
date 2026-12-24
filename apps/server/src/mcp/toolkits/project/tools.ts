@@ -9,6 +9,7 @@ import {
   ThreadId,
   RunId,
   OrchestrationV2DelegatedFrom,
+  OrchestrationV2SwarmOrigin,
   OrchestrationV2WorkflowOrigin,
   OrchestrationV2RunStatus,
   RuntimeMode,
@@ -211,6 +212,8 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
     /** Set by a linked environment whose workflow run this thread is a step of; ignored otherwise. */
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
+    /** Set by a linked environment whose message swarm this thread is a peer of; ignored otherwise. */
+    swarm: Schema.optional(OrchestrationV2SwarmOrigin),
   }),
   success: Schema.Struct({
     threadId: ThreadId,

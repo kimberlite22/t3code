@@ -116,7 +116,7 @@ export const SwarmPost = Schema.Struct({
   wake: Schema.optional(
     Schema.Array(TrimmedNonEmptyString).annotate({
       description:
-        "Peer names, coordinator or everyone, with or without @. Idle recipients start now. Busy recipients receive the message after their turn.",
+        "Peer names, coordinator or everyone, with or without @. Idle peers start now; coordinator wakes wait until working peers finish the round. Busy recipients receive after their turn.",
     }),
   ),
   steer: Schema.optional(
@@ -154,7 +154,7 @@ export const SwarmManage = Schema.Struct({
   stallTimeoutSeconds: Schema.optional(
     NonNegativeInt.annotate({
       description:
-        "Create or configure. Warn after 600 seconds by default. 0 disables stall alerts.",
+        "Create or configure. Warn after 600 seconds by default. 0 disables stall alerts and timed barrier release.",
     }),
   ),
   name: Schema.optional(name).annotate({
@@ -177,7 +177,9 @@ export const SwarmManage = Schema.Struct({
     }),
   ),
   workspace: Schema.optional(
-    workspace.annotate({ description: "Add in a new worktree (default) or share a checkout." }),
+    workspace.annotate({
+      description: "Share the coordinator checkout (default: inherit) or create a new worktree.",
+    }),
   ),
   inheritFrom: Schema.optional(name).annotate({
     description: "Peer whose checkout to share instead of the coordinator's.",
