@@ -117,6 +117,12 @@ const scanReaders = BUILT_IN_USAGE_DRIVERS.flatMap((driver) =>
   driver.usage?.kind === "scan" ? [{ driver, reader: driver.usage }] : [],
 );
 
+const scanReaderDedupeScopes = new Map(
+  scanReaders.flatMap(({ reader }) =>
+    reader.dedupeScope === undefined ? [] : [[reader.provider, reader.dedupeScope] as const],
+  ),
+);
+
 const providerRateModels = new Map(
   BUILT_IN_USAGE_DRIVERS.flatMap(({ usage }) =>
     usage?.rateModel === undefined ? [] : [[usage.provider, usage.rateModel] as const],
@@ -289,6 +295,42 @@ function getFileMeta(entry: CachedFile): FileMeta {
   return meta;
 }
 
+interface RecordArrayMeta {
+  readonly allHaveDedupeKey: boolean;
+  readonly hasSharedSessionProvider: boolean;
+  readonly models: ReadonlyArray<{ readonly model: string; readonly rateModel?: string }>;
+}
+
+const recordArrayMetaCache = new WeakMap<readonly UsageRecord[], RecordArrayMeta>();
+
+function getRecordArrayMeta(records: readonly UsageRecord[]): RecordArrayMeta {
+  let meta = recordArrayMetaCache.get(records);
+  if (meta !== undefined) return meta;
+  let allHaveDedupeKey = true;
+  let hasSharedSessionProvider = false;
+  const modelSeen = new Set<string>();
+  const models: Array<{ readonly model: string; readonly rateModel?: string }> = [];
+  for (const record of records) {
+    if (record.dedupeKey === null) allHaveDedupeKey = false;
+    if (!hasSharedSessionProvider && sharedSessionProviders.has(record.provider)) {
+      hasSharedSessionProvider = true;
+    }
+    const modelKey =
+      record.rateModel === undefined ? record.model : `${record.model}\0${record.rateModel}`;
+    if (!modelSeen.has(modelKey)) {
+      modelSeen.add(modelKey);
+      models.push(
+        record.rateModel === undefined
+          ? { model: record.model }
+          : { model: record.model, rateModel: record.rateModel },
+      );
+    }
+  }
+  meta = { allHaveDedupeKey, hasSharedSessionProvider, models };
+  recordArrayMetaCache.set(records, meta);
+  return meta;
+}
+
 // Only shared sessions need cross-file dedupe; per-file occurrence counts make other keys unique.
 function sharedSessions(
   files: readonly {
@@ -308,6 +350,8 @@ function sharedSessions(
       }
       continue;
     }
+    const arrayMeta = recordArrayMetaCache.get(file.records);
+    if (arrayMeta !== undefined && !arrayMeta.hasSharedSessionProvider) continue;
     let previous = "";
     for (const { provider, sessionId } of file.records) {
       if (!sharedSessionProviders.has(provider) || sessionId === previous || sessionId.length === 0)
@@ -379,6 +423,10 @@ export const make = Effect.gen(function* () {
   let dedupeCollisionVersion = 0;
   const dedupeKeyCounts = new Map<string, number>();
   const fileRollupCache = new WeakMap<CachedFile, Map<string, PreAggregatedFileRollup>>();
+  const recordArrayRollupCache = new WeakMap<
+    readonly UsageRecord[],
+    Map<string, PreAggregatedFileRollup>
+  >();
   // Uncached reads that other windows' scans can join until their owner publishes.
   const coldReads = new Map<
     string,
@@ -477,7 +525,8 @@ export const make = Effect.gen(function* () {
     string,
     Array<{ readonly scannedAtMs: number; readonly windowStartMs: number }>
   >();
-  let lastScanReaderFreshAtMs = 0;
+  let lastScanReaderCompletedAtMs = 0;
+  let lastScanReaderStartedAtMs = 0;
   const coverageKey = (source: TranscriptSource) =>
     source.transcriptDirs.length === 1 && source.transcriptDirs[0] === source.dir
       ? `${source.provider}\0${source.dir}`
@@ -1715,7 +1764,7 @@ export const make = Effect.gen(function* () {
   });
 
   const collectDirs = Effect.fn("UsageService.collectDirs")(function* (
-    { dirs, pending }: Effect.Success<ReturnType<typeof resolveTranscriptDirs>>,
+    preResolved: Effect.Success<ReturnType<typeof resolveTranscriptDirs>> | undefined,
     windowStartMs: number,
     settings: ServerSettingsValue,
     retentionCutoffMs: number,
@@ -1730,10 +1779,10 @@ export const make = Effect.gen(function* () {
       !scansFromMemory &&
       maxStaleMs !== undefined &&
       maxStaleMs > 0 &&
-      lastScanReaderFreshAtMs > 0 &&
-      startedAtMs - lastScanReaderFreshAtMs <= maxStaleMs;
-    if (scanReadersCouldReuse && lastScanReaderFreshAtMs < oldestReusedScanAtMs) {
-      oldestReusedScanAtMs = lastScanReaderFreshAtMs;
+      lastScanReaderCompletedAtMs > 0 &&
+      startedAtMs - lastScanReaderCompletedAtMs <= maxStaleMs;
+    if (scanReadersCouldReuse && lastScanReaderStartedAtMs < oldestReusedScanAtMs) {
+      oldestReusedScanAtMs = lastScanReaderStartedAtMs;
     }
 
     const scans = Effect.forEach(
@@ -1778,8 +1827,18 @@ export const make = Effect.gen(function* () {
     );
 
     // Scan independent transcript directories concurrently with bounded concurrency; Effect.forEach preserves order.
-    const [transcripts, scanDirs] = yield* Effect.all(
-      [
+    const resolveAndScanTranscripts = (
+      preResolved !== undefined
+        ? Effect.succeed(preResolved)
+        : ensureScanCacheLoaded.pipe(
+            Effect.andThen(
+              resolveTranscriptDirs(settings, retentionCutoffMs, awaitRefresh).pipe(
+                Effect.provideContext(readerContext),
+              ),
+            ),
+          )
+    ).pipe(
+      Effect.flatMap(({ dirs, pending }) =>
         Effect.forEach(
           dirs,
           (dir) => {
@@ -1809,9 +1868,11 @@ export const make = Effect.gen(function* () {
             );
           },
           { concurrency: TRANSCRIPT_DIR_CONCURRENCY },
-        ),
-        scans,
-      ],
+        ).pipe(Effect.map((transcripts) => ({ transcripts, pending }))),
+      ),
+    );
+    const [{ transcripts, pending }, scanDirs] = yield* Effect.all(
+      [resolveAndScanTranscripts, scans],
       { concurrency: "unbounded" },
     );
     const flattenedScanDirs = scanDirs.flat();
@@ -1823,7 +1884,11 @@ export const make = Effect.gen(function* () {
           source.refreshing === true || source.status === "partial" || source.status === "failed",
       )
     ) {
-      lastScanReaderFreshAtMs = Math.max(lastScanReaderFreshAtMs, startedAtMs);
+      const scanReadersFinishedAtMs = yield* Clock.currentTimeMillis;
+      if (scanReadersFinishedAtMs >= lastScanReaderCompletedAtMs) {
+        lastScanReaderCompletedAtMs = scanReadersFinishedAtMs;
+        lastScanReaderStartedAtMs = startedAtMs;
+      }
     }
     const scanned: readonly ScannedDir[] = [...transcripts, ...pending, ...flattenedScanDirs];
     return { scanned, effectiveScannedAtMs: oldestReusedScanAtMs };
@@ -1938,9 +2003,22 @@ export const make = Effect.gen(function* () {
             return source;
           });
           if (markedRefreshing) {
-            yield* Effect.all([ensureScanCacheLoaded, loadSavedRates], { concurrency: 2 }).pipe(
-              Effect.forkIn(serviceScope),
-            );
+            yield* Effect.all(
+              [
+                ensureScanCacheLoaded,
+                loadSavedRates,
+                ...scanReaders.flatMap(({ reader }) =>
+                  reader.warmCache === undefined
+                    ? []
+                    : [
+                        reader
+                          .warmCache(config.stateDir)
+                          .pipe(Effect.provideContext(readerContext), Effect.ignoreCause),
+                      ],
+                ),
+              ],
+              { concurrency: "unbounded" },
+            ).pipe(Effect.forkIn(serviceScope));
             const finishedAtMs = yield* Clock.currentTimeMillis;
             // readAt stays the scan time: clients let the newest read win when two servers share a directory.
             return {
@@ -1957,9 +2035,11 @@ export const make = Effect.gen(function* () {
       }
     }
 
-    yield* ensureScanCacheLoaded;
     const maxStaleMs = provisional ? undefined : input.maxStaleMs;
-    if (maxStaleMs !== undefined && maxStaleMs > 0) {
+    if (provisional) {
+      yield* ensureScanCacheLoaded;
+    } else if (maxStaleMs !== undefined && maxStaleMs > 0 && summaryCache.size > 0) {
+      yield* ensureScanCacheLoaded;
       yield* loadSavedRates;
       const cachedSummary = summaryCache.get(
         summaryCacheKey(input, settings, ratesVersion, fileCacheVersion),
@@ -1991,14 +2071,18 @@ export const make = Effect.gen(function* () {
 
     const awaitRefresh = input.awaitRefresh === true;
     const collect = Effect.gen(function* () {
-      const resolved = yield* resolveTranscriptDirs(settings, retentionCutoffMs, awaitRefresh).pipe(
-        Effect.provideContext(readerContext),
-      );
+      const resolved = provisional
+        ? yield* resolveTranscriptDirs(settings, retentionCutoffMs, awaitRefresh).pipe(
+            Effect.provideContext(readerContext),
+          )
+        : undefined;
       // A window no complete scan has read would show partial totals, so every directory must cover it.
       // Saved files are keyed by path, so two providers reading one directory keep only one parse.
-      const allTranscriptDirs = resolved.dirs.flatMap((source) => source.transcriptDirs);
+      const allTranscriptDirs =
+        resolved === undefined ? [] : resolved.dirs.flatMap((source) => source.transcriptDirs);
       const fromMemory =
         provisional &&
+        resolved !== undefined &&
         resolved.dirs.length > 0 &&
         new Set(allTranscriptDirs).size === allTranscriptDirs.length &&
         resolved.dirs.every(
@@ -2130,9 +2214,16 @@ export const make = Effect.gen(function* () {
             }
           }
           // A keyed copy outside the window still claims its key, so a later copy is not counted.
-          const records = file.records.filter(
-            (record) => record.dedupeKey !== null || inWindow(record.timestampMs),
-          );
+          const arrayMeta =
+            file.cached === undefined && file.records.length > 0
+              ? getRecordArrayMeta(file.records)
+              : undefined;
+          const records =
+            arrayMeta?.allHaveDedupeKey === true
+              ? file.records
+              : file.records.filter(
+                  (record) => record.dedupeKey !== null || inWindow(record.timestampMs),
+                );
           const malformedRecords =
             file.malformedRecords.length === 0 ? [] : file.malformedRecords.filter(inWindow);
           if (records.length > 0 || malformedRecords.length > 0) {
@@ -2175,7 +2266,7 @@ export const make = Effect.gen(function* () {
     const addRateModel = (rawModel: string, rateModel: string | undefined) => {
       const alias = modelAliases.get(rawModel);
       const model = alias ?? rawModel;
-      if (priceOverrides.has(model.trim())) return;
+      if (priceOverrides.size > 0 && priceOverrides.has(model.trim())) return;
       rateModels.add(alias === undefined ? (rateModel ?? model) : model);
     };
     for (const files of filesByDir) {
@@ -2198,6 +2289,11 @@ export const make = Effect.gen(function* () {
               addRateModel(record.model, record.rateModel);
             }
           }
+          continue;
+        }
+        const arrayMeta = recordArrayMetaCache.get(file.records);
+        if (arrayMeta !== undefined) {
+          for (const item of arrayMeta.models) addRateModel(item.model, item.rateModel);
           continue;
         }
         for (const record of file.records) addRateModel(record.model, record.rateModel);
@@ -2289,10 +2385,19 @@ export const make = Effect.gen(function* () {
     const seenCachedFiles = new Set<CachedFile>();
     const duplicateCachedFiles = new Set<CachedFile>();
     const externalCollisions = new Set<string>();
+    const uncachedScanFiles: Array<{
+      readonly file: DirFileEntry;
+      readonly groupKey: string | null;
+    }> = [];
     let staleFileSnapshot = false;
     for (const [dirIndex, files] of filesByDir.entries()) {
       const dirProvider = scannedDirs[dirIndex]!.provider;
       const isTranscriptProvider = transcriptFormats.has(dirProvider);
+      const dedupeScope = isTranscriptProvider
+        ? undefined
+        : scanReaderDedupeScopes.get(dirProvider);
+      const canGroupForRollup =
+        isDaily && dedupeScope !== undefined && !sharedSessionProviders.has(dirProvider);
       for (const file of files) {
         allFiles.push(file);
         const resolvedCached =
@@ -2319,12 +2424,99 @@ export const make = Effect.gen(function* () {
           ) {
             staleFileSnapshot = true;
           }
-          for (const record of file.records) {
-            if (record.dedupeKey !== null && dedupeKeyCounts.has(record.dedupeKey)) {
-              externalCollisions.add(record.dedupeKey);
+          if (file.records.length > 0) {
+            uncachedScanFiles.push({
+              file,
+              groupKey:
+                canGroupForRollup && file.malformedRecords.length === 0
+                  ? dedupeScope === "global"
+                    ? dirProvider
+                    : `${dirProvider}\0${dirIndex}`
+                  : null,
+            });
+          }
+        }
+      }
+    }
+    // Check cross-group dedupe collisions for uncached scan-reader files without hashing the
+    // largest disjoint group into a Set, so collision-free scan files can reuse daily rollups.
+    const eligibleScanRollupFiles = new Set<DirFileEntry>();
+    if (uncachedScanFiles.length > 0) {
+      const groupSizes = new Map<string, number>();
+      for (const entry of uncachedScanFiles) {
+        if (entry.groupKey !== null) {
+          groupSizes.set(
+            entry.groupKey,
+            (groupSizes.get(entry.groupKey) ?? 0) + entry.file.records.length,
+          );
+        }
+      }
+      let largestGroupKey: string | null = null;
+      let largestGroupSize = 0;
+      for (const [key, size] of groupSizes) {
+        if (size > largestGroupSize) {
+          largestGroupSize = size;
+          largestGroupKey = key;
+        }
+      }
+      const otherGroupKeys = new Set<string>();
+      const collidingScanKeys = new Set<string>();
+      const fileHasExternalCollision = new Set<DirFileEntry>();
+      const checkTranscriptCollisions = dedupeKeyCounts.size > 0;
+
+      for (const entry of uncachedScanFiles) {
+        if (entry.groupKey !== null && entry.groupKey === largestGroupKey) continue;
+        let hitExternal = false;
+        for (const record of entry.file.records) {
+          const key = record.dedupeKey;
+          if (key === null) continue;
+          if (checkTranscriptCollisions && dedupeKeyCounts.has(key)) {
+            externalCollisions.add(key);
+            hitExternal = true;
+          }
+          if (otherGroupKeys.has(key)) {
+            collidingScanKeys.add(key);
+          } else {
+            otherGroupKeys.add(key);
+          }
+        }
+        if (hitExternal) fileHasExternalCollision.add(entry.file);
+      }
+
+      const checkOtherGroups = otherGroupKeys.size > 0;
+      for (const entry of uncachedScanFiles) {
+        if (entry.groupKey === null || entry.groupKey !== largestGroupKey) continue;
+        let collides = false;
+        if (checkTranscriptCollisions || checkOtherGroups) {
+          for (const record of entry.file.records) {
+            const key = record.dedupeKey;
+            if (key === null) continue;
+            if (checkTranscriptCollisions && dedupeKeyCounts.has(key)) {
+              externalCollisions.add(key);
+              collides = true;
+            }
+            if (checkOtherGroups && otherGroupKeys.has(key)) {
+              collidingScanKeys.add(key);
+              collides = true;
             }
           }
         }
+        if (!collides) eligibleScanRollupFiles.add(entry.file);
+      }
+
+      for (const entry of uncachedScanFiles) {
+        if (entry.groupKey === null || entry.groupKey === largestGroupKey) continue;
+        if (fileHasExternalCollision.has(entry.file)) continue;
+        let collides = false;
+        if (collidingScanKeys.size > 0) {
+          for (const record of entry.file.records) {
+            if (record.dedupeKey !== null && collidingScanKeys.has(record.dedupeKey)) {
+              collides = true;
+              break;
+            }
+          }
+        }
+        if (!collides) eligibleScanRollupFiles.add(entry.file);
       }
     }
     const crossFileSessions = sharedSessions(allFiles);
@@ -2339,27 +2531,42 @@ export const make = Effect.gen(function* () {
         ])
       : "";
     const rollupDayFormatter = isDaily ? makeUsageDayFormatter(input.timeZone) : undefined;
+    const rollupOptions = {
+      timeZone: input.timeZone,
+      rates: scanRates,
+      priceOverrides,
+      modelAliases,
+      rateModel: rateModelResolver,
+      ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
+    };
     let rollupsBuilt = 0;
     const getOrBuildRollup = (entry: CachedFile): PreAggregatedFileRollup => {
       let byContext = fileRollupCache.get(entry);
       const existing = byContext?.get(rollupContextKey);
       if (existing !== undefined) return existing;
       rollupsBuilt += 1;
-      const rollup = preAggregateFileRecords(
-        entry.records,
-        {
-          timeZone: input.timeZone,
-          rates: scanRates,
-          priceOverrides,
-          modelAliases,
-          rateModel: rateModelResolver,
-          ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
-        },
-        rollupDayFormatter,
-      );
+      const rollup = preAggregateFileRecords(entry.records, rollupOptions, rollupDayFormatter);
       if (byContext === undefined) {
         byContext = new Map();
         fileRollupCache.set(entry, byContext);
+      } else if (byContext.size >= FILE_ROLLUP_CONTEXT_LIMIT) {
+        const oldestKey = byContext.keys().next().value;
+        if (oldestKey !== undefined) byContext.delete(oldestKey);
+      }
+      byContext.set(rollupContextKey, rollup);
+      return rollup;
+    };
+    const getOrBuildRecordArrayRollup = (
+      records: readonly UsageRecord[],
+    ): PreAggregatedFileRollup => {
+      let byContext = recordArrayRollupCache.get(records);
+      const existing = byContext?.get(rollupContextKey);
+      if (existing !== undefined) return existing;
+      rollupsBuilt += 1;
+      const rollup = preAggregateFileRecords(records, rollupOptions, rollupDayFormatter);
+      if (byContext === undefined) {
+        byContext = new Map();
+        recordArrayRollupCache.set(records, byContext);
       } else if (byContext.size >= FILE_ROLLUP_CONTEXT_LIMIT) {
         const oldestKey = byContext.keys().next().value;
         if (oldestKey !== undefined) byContext.delete(oldestKey);
@@ -2420,6 +2627,18 @@ export const make = Effect.gen(function* () {
             skippedFiles += 1;
             continue;
           }
+          scannedFiles += 1;
+          for (const bucket of rollup.buckets) {
+            if (aggregator.addPreAggregated(bucket, dir)) {
+              counted = true;
+              for (const sessionId of bucket.sessionIds) sessionIds.add(sessionId);
+            }
+          }
+          continue;
+        }
+
+        if (eligibleScanRollupFiles.has(file)) {
+          const rollup = getOrBuildRecordArrayRollup(file.records);
           scannedFiles += 1;
           for (const bucket of rollup.buckets) {
             if (aggregator.addPreAggregated(bucket, dir)) {
@@ -2589,7 +2808,7 @@ export const make = Effect.gen(function* () {
       rememberSummary(
         summaryCacheKey(input, settings, scanRatesVersion, scanFileCacheVersion),
         summary,
-        effectiveScannedAtMs,
+        effectiveScannedAtMs < startedAtMs ? effectiveScannedAtMs : finishedAtMs,
       );
       if (isDaily) {
         rememberPersistedSummary(

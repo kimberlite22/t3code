@@ -52,8 +52,8 @@ export const GUARD_LENGTH = 64;
 const STREAMING_THRESHOLD_BYTES = 8 * 1024 * 1024;
 const READ_CHUNK_BYTES = 256 * 1024;
 const NEWLINE = 0x0a;
-const STAT_CONCURRENCY = 32;
-const WALK_CONCURRENCY = 16;
+const STAT_CONCURRENCY = 64;
+const WALK_CONCURRENCY = 32;
 // Measured about 3x faster than the promise API's stat across 20,000 transcripts.
 const statFile = NodeUtil.promisify(NodeFS.stat);
 const CARRIAGE_RETURN = 0x0d;

@@ -702,11 +702,22 @@ describe("openCodeUsageReader", () => {
       const cachePath = path.join(stateDir, cacheName!);
       const cache = JSON.parse(yield* fileSystem.readFileString(cachePath)) as {
         version: number;
-        databases: Record<string, { r: unknown[][] }>;
+        databases: Record<string, { r?: unknown[][]; rf?: unknown[] }>;
       };
       cache.version = 2;
       for (const snapshot of Object.values(cache.databases)) {
-        for (const row of snapshot.r) row[9] = null;
+        if (Array.isArray(snapshot.rf)) {
+          const rows: unknown[][] = [];
+          for (let i = 0; i < snapshot.rf.length; i += 11) {
+            const row = snapshot.rf.slice(i, i + 11);
+            row[9] = null;
+            rows.push(row);
+          }
+          snapshot.r = rows;
+          delete snapshot.rf;
+        } else if (Array.isArray(snapshot.r)) {
+          for (const row of snapshot.r) row[9] = null;
+        }
       }
       yield* fileSystem.remove(cachePath);
       yield* fileSystem.writeFileString(
@@ -923,6 +934,169 @@ describe("openCodeUsageReader", () => {
             .map((r) => r.dedupeKey),
           [],
         );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "scans non-WAL OpenCode databases without time_updated off the main thread and reports corrupt DBs",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "opencode-nonwal-worker-",
+        });
+        const dbPath = path.join(dir, "opencode-usage-mirror.db");
+        const db = new NodeSqlite.DatabaseSync(dbPath);
+        try {
+          db.exec("PRAGMA journal_mode = DELETE");
+          db.exec(
+            "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT)",
+          );
+          const insert = db.prepare(
+            "INSERT INTO session_message (id, session_id, type, time_created, data) VALUES (?, ?, ?, ?, ?)",
+          );
+          insert.run(
+            "msg-go",
+            "ses-1",
+            "assistant",
+            1780000001000,
+            JSON.stringify({
+              model: { id: "minimax-m2.5", providerID: "opencode-go" },
+              time: { created: 1780000001000 },
+              cost: 0,
+              tokens: { input: 100, output: 25, reasoning: 5, cache: { read: 40, write: 10 } },
+            }),
+          );
+          insert.run(
+            "msg-free",
+            "ses-1",
+            "compaction",
+            1780000002000,
+            JSON.stringify({
+              model: { id: "big-pickle", providerID: "opencode" },
+              time: { created: 1780000002000 },
+              cost: 0,
+              tokens: { input: 50, output: 10, reasoning: 0, cache: { read: 0, write: 0 } },
+            }),
+          );
+          insert.run(
+            "msg-nvidia",
+            "ses-1",
+            "assistant",
+            1780000002500,
+            JSON.stringify({
+              model: { id: "z-ai/glm-5.3-flash", providerID: "nvidia" },
+              time: { created: 1780000002500 },
+              cost: 0,
+              tokens: { input: 20, output: 5, reasoning: 0, cache: { read: 0, write: 0 } },
+            }),
+          );
+          insert.run(
+            "msg-paid-zero-tokens",
+            "ses-1",
+            "assistant",
+            1780000002800,
+            JSON.stringify({
+              model: { id: "claude-sonnet-4-5", providerID: "anthropic" },
+              time: { created: 1780000002800 },
+              cost: 0.05,
+              tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            }),
+          );
+          insert.run(
+            "msg-user",
+            "ses-1",
+            "user",
+            1780000003000,
+            JSON.stringify({ role: "user", modelID: "ignored", tokens: { input: 99, output: 1 } }),
+          );
+        } finally {
+          db.close();
+        }
+
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            readerWorkers.enabled = true;
+            readerWorkers.started = 0;
+            readerWorkers.mainReadOnlyOpens = 0;
+          }),
+          () => Effect.sync(() => (readerWorkers.enabled = false)),
+        );
+
+        const result = yield* readOpenCodeUsage(dir, 0);
+        assert.isFalse(result.error);
+        assert.isAbove(readerWorkers.started, 0);
+        assert.strictEqual(readerWorkers.mainReadOnlyOpens, 0);
+        const records = result.files.flatMap((file) => file.records);
+        assert.deepStrictEqual(
+          records.map((record) => ({
+            dedupeKey: record.dedupeKey,
+            model: record.model,
+            rateModel: record.rateModel,
+            reportedCostUsd: record.reportedCostUsd,
+            totals: record.totals,
+          })),
+          [
+            {
+              dedupeKey: "opencode:msg-go",
+              model: "minimax-m2.5",
+              rateModel: "opencode_go/minimax-m2.5",
+              reportedCostUsd: null,
+              totals: {
+                uncachedInputTokens: 100,
+                cachedInputTokens: 40,
+                cacheCreationTokens: 10,
+                outputTokens: 30,
+                reasoningTokens: 5,
+              },
+            },
+            {
+              dedupeKey: "opencode:msg-free",
+              model: "big-pickle",
+              rateModel: undefined,
+              reportedCostUsd: 0,
+              totals: {
+                uncachedInputTokens: 50,
+                cachedInputTokens: 0,
+                cacheCreationTokens: 0,
+                outputTokens: 10,
+                reasoningTokens: 0,
+              },
+            },
+            {
+              dedupeKey: "opencode:msg-nvidia",
+              model: "z-ai/glm-5.3-flash",
+              rateModel: "zai/glm-5.3-flash",
+              reportedCostUsd: null,
+              totals: {
+                uncachedInputTokens: 20,
+                cachedInputTokens: 0,
+                cacheCreationTokens: 0,
+                outputTokens: 5,
+                reasoningTokens: 0,
+              },
+            },
+            {
+              dedupeKey: "opencode:msg-paid-zero-tokens",
+              model: "claude-sonnet-4-5",
+              rateModel: undefined,
+              reportedCostUsd: 0.05,
+              totals: {
+                uncachedInputTokens: 0,
+                cachedInputTokens: 0,
+                cacheCreationTokens: 0,
+                outputTokens: 0,
+                reasoningTokens: 0,
+              },
+            },
+          ],
+        );
+
+        // Corrupt database errors inside the worker must still surface as read errors.
+        yield* fileSystem.writeFileString(dbPath, "not a sqlite database".repeat(200));
+        const corrupt = yield* readOpenCodeUsage(dir, 0);
+        assert.isTrue(corrupt.error);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

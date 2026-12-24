@@ -156,4 +156,11 @@ export type ProviderUsageReader<Config, R> =
       ) => Effect.Effect<ReadonlyArray<ProviderUsageScan>, UsageReadError, R>;
       /** Flushes any debounced disk cache associated with this scan reader. */
       readonly awaitPersisted?: (stateDir: string) => Effect.Effect<void, never, R>;
+      /** Pre-loads this scan reader's persisted disk cache before an exact follow-up scan. */
+      readonly warmCache?: (stateDir: string) => Effect.Effect<void, never, R>;
+      /**
+       * Whether files returned within a single directory (`"dir"`) or across all directories
+       * (`"global"`) already have mutually unique `dedupeKey` values.
+       */
+      readonly dedupeScope?: "dir" | "global";
     });

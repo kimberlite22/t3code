@@ -10,7 +10,12 @@ import type {
 } from "@t3tools/contracts";
 
 import { EMPTY_TOTALS, type UsageRecord } from "@t3tools/provider-core/server/usage";
-import { lookupRate, priceUsageWithCacheSavings, type RateTable } from "./usagePricing.ts";
+import {
+  accumulateUsagePricing,
+  lookupRate,
+  type MutableCategoryCost,
+  type RateTable,
+} from "./usagePricing.ts";
 
 // en-CA gives ISO-ordered parts in the requested zone; Date getters are host-local.
 function makeDayFormatter(timeZone: string): (timestampMs: number) => string | null {
@@ -103,7 +108,7 @@ interface MutableBucket {
   costUsd: number;
   cacheSavingsUsd: number;
   pricedCachedInputTokens: number;
-  categoryCostUsd: UsageCategoryCost | null;
+  categoryCostUsd: MutableCategoryCost | null;
   fastCostUsd: number;
   ultrafastCostUsd: number;
   speedPremiumUsd: number;
@@ -342,45 +347,14 @@ function accumulateRecord(
   rates: RateTable,
   priceOverrides?: RateTable,
 ): void {
-  const priced = priceUsageWithCacheSavings(rates, record, priceOverrides);
-
   const totals = bucket.totals;
   totals.uncachedInputTokens += record.totals.uncachedInputTokens;
   totals.cachedInputTokens += record.totals.cachedInputTokens;
   totals.cacheCreationTokens += record.totals.cacheCreationTokens;
   totals.outputTokens += record.totals.outputTokens;
   totals.reasoningTokens += record.totals.reasoningTokens;
-  bucket.costUsd += priced.costUsd;
-  if (priced.categoryCostUsd !== null) {
-    const sum = bucket.categoryCostUsd;
-    const add = priced.categoryCostUsd;
-    bucket.categoryCostUsd =
-      sum === null
-        ? add
-        : {
-            input: sum.input + add.input,
-            cacheRead: sum.cacheRead + add.cacheRead,
-            cacheWrite: sum.cacheWrite + add.cacheWrite,
-            output: sum.output + add.output,
-          };
-  }
-  if (record.speed === "fast") bucket.fastCostUsd += priced.costUsd;
-  if (record.speed === "ultrafast") bucket.ultrafastCostUsd += priced.costUsd;
-  bucket.speedPremiumUsd += priced.speedPremiumUsd;
-  if (priced.cacheSavingsUsd !== null) {
-    bucket.cacheSavingsUsd += priced.cacheSavingsUsd;
-    bucket.pricedCachedInputTokens += record.totals.cachedInputTokens;
-  }
   bucket.records += 1;
-  if (priced.costSource === "unpriced") {
-    bucket.unpricedRecords += 1;
-    bucket.unpricedTokens +=
-      record.totals.uncachedInputTokens +
-      record.totals.cachedInputTokens +
-      record.totals.cacheCreationTokens +
-      record.totals.outputTokens;
-  }
-  if (priced.costSource === "providerReported") bucket.providerReportedRecords += 1;
+  accumulateUsagePricing(bucket, rates, record, priceOverrides);
 }
 
 export interface AggregateResult {
@@ -551,15 +525,19 @@ export class UsageAggregator {
     if (entry.categoryCostUsd !== null) {
       const sum = bucket.categoryCostUsd;
       const add = entry.categoryCostUsd;
-      bucket.categoryCostUsd =
-        sum === null
-          ? add
-          : {
-              input: sum.input + add.input,
-              cacheRead: sum.cacheRead + add.cacheRead,
-              cacheWrite: sum.cacheWrite + add.cacheWrite,
-              output: sum.output + add.output,
-            };
+      if (sum === null) {
+        bucket.categoryCostUsd = {
+          input: add.input,
+          cacheRead: add.cacheRead,
+          cacheWrite: add.cacheWrite,
+          output: add.output,
+        };
+      } else {
+        sum.input += add.input;
+        sum.cacheRead += add.cacheRead;
+        sum.cacheWrite += add.cacheWrite;
+        sum.output += add.output;
+      }
     }
     bucket.fastCostUsd += entry.fastCostUsd;
     bucket.ultrafastCostUsd += entry.ultrafastCostUsd;
