@@ -267,7 +267,9 @@ export function worktreeUsedByOtherThread(
     (other) =>
       other.id !== threadId &&
       other.settledOverride !== "settled" &&
-      (other.lineage.parentThreadId === null || !ids.has(other.lineage.parentThreadId)),
+      (other.lineage.swarmPeer === true ||
+        other.lineage.parentThreadId === null ||
+        !ids.has(other.lineage.parentThreadId)),
   );
 }
 

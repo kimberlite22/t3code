@@ -827,7 +827,7 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
     actor: Actor,
     input: SwarmManage,
   ) {
-    const { name, brief, workspace = "worktree", inheritFrom } = input;
+    const { name, brief, workspace = "inherit", inheritFrom } = input;
     const claim = `${id}/${name}`;
     const { s, who, roster } = yield* authorize(id, actor, "add");
     if (
@@ -843,7 +843,15 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
     if (inheritFrom && (!from || workspace !== "inherit"))
       return yield* invalid("inheritFrom requires an existing peer and workspace inherit.");
     joining.set(claim, id);
-    return { s, who, from, scope: actor, task: { ...input, name, brief }, workspace, claim };
+    return {
+      s,
+      who,
+      from,
+      scope: actor,
+      task: { ...input, name, brief, workspace },
+      workspace,
+      claim,
+    };
   });
   const add = (id: string, actor: Actor, input: SwarmManage) =>
     Effect.acquireUseRelease(lock(id)(reserve(id, actor, input)), join, ({ claim }) =>
@@ -981,7 +989,7 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
       return {
         stranded,
         notice:
-          "All worktrees retained. force: true stops working peers and deletes dirty worktrees. Local branches remain.",
+          "All worktrees retained. force: true stops working peers and deletes dirty worktrees. Unmerged local branches remain.",
       };
     const summary = yield* details(id);
     // Each write starts from the stored peer, because its turn can end while the host works.

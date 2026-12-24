@@ -279,7 +279,8 @@ function worktreeOwner<T extends Pick<OrchestrationV2ThreadShell, "id" | "lineag
       if (
         seen.has(current.id) ||
         (current.lineage.relationshipToParent !== "subagent" &&
-          current.lineage.sideChat !== true) ||
+          current.lineage.sideChat !== true &&
+          current.lineage.swarmPeer !== true) ||
         current.lineage.rootThreadId !== owner.lineage.rootThreadId
       )
         return undefined;
