@@ -140,7 +140,6 @@ interface CachedDatabaseSnapshot {
 }
 
 interface CachedRootScan {
-  readonly scanSeq: number;
   readonly scannedAtMs: number;
   readonly coveredSinceMs: number;
   readonly dbStamps: ReadonlyMap<string, string>;
@@ -2020,9 +2019,8 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
       }
     }
   }
-  const previousSeq = latestRootScanSeq.get(root) ?? 0;
   // A kept root would answer the next cached read as ok, hiding this failure.
-  if (error && scanSeq >= previousSeq) {
+  if (error && scanSeq > (latestRootScanSeq.get(root) ?? 0)) {
     latestRootScanSeq.set(root, scanSeq);
     rootScanCache.delete(root);
   }
@@ -2030,35 +2028,38 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
     yield* schedulePersistForStateDir(options.stateDir);
   }
   const result = { files, missing: !found && !error, error };
-  if (!error && scanSeq >= previousSeq) {
+  if (!error) {
     const scannedAtMs = yield* Clock.currentTimeMillis;
-    const previousRoot = rootScanCache.get(root);
-    const sameDbStamps =
-      previousRoot !== undefined &&
-      previousRoot.dbStamps.size === dbStamps.size &&
-      [...dbStamps.entries()].every(
-        ([dbPath, stamp]) => previousRoot.dbStamps.get(dbPath) === stamp,
-      );
-    const keepWider =
-      !snapshotChanged &&
-      sameDbStamps &&
-      files.length === databases.length &&
-      previousRoot !== undefined &&
-      previousRoot.coveredSinceMs < sinceMs &&
-      files.length === previousRoot.files.length &&
-      files.every((file, index) => previousRoot.files[index]?.path === file.path);
-    const coveredSinceMs = keepWider ? previousRoot.coveredSinceMs : sinceMs;
-    const cachedFiles = keepWider ? previousRoot.files : files;
-    latestRootScanSeq.set(root, scanSeq);
-    rootScanCache.set(root, {
-      scanSeq,
-      scannedAtMs,
-      coveredSinceMs,
-      dbStamps: keepWider ? previousRoot.dbStamps : dbStamps,
-      files: cachedFiles,
-      missing: result.missing,
-      error: false,
-    });
+    // Check latestRootScanSeq after all yields so the sequence check and cache update are atomic.
+    if (scanSeq > (latestRootScanSeq.get(root) ?? 0)) {
+      const previousRoot = rootScanCache.get(root);
+      const sameDbStamps =
+        previousRoot !== undefined &&
+        previousRoot.dbStamps.size === dbStamps.size &&
+        [...dbStamps.entries()].every(
+          ([dbPath, stamp]) => previousRoot.dbStamps.get(dbPath) === stamp,
+        );
+      const keepWider =
+        !snapshotChanged &&
+        sameDbStamps &&
+        databases.length > 0 &&
+        files.length === databases.length &&
+        previousRoot !== undefined &&
+        previousRoot.coveredSinceMs < sinceMs &&
+        files.length === previousRoot.files.length &&
+        files.every((file, index) => previousRoot.files[index]?.path === file.path);
+      const coveredSinceMs = keepWider ? previousRoot.coveredSinceMs : sinceMs;
+      const cachedFiles = keepWider ? previousRoot.files : files;
+      latestRootScanSeq.set(root, scanSeq);
+      rootScanCache.set(root, {
+        scannedAtMs,
+        coveredSinceMs,
+        dbStamps: keepWider ? previousRoot.dbStamps : dbStamps,
+        files: cachedFiles,
+        missing: result.missing,
+        error: false,
+      });
+    }
   }
   yield* Effect.annotateCurrentSpan({
     "usage.database_rows": databaseRows,

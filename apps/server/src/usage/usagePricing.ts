@@ -589,8 +589,8 @@ export function accumulateUsagePricing(
     const stdCostUsd =
       totals.uncachedInputTokens * stdRates.inputCostPerToken +
       totals.cachedInputTokens * stdCacheReadPrice +
-      (totals.cacheCreationTokens - oneHour) * stdRates.cacheCreationCostPerToken +
-      oneHour * stdRates.cacheCreation1hCostPerToken +
+      ((totals.cacheCreationTokens - oneHour) * stdRates.cacheCreationCostPerToken +
+        oneHour * stdRates.cacheCreation1hCostPerToken) +
       totals.outputTokens * stdRates.outputCostPerToken;
     premiumUsd = listCostUsd - stdCostUsd;
   }

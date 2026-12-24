@@ -1890,6 +1890,7 @@ export const make = Effect.gen(function* () {
     if (
       !scansFromMemory &&
       !scanReadersCouldReuse &&
+      flattenedScanDirs.length > 0 &&
       !flattenedScanDirs.some(
         (source) =>
           source.refreshing === true || source.status === "partial" || source.status === "failed",
