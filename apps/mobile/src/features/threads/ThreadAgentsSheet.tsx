@@ -57,9 +57,11 @@ import { SUBAGENT_TONE_TEXT_CLASS, SubagentStatusDot } from "./SubagentStatusDot
 import { resolveSubagentRowPresentation } from "./threadAgentsPresentation";
 import { useVisibleElapsedClock } from "./use-visible-second-clock";
 import { useSubagentStop } from "./useSubagentStop";
+import { ThreadSwarmPeers } from "./ThreadSwarmPeers";
 import { MetaSeparator, ThreadWorkflowGroup } from "./ThreadWorkflowGroup";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { useLinkedThreadReach } from "../../state/linkedThread";
+import { useCoordinatedSwarms } from "../../state/swarms";
 
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
 import { useOpenLinkedThreadRead } from "./useOpenLinkedThread";
@@ -275,8 +277,9 @@ export function useThreadHasSubagents(target: AgentsTarget | null): boolean {
       : environmentThreadShells.quietThreadShellAtom(target),
     (shell) => (shell?.runningSubagentCount ?? 0) > 0,
   );
+  const swarms = useCoordinatedSwarms(target);
   if (target === null) return false;
-  if (hasRunningSubagent) return true;
+  if (hasRunningSubagent || swarms.length > 0) return true;
   return hasAnyThreadSubagents({
     currentThreadId: target.threadId,
     projection: subagentsSource,
@@ -335,6 +338,14 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   ];
   const reach = useLinkedThreadReach(target.environmentId, reachSubagents);
   const hasLiveAgent = overview.liveCount > 0;
+  const swarms = useCoordinatedSwarms(target);
+  const workingPeers = swarms.reduce(
+    (total, swarm) =>
+      swarm.status === "active"
+        ? total + swarm.peers.filter((peer) => peer.state === "working").length
+        : total,
+    0,
+  );
 
   const openChildThread = (child: SubagentThreadTarget, title: string | null = null) => {
     void Haptics.selectionAsync();
@@ -409,10 +420,21 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
       renderScrollComponent={NativeScrollView}
       nestedScrollEnabled
       data={listItems}
+      ListHeaderComponent={
+        swarms.length === 0 ? null : (
+          <ThreadSwarmPeers
+            environmentId={target.environmentId}
+            swarms={swarms}
+            onOpen={openChildThread}
+          />
+        )
+      }
       ListEmptyComponent={
-        <Text className="pt-6 text-center text-sm text-foreground-muted">
-          <T>No agents yet</T>
-        </Text>
+        swarms.length > 0 ? null : (
+          <Text className="pt-6 text-center text-sm text-foreground-muted">
+            <T>No agents yet</T>
+          </Text>
+        )
       }
       extraData={{ tree, selectedPhaseByWorkflow }}
       keyExtractor={(item) => item.key}
@@ -475,10 +497,11 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
     />
   );
 
-  const count = overview.liveCount;
-  const subtitle = hasLiveAgent
-    ? gt`${plural({ count }, { one: part`${{ count }} running`, other: part`${{ count }} running` })}`
-    : undefined;
+  const count = overview.liveCount + workingPeers;
+  const subtitle =
+    count > 0
+      ? gt`${plural({ count }, { one: part`${{ count }} running`, other: part`${{ count }} running` })}`
+      : undefined;
 
   if (isInspector) {
     return (

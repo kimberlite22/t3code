@@ -190,6 +190,17 @@ describe("omitIdleSubagentShells", () => {
       ...overrides,
     });
 
+  const peer = (id: string, overrides: Partial<OrchestrationV2ThreadShell> = {}) =>
+    row(id, null, {
+      lineage: {
+        parentThreadId: ThreadId.make("root"),
+        relationshipToParent: null,
+        rootThreadId: ThreadId.make("root"),
+        swarmPeer: true,
+      },
+      ...overrides,
+    });
+
   it("drops idle children and dormant chains but keeps live ones and the chains above them", () => {
     const threads = [
       row("root", null),
@@ -212,6 +223,11 @@ describe("omitIdleSubagentShells", () => {
       // Nothing below it is live, so the whole chain waits for a wake to send it.
       row("dormant", "root"),
       row("dormant-child", "dormant"),
+      peer("peer-idle"),
+      peer("peer-live", { activityRunStatus: "running" }),
+      // An idle peer stays while a subagent of its own is live.
+      peer("peer-parent"),
+      row("peer-child", "peer-parent", { activityRunStatus: "running" }),
     ];
     expect(omitIdleSubagentShells(threads).map((thread) => thread.id)).toEqual([
       "root",
@@ -221,6 +237,9 @@ describe("omitIdleSubagentShells", () => {
       "background",
       "middle",
       "grandchild",
+      "peer-live",
+      "peer-parent",
+      "peer-child",
     ]);
   });
 });

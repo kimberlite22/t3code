@@ -23,6 +23,7 @@ import { HttpBody, HttpClient, HttpClientRequest, HttpClientResponse } from "eff
 import { PeerLinks } from "./PeerLinks.ts";
 import { PeerMcpClient } from "./PeerMcpClient.ts";
 import { invalid, SwarmReply, type Host } from "../orchestration-v2/SwarmEngine.ts";
+import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
 import { branchName, type makeLocalHost } from "../orchestration-v2/SwarmHost.ts";
 import { assertTargetWithinLimits } from "../mcp/threadAccess.ts";
 
@@ -39,7 +40,7 @@ export type SwarmRequest = typeof Pending.Type;
 const Request = Schema.Struct({
   swarm: Swarm,
   peer: SwarmPeer,
-  operation: Schema.Literals(["watch", "inspect", "remove", "snapshot"]),
+  operation: Schema.Literals(["watch", "inspect", "remove", "snapshot", "archive"]),
   force: Schema.optional(Schema.Boolean),
   reply: Schema.optional(SwarmReply),
 });
@@ -50,9 +51,15 @@ const Snapshot = Schema.Struct({
   tokens: SwarmPeer.fields.tokens,
   quota: SwarmPeer.fields.quota,
   busy: Schema.Boolean,
+  // Machines from before runBusy was split from peerBusy send none.
+  runBusy: Schema.optional(Schema.Boolean),
   failure: Schema.NullOr(Schema.String),
   runId: Schema.NullOr(Schema.String),
+  // Machines from before posts were matched to the running turn send none.
+  activeRunId: Schema.optional(Schema.NullOr(Schema.String)),
   updatedAt: Schema.Number,
+  // Machines from before peers reported their final reply send none.
+  latestAssistantText: Schema.optional(Schema.NullOr(Schema.String)),
 });
 const response = HttpClientResponse.schemaBodyJson(
   Schema.Struct({
@@ -113,12 +120,28 @@ export const makeBridge = Effect.fn("SwarmLink.make")(function* (local: Local) {
     const { swarm, peer, reply, operation, force } = yield* decode(body).pipe(
       Effect.mapError(() => invalid("Invalid link request.")),
     );
-    const t = yield* local.shell(peer.threadId);
-    if (
-      t.linkOrigin?.sessionId !== sessionId ||
-      peer.environmentId !== local.here ||
-      peer.swarmId !== swarm.swarmId
-    )
+    if (peer.environmentId !== local.here || peer.swarmId !== swarm.swarmId)
+      return yield* invalid("This thread does not belong to this link.");
+    // A deleted peer still answers for its worktree, so its swarm can settle.
+    const t = yield* local.stored(peer.threadId);
+    if (!t) {
+      if (operation === "snapshot") return { snapshot: yield* local.snapshot(peer.threadId) };
+      if (operation === "archive") return {};
+      // The path is the caller's word alone, so nothing at it is read.
+      if (operation === "inspect")
+        return {
+          check: {
+            name: peer.name,
+            worktreePath: null,
+            branch: peer.branch,
+            working: false,
+            dirty: false,
+            unmerged: false,
+          },
+        };
+      return yield* invalid("Swarm thread is missing.");
+    }
+    if (t.linkOrigin?.sessionId !== sessionId)
       return yield* invalid("This thread does not belong to this link.");
     yield* assertTargetWithinLimits({ runtimeMode: access, interactionMode: "default" }, t);
     const s = { ...swarm, projectId: t.projectId };
@@ -141,7 +164,17 @@ export const makeBridge = Effect.fn("SwarmLink.make")(function* (local: Local) {
       yield* local.remove(s, p, force === true);
       return {};
     }
+    if (operation === "archive") {
+      yield* local.archiveThread(t.id).pipe(
+        Effect.provideService(DispatchModeLimit, {
+          runtimeMode: access,
+          interactionMode: "default",
+        }),
+      );
+      return {};
+    }
     if (operation === "snapshot") return { snapshot: yield* local.snapshot(t.id) };
+    if (t.deletedAt !== null) return yield* invalid("Swarm thread is missing.");
     const entry = reply && pending.get(t.id)?.get(reply.id);
     if (reply && entry) {
       yield* Effect.uninterruptible(
@@ -209,12 +242,24 @@ export const makeBridge = Effect.fn("SwarmLink.make")(function* (local: Local) {
     snapshot: Effect.fn("SwarmLink.snapshot")(function* (swarm, peer) {
       if (peer.environmentId === local.here) return yield* local.snapshot(peer.threadId);
       const { snapshot } = yield* exchange({ operation: "snapshot", swarm, peer });
-      return snapshot ?? (yield* invalid("No linked snapshot."));
+      if (!snapshot) return yield* invalid("No linked snapshot.");
+      return {
+        ...snapshot,
+        runBusy: snapshot.runBusy ?? snapshot.busy,
+        activeRunId: snapshot.activeRunId ?? null,
+        latestAssistantText: snapshot.latestAssistantText ?? null,
+      };
     }),
     isBusy: (s, p) =>
       !p || p.environmentId === local.here
         ? local.isBusy(s, p)
-        : host.snapshot(s, p).pipe(Effect.map((snapshot) => snapshot.busy)),
+        : host.snapshot(s, p).pipe(Effect.map((snapshot) => snapshot.runBusy ?? snapshot.busy)),
+    activeRun: (s, p) =>
+      p.environmentId === local.here
+        ? local.activeRun(s, p)
+        : host
+            .snapshot(s, p)
+            .pipe(Effect.map((snapshot) => snapshot.activeRunId ?? snapshot.runId)),
     send: (s, p, text, key, mode) =>
       !p || p.environmentId === local.here
         ? local.send(s, p, text, key, mode)
@@ -238,6 +283,10 @@ export const makeBridge = Effect.fn("SwarmLink.make")(function* (local: Local) {
       peer.environmentId === local.here
         ? local.remove(swarm, peer, force)
         : exchange({ operation: "remove", swarm, peer, force }).pipe(Effect.asVoid),
+    archive: (swarm, peer) =>
+      peer.environmentId === local.here
+        ? local.archive(swarm, peer)
+        : exchange({ operation: "archive", swarm, peer }).pipe(Effect.asVoid),
   };
   const invalidReply = () => invalid("Invalid swarm owner reply.");
   return {

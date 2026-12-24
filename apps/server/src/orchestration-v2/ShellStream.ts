@@ -232,6 +232,10 @@ interface ShellTrimFacts {
 
 const NEWEST_SETTLED_KEPT = 25;
 
+/** Subagents and swarm peers run for the thread above them, so only a live one keeps its row. */
+export const isAgentChildLineage = (lineage: OrchestrationV2ThreadShell["lineage"]) =>
+  lineage.relationshipToParent === "subagent" || lineage.swarmPeer === true;
+
 function shellTrimFacts(rows: ReadonlyArray<ShellTrimRow>): ShellTrimFacts {
   const subagentParentIds = new Set<string>();
   const subagentThreadIds = new Set<string>();
@@ -239,7 +243,7 @@ function shellTrimFacts(rows: ReadonlyArray<ShellTrimRow>): ShellTrimFacts {
   const settledTimes: Array<number> = [];
   for (const row of rows) {
     if (row.hasRemoteTasks === true) remoteTaskParentIds.add(row.id);
-    if (row.lineage.relationshipToParent === "subagent") {
+    if (isAgentChildLineage(row.lineage)) {
       subagentThreadIds.add(row.id);
       if (row.lineage.parentThreadId) subagentParentIds.add(row.lineage.parentThreadId);
     } else if (
@@ -262,7 +266,7 @@ function shellTrimFacts(rows: ReadonlyArray<ShellTrimRow>): ShellTrimFacts {
     ) {
       counts.set(row.projectId, (counts.get(row.projectId) ?? 0) + 1);
     }
-    if (row.lineage.relationshipToParent === "subagent" && subagentParentIds.has(row.id)) {
+    if (isAgentChildLineage(row.lineage) && subagentParentIds.has(row.id)) {
       if (row.lineage.parentThreadId) nestedSubagentAncestorIds.add(row.lineage.parentThreadId);
       nestedSubagentAncestorIds.add(row.lineage.rootThreadId);
     }
@@ -287,10 +291,10 @@ function subagentChainIds<Row extends Pick<OrchestrationV2ThreadShell, "id" | "l
   let byId: Map<string, Row> | undefined;
   const kept = new Set<string>();
   for (const row of rows) {
-    if (row.lineage.relationshipToParent !== "subagent" || !keep(row)) continue;
+    if (!isAgentChildLineage(row.lineage) || !keep(row)) continue;
     byId ??= new Map(rows.map((row) => [row.id, row]));
     let current: Row | undefined = row;
-    while (current?.lineage.relationshipToParent === "subagent" && !kept.has(current.id)) {
+    while (current && isAgentChildLineage(current.lineage) && !kept.has(current.id)) {
       kept.add(current.id);
       const parentId: string | null = current.lineage.parentThreadId;
       current = parentId === null ? undefined : byId.get(parentId);
@@ -319,9 +323,7 @@ function omitIdleSubagentShellsWith(
     threads,
     (thread) => isLiveSubagentShell(thread) || facts.remoteTaskParentIds.has(thread.id),
   );
-  return threads.filter(
-    (thread) => thread.lineage.relationshipToParent !== "subagent" || kept.has(thread.id),
-  );
+  return threads.filter((thread) => !isAgentChildLineage(thread.lineage) || kept.has(thread.id));
 }
 
 function omitOlderSettledShellsWith(
@@ -433,7 +435,7 @@ function selectSubscriberThreads(
   );
   const beforeMs = facts.olderSettledBeforeMs;
   const ids = index.flatMap((entry) =>
-    entry.lineage.relationshipToParent === "subagent"
+    isAgentChildLineage(entry.lineage)
       ? keptSubagentIds.has(entry.id)
         ? [entry.id]
         : []
@@ -623,7 +625,7 @@ export function shouldPublishShellApplicationEvent(
   if ("aggregateKind" in stored) return true;
   const { event } = stored;
   if (event.type === "thread.created") {
-    if (event.payload.lineage.relationshipToParent === "subagent") {
+    if (isAgentChildLineage(event.payload.lineage)) {
       subagentThreadIds.add(event.threadId);
     }
     return true;

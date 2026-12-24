@@ -8,6 +8,7 @@ import type {
 
 import { markdownText } from "./state/subagentDisplay.ts";
 import { subagentRequest } from "./state/threadShell.ts";
+import { subagentThreadTarget, type SubagentThreadTarget } from "./state/threadSubagents.ts";
 
 /** The name a swarm's messages give the thread that started it, and the person using the app. */
 export const SWARM_COORDINATOR = "coordinator";
@@ -53,6 +54,44 @@ export type SwarmAgentState =
   | "failed"
   | "stopped"
   | "finished";
+
+export type SwarmAgentTone = "working" | "stopped" | "failed" | "completed";
+
+export const SWARM_AGENT_TONE: Readonly<Record<SwarmAgentState, SwarmAgentTone>> = {
+  approval: "working",
+  input: "working",
+  working: "working",
+  waiting: "stopped",
+  failed: "failed",
+  stopped: "stopped",
+  finished: "completed",
+};
+
+/** Thread target for opening a swarm peer's transcript from its coordinator's environment. */
+export function swarmPeerThreadTarget(
+  peer: Pick<SwarmPeer, "environmentId" | "threadId">,
+  coordinatorEnvironmentId: EnvironmentId,
+  runsOn: string | null,
+  ownConnection: Parameters<typeof subagentThreadTarget>[2],
+  isLinked: Parameters<typeof subagentThreadTarget>[3],
+): SubagentThreadTarget | null {
+  const remotePeer = peer.environmentId !== coordinatorEnvironmentId;
+  return subagentThreadTarget(
+    remotePeer
+      ? {
+          childThreadId: null,
+          remoteChild: {
+            environmentId: peer.environmentId,
+            threadId: peer.threadId,
+            label: runsOn ?? peer.environmentId,
+          },
+        }
+      : { childThreadId: peer.threadId },
+    coordinatorEnvironmentId,
+    ownConnection,
+    isLinked,
+  );
+}
 
 /** `shell` is the agent's own thread where this client lists it, which knows what it asks for. */
 export function swarmAgentState(

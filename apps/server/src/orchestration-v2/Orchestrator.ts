@@ -2312,7 +2312,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   );
 
   /**
-   * Deleting a thread also takes its side chats and the subagents working for it, nested ones too.
+   * Deleting a thread also takes its side chats and the subagents and swarm peers working for it,
+   * nested ones too.
    * Found by lineage, not the parent's subagent records, which a provider can report after the
    * child. Parents come before their children.
    */
@@ -4820,6 +4821,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (yield* serverSettings.getSettings.pipe(Effect.orDie)).threadGroupsEnabled
         ? command.group
         : undefined;
+    const { swarm } = command;
+    // A linked peer's coordinator is a thread of another environment, so it has no parent here.
+    // `linkOrigin` cannot tell: a coordinator a link started passes its own to its local peers.
+    const coordinatorThreadId =
+      swarm === undefined || command.delegatedFrom !== undefined ? null : swarm.coordinatorThreadId;
+    const coordinator =
+      coordinatorThreadId === null ? null : yield* findThread(coordinatorThreadId);
     const thread: OrchestrationV2AppThread = {
       createdBy: command.createdBy,
       creationSource: command.creationSource,
@@ -4855,11 +4863,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? {}
         : { delegatedFrom: command.delegatedFrom }),
       ...(command.workflowRun === undefined ? {} : { workflowRun: command.workflowRun }),
+      ...(swarm === undefined ? {} : { swarm }),
       lineage: {
-        parentThreadId: null,
+        parentThreadId: coordinatorThreadId,
         relationshipToParent: null,
-        rootThreadId: command.threadId,
+        rootThreadId: coordinator?.lineage.rootThreadId ?? coordinatorThreadId ?? command.threadId,
         ...(command.workflowRun === undefined ? {} : { workflowStep: true }),
+        ...(swarm === undefined ? {} : { swarmPeer: true }),
       },
       forkedFrom: null,
       createdAt: now,

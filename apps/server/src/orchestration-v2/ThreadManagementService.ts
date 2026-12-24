@@ -112,6 +112,7 @@ export function withCreationProvenance(
         initialMessage: _initialMessage,
         reviewPullRequest: _reviewPullRequest,
         workflowRun: _workflowRun,
+        swarm: _swarm,
         ...rest
       } = command;
       return { ...rest, ...provenance };

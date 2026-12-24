@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  type OrchestrationV2AppThreadLineage,
   type OrchestrationV2ArchivedShellSnapshot,
   type ScopedThreadRef,
   type ThreadId,
@@ -98,9 +99,12 @@ export function createArchivedThreadSnapshotsAtomFamily<E>(options: {
       );
       // Unarchiving is not a shell removal, so this page is not refetched when another client
       // unarchives a thread; the thread is live again and no longer belongs here.
-      const shown = (environmentId: EnvironmentId, thread: { readonly id: ThreadId }) => {
+      const shown = (
+        environmentId: EnvironmentId,
+        thread: { readonly id: ThreadId; readonly lineage: OrchestrationV2AppThreadLineage },
+      ) => {
         const key = threadKey({ environmentId, threadId: thread.id });
-        return !hidden.has(key) && !live.has(key);
+        return thread.lineage.swarmPeer !== true && !hidden.has(key) && !live.has(key);
       };
       if (
         snapshots.every(({ environmentId, snapshot }) =>

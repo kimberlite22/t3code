@@ -78,6 +78,7 @@ const thread = (
     readonly subagentOf?: ThreadId;
     readonly sideChatOf?: ThreadId;
     readonly workflowStep?: boolean;
+    readonly swarmPeer?: boolean;
     readonly delegatedFrom?: {
       readonly environmentId: EnvironmentId;
       readonly threadId: ThreadId;
@@ -143,6 +144,7 @@ const thread = (
             relationshipToParent: null,
             rootThreadId: threadId,
             ...(overrides.workflowStep === true ? { workflowStep: true } : {}),
+            ...(overrides.swarmPeer === true ? { swarmPeer: true } : {}),
           },
     forkedFrom: null,
     createdAt: at(0),
@@ -447,6 +449,7 @@ it.layer(layerTest)("ThreadSearch", (it) => {
         const listed = ThreadId.make("thread:listed-pelican");
         const delegate = ThreadId.make("thread:delegate-pelican");
         const workflow = ThreadId.make("thread:workflow-pelican");
+        const peer = ThreadId.make("thread:peer-pelican");
         const departed = ThreadId.make("thread:departed-pelican");
         yield* createProject(project);
         yield* Effect.forEach(
@@ -464,6 +467,8 @@ it.layer(layerTest)("ThreadSearch", (it) => {
             message(delegate, "delegate-pelican", "assistant", "pelican payload ready"),
             thread(workflow, project, { title: "Pelican step", workflowStep: true }),
             message(workflow, "workflow-pelican", "assistant", "pelican payload ready"),
+            thread(peer, project, { title: "Pelican peer", swarmPeer: true }),
+            message(peer, "peer-pelican", "assistant", "pelican payload ready"),
             thread(departed, project, { title: "Pelican rollout", departed: true }),
             message(departed, "departed-pelican", "assistant", "pelican payload ready"),
           ],

@@ -207,6 +207,31 @@ describe("threadRoutes", () => {
     },
   );
 
+  it("keeps an archived swarm peer ready to open from its detail", () => {
+    const projection = makeThreadProjectionFixture();
+    const archivedAt = DateTime.makeUnsafe("2026-01-02T00:00:00Z");
+    expect(
+      resolveThreadRouteRenderState({
+        bootstrapComplete: isThreadRouteSnapshotAuthoritative("live"),
+        serverThreadExists: false,
+        serverThreadDeleted: false,
+        draftThreadExists: false,
+        unlistedThreadDetail: {
+          ...EMPTY_ENVIRONMENT_THREAD_STATE,
+          status: "live",
+          data: Option.some({
+            ...projection,
+            thread: {
+              ...projection.thread,
+              archivedAt,
+              lineage: { ...projection.thread.lineage, swarmPeer: true },
+            },
+          }),
+        },
+      }),
+    ).toBe("ready");
+  });
+
   it("waits for the live shell before redirecting a deleted thread", () => {
     expect(
       resolveThreadRouteRenderState({

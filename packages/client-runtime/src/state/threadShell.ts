@@ -58,6 +58,10 @@ const EMPTY_THREAD_REFS_BY_PROJECT: ReadonlyMap<
   ReadonlyArray<ScopedThreadRef>
 > = new Map();
 
+const localSwarmCoordinatorId = (
+  thread: Pick<OrchestrationV2ThreadShell, "lineage">,
+): ThreadId | null => (thread.lineage.swarmPeer === true ? thread.lineage.parentThreadId : null);
+
 // An async question outlives the subagent's run, but once that run ends the
 // parent is no longer waiting on the answer, so it stops counting as input.
 // The activity run stays set when a follow-up is queued behind a blocked run;
@@ -140,8 +144,7 @@ export function resolveListedAncestorThreadRef(
   let thread = findThread(current);
   while (thread !== undefined) {
     let parent: ScopedThreadRef;
-    if (!isListedThreadLineage(thread.lineage)) {
-      if (thread.lineage.parentThreadId === null) return ref;
+    if (!isListedThreadLineage(thread.lineage) && thread.lineage.parentThreadId !== null) {
       parent = { environmentId: thread.environmentId, threadId: thread.lineage.parentThreadId };
     } else if (thread.delegatedFrom != null) {
       parent = {
@@ -150,6 +153,8 @@ export function resolveListedAncestorThreadRef(
       };
       // Mirrors delegatedUnderParent: a task whose parent is not listed keeps its own row.
       if (findThread(parent)?.archivedAt !== null) return current;
+    } else if (!isListedThreadLineage(thread.lineage)) {
+      return ref;
     } else {
       return current;
     }
@@ -175,7 +180,9 @@ const waitsOnUser = (thread: OrchestrationV2ThreadShell) =>
     subagents ask on their parent, so they are skipped. */
 export function subagentRequest(thread: OrchestrationV2ThreadShell): PendingSubagentRequest | null {
   if (
-    (thread.lineage.relationshipToParent !== "subagent" && thread.delegatedFrom === undefined) ||
+    (thread.lineage.relationshipToParent !== "subagent" &&
+      thread.lineage.swarmPeer !== true &&
+      thread.delegatedFrom === undefined) ||
     isProviderNativeSubagentThread(thread)
   ) {
     return null;
@@ -247,14 +254,22 @@ export function pendingSubagentRequestsByThread(
     (byId ??= new Map(threads.map((thread) => [thread.id, thread] as const))).get(threadId);
   const flag = (firstParentId: ThreadId | null, request: RolledUpRequest, seen: Set<ThreadId>) => {
     let parentId = firstParentId;
+    let currentRequest = request;
     while (parentId !== null && !seen.has(parentId)) {
       seen.add(parentId);
       const parent = threadOf(parentId);
       // A live coordinator can answer child questions; an idle one needs the user.
-      if (request === "user_input" && (parent === undefined || isChildRunLive(parent))) return;
-      requests.set(parentId, stronger(requests.get(parentId), request));
+      if (currentRequest === "user_input" && (parent === undefined || isChildRunLive(parent)))
+        return;
+      requests.set(parentId, stronger(requests.get(parentId), currentRequest));
+      // A coordinator cannot answer its swarm agents' questions, so they need the user.
+      if (parent?.lineage.swarmPeer === true && currentRequest === "user_input") {
+        currentRequest = "user_only_input";
+      }
       parentId =
-        parent?.lineage.relationshipToParent === "subagent" || parent?.lineage.sideChat === true
+        parent?.lineage.relationshipToParent === "subagent" ||
+        parent?.lineage.sideChat === true ||
+        parent?.lineage.swarmPeer === true
           ? parent.lineage.parentThreadId
           : null;
     }
@@ -265,6 +280,18 @@ export function pendingSubagentRequestsByThread(
       const request = sideChatRequest(child);
       if (parentId !== null && request !== null) {
         requests.set(parentId, stronger(requests.get(parentId), request));
+      }
+      continue;
+    }
+    if (child.lineage.swarmPeer === true) {
+      const request = rolledUpRequest(child, subagentRequest(child));
+      if (parentId !== null && request !== null) {
+        flag(
+          parentId,
+          // A coordinator cannot answer its agents' questions, so they need the user.
+          request === "user_input" ? "user_only_input" : request,
+          new Set([child.id]),
+        );
       }
       continue;
     }
@@ -603,7 +630,13 @@ export function createEnvironmentThreadShellAtoms(input: {
       if (swarmPeers.size > 0) {
         threads = threads.map((thread) => {
           const coordinator = swarmPeers.get(thread.id);
-          if (coordinator === undefined || thread.delegatedFrom != null) return thread;
+          if (
+            coordinator === undefined ||
+            thread.delegatedFrom != null ||
+            localSwarmCoordinatorId(thread) !== null
+          ) {
+            return thread;
+          }
           let copy = swarmPeerCopies.get(thread);
           if (copy?.delegatedFrom !== coordinator) {
             copy = { ...thread, delegatedFrom: coordinator };
@@ -627,7 +660,12 @@ export function createEnvironmentThreadShellAtoms(input: {
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
       if (get(input.connectionPhaseAtom(environmentId)) !== "connected") continue;
       for (const thread of get(environmentThreadsAtom(environmentId))) {
-        const parent = thread.delegatedFrom;
+        const localCoordinatorId = localSwarmCoordinatorId(thread);
+        const parent =
+          thread.delegatedFrom ??
+          (localCoordinatorId !== null
+            ? { environmentId, threadId: localCoordinatorId }
+            : undefined);
         if (parent && thread.archivedAt === null && delegatedChildIsWorking(thread)) {
           next ??= new Set();
           next.add(threadKey(parent));
@@ -794,10 +832,13 @@ export function createEnvironmentThreadShellAtoms(input: {
       const next = new Map(flags);
       for (const [environmentId, tasks] of tasksByDelegator) {
         const delegated = tasks.flatMap(({ runsIn, thread, parentThreadId }) => {
-          const request = stronger(
+          const isSwarm =
+            thread.lineage.swarmPeer === true || get(swarmPeersAtom(runsIn)).has(thread.id);
+          const raw = stronger(
             requestsOf(runsIn).get(thread.id),
             rolledUpRequest(thread, subagentRequest(thread)),
           );
+          const request = isSwarm && raw === "user_input" ? "user_only_input" : raw;
           return request === null ? [] : [{ parentThreadId, request }];
         });
         if (delegated.length === 0) continue;
@@ -1021,7 +1062,9 @@ export function createEnvironmentThreadShellAtoms(input: {
         const parent = thread.lineage.parentThreadId;
         if (
           parent !== null &&
-          (thread.lineage.relationshipToParent === "subagent" || thread.lineage.sideChat === true)
+          (thread.lineage.relationshipToParent === "subagent" ||
+            thread.lineage.sideChat === true ||
+            thread.lineage.swarmPeer === true)
         ) {
           addChild({ environmentId, threadId: parent }, environmentId, thread);
         } else if (thread.delegatedFrom !== undefined) {
@@ -1394,7 +1437,7 @@ export function createEnvironmentThreadShellAtoms(input: {
       const next = new Map<ThreadId, OrchestrationV2ThreadShell[]>();
       for (const thread of get(quietThreads)) {
         if (thread.lineage.relationshipToParent !== "subagent") continue;
-        if (thread.lineage.sideChat === true) continue;
+        if (thread.lineage.sideChat === true || thread.lineage.swarmPeer === true) continue;
         const parentId = thread.lineage.parentThreadId;
         if (parentId === null || parentId === thread.id) continue;
         const existing = next.get(parentId);

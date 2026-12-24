@@ -127,12 +127,14 @@ export function reopenedThreadOutcome(input: {
   readonly thread: {
     readonly archivedAt: string | null;
     readonly deletedAt: string | null;
+    readonly lineage?: { readonly swarmPeer?: boolean | undefined };
   } | null;
 }): "keep" | "wait" | "close" {
   const gone =
     input.thread === null
       ? input.detailStatus === "deleted"
-      : input.thread.archivedAt !== null || input.thread.deletedAt !== null;
+      : (input.thread.archivedAt !== null && input.thread.lineage?.swarmPeer !== true) ||
+        input.thread.deletedAt !== null;
   if (!input.alone) return "keep";
   if (input.removed) return "close";
   if (!gone) return "keep";

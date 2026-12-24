@@ -3048,7 +3048,7 @@ const writeHtmlRenderRun = Effect.fn("test.writeHtmlRenderRun")(function* (input
 });
 
 it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
-  it.effect("deleting a thread deletes nested and archived subagent threads", () =>
+  it.effect("deleting a thread deletes nested and archived subagent threads and swarm peers", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const eventSink = yield* EventSink.EventSinkV2;
@@ -3056,6 +3056,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const parentId = ThreadId.make("runtime-delete-nested-parent");
       const childId = ThreadId.make("runtime-delete-nested-child");
       const grandchildId = ThreadId.make("runtime-delete-nested-grandchild");
+      const peerId = ThreadId.make("runtime-delete-nested-peer");
       const otherId = ThreadId.make("runtime-delete-nested-other");
       yield* orchestrator.dispatch({
         type: "thread.create",
@@ -3072,7 +3073,12 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         worktreePath: null,
       });
       const parent = (yield* orchestrator.getThreadProjection(parentId)).thread;
-      const subagentOf = (id: ThreadId, parentThreadId: ThreadId, archived: boolean) => ({
+      const subagentOf = (
+        id: ThreadId,
+        parentThreadId: ThreadId,
+        archived: boolean,
+        swarmPeer = false,
+      ) => ({
         id: EventId.make(`runtime-delete-nested-${id}-created`),
         type: "thread.created" as const,
         threadId: id,
@@ -3085,12 +3091,14 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           lineage: {
             parentThreadId,
             rootThreadId: parentId,
-            relationshipToParent: "subagent" as const,
+            relationshipToParent: swarmPeer ? null : ("subagent" as const),
+            ...(swarmPeer ? { swarmPeer } : {}),
           },
         },
       });
       yield* eventSink.write({
         events: [
+          subagentOf(peerId, parentId, false, true),
           subagentOf(childId, parentId, true),
           subagentOf(grandchildId, childId, false),
           // A sibling's subagent in the same family stays.
@@ -3104,6 +3112,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         threadId: parentId,
       });
 
+      assert.isNotNull((yield* orchestrator.getThreadProjection(peerId)).thread.deletedAt);
       assert.isNotNull((yield* orchestrator.getThreadProjection(childId)).thread.deletedAt);
       assert.isNotNull((yield* orchestrator.getThreadProjection(grandchildId)).thread.deletedAt);
       assert.isNull((yield* orchestrator.getThreadProjection(otherId)).thread.deletedAt);

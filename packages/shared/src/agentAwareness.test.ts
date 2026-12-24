@@ -153,6 +153,32 @@ describe("projectThreadAwarenessV2", () => {
     expect(finishedChild(false)).toBeNull();
   });
 
+  it("sends a swarm peer's approvals and questions to the user while its run is live", () => {
+    const peer = (kind: "command" | "user_input", live = true, userOnly = false) =>
+      subagentUserWait({
+        creationSource: "mcp",
+        ...v2Thread({
+          activityRunStatus: live ? "running" : null,
+          lineage: {
+            rootThreadId: "coordinator" as ThreadId,
+            parentThreadId: "coordinator" as ThreadId,
+            relationshipToParent: null,
+            swarmPeer: true,
+          },
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("peer-request"),
+            kind,
+            createdAt: updatedAt,
+            userOnly,
+          },
+        }),
+      });
+    expect(peer("command")).toEqual({ id: "peer-request", waitsForInput: false });
+    expect(peer("user_input")).toEqual({ id: "peer-request", waitsForInput: true });
+    expect(peer("user_input", false)).toBeNull();
+    expect(peer("user_input", false, true)).toEqual({ id: "peer-request", waitsForInput: true });
+  });
+
   it("still reports outcomes for threads stored with a null delegatedFrom", () => {
     expect(
       projectThreadAwarenessV2({

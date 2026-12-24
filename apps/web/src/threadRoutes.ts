@@ -55,7 +55,8 @@ export function resolveThreadRouteRenderState(input: {
   if (projection === null) {
     return Option.isSome(input.unlistedThreadDetail.error) ? "failed" : "loading";
   }
-  return projection.thread.deletedAt !== null || projection.thread.archivedAt !== null
+  return projection.thread.deletedAt !== null ||
+    (projection.thread.archivedAt !== null && projection.thread.lineage.swarmPeer !== true)
     ? "missing"
     : "ready";
 }

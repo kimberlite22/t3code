@@ -1,14 +1,42 @@
-import type {
-  EnvironmentId,
-  OrchestrationV2DelegatedFrom,
-  ScopedThreadRef,
-  SwarmSummary,
-  ThreadId,
+import {
+  AuthOrchestrationReadScope,
+  type AuthSessionState,
+  type EnvironmentId,
+  type OrchestrationV2DelegatedFrom,
+  type ScopedThreadRef,
+  type SwarmSummary,
+  type ThreadId,
 } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
 import { arrayElementsEqual, parseThreadKey, threadKey } from "./entities.ts";
+import { sessionDeniesScope } from "./session.ts";
+
+export const NO_SWARMS: ReadonlyArray<SwarmSummary> = [];
+
+export function createSwarmListAtom<E, SE>(input: {
+  readonly sessionStateAtom: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<AsyncResult.AsyncResult<AuthSessionState, SE>>;
+  readonly swarmList: (args: {
+    readonly environmentId: EnvironmentId;
+    readonly input: Record<string, never>;
+  }) => Atom.Atom<AsyncResult.AsyncResult<ReadonlyArray<SwarmSummary>, E>>;
+  readonly labelPrefix: string;
+}) {
+  return Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get): ReadonlyArray<SwarmSummary> => {
+      // A session that may not read them would only fail each time.
+      const session = get(input.sessionStateAtom(environmentId));
+      if (sessionDeniesScope(session, AuthOrchestrationReadScope)) return NO_SWARMS;
+      return AsyncResult.getOrElse(
+        get(input.swarmList({ environmentId, input: {} })),
+        () => NO_SWARMS,
+      );
+    }).pipe(Atom.withLabel(`${input.labelPrefix}:${environmentId}`)),
+  );
+}
 
 export interface EnvironmentSwarm {
   /** The environment that runs the swarm, where its coordinator is. */
