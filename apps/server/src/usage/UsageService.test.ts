@@ -3856,4 +3856,89 @@ describe("UsageService", () => {
         );
       }),
   );
+
+  it.effect(
+    "deduplicates copied keyless Antigravity conversation databases across roots and worker/main-thread reads in daily and hourly views",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-08-02T15:00:00Z"));
+        const { home } = yield* setup;
+        const primaryRoot = NodePath.join(home, "agy-primary");
+        const backupRoot = NodePath.join(home, "agy-backup");
+        const writeKeylessRetryDb = async (
+          conversations: string,
+          filename: string,
+          input: number,
+          output: number,
+        ) => {
+          await NodeFSP.mkdir(conversations, { recursive: true });
+          const db = new NodeSqlite.DatabaseSync(NodePath.join(conversations, filename));
+          try {
+            db.exec("CREATE TABLE steps (idx INTEGER, metadata BLOB)");
+            // Zero-token primary usage (field 9, empty) followed by a keyless billed retry (field 28 -> field 2).
+            const metadata = new Uint8Array([
+              0x4a,
+              0,
+              0xe2,
+              0x01,
+              6,
+              0x12,
+              4,
+              0x10,
+              input,
+              0x18,
+              output,
+              ...Buffer.from("420608a087b7d306", "hex"),
+            ]);
+            db.prepare("INSERT INTO steps VALUES (?, ?)").run(0, metadata);
+          } finally {
+            db.close();
+          }
+        };
+        // Seed 3 DBs in primaryRoot so the cold scan uses worker threads (>= 3 uncached DBs).
+        yield* Effect.promise(async () => {
+          const primaryConversations = NodePath.join(primaryRoot, "conversations");
+          await writeKeylessRetryDb(primaryConversations, "profile.db", 100, 7);
+          await writeKeylessRetryDb(primaryConversations, "extra-1.db", 10, 1);
+          await writeKeylessRetryDb(primaryConversations, "extra-2.db", 20, 2);
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* UsageService.make;
+          const sumTokens = (summary: UsageSummary) => ({
+            input: summary.buckets.reduce((s, b) => s + b.totals.uncachedInputTokens, 0),
+            output: summary.buckets.reduce((s, b) => s + b.totals.outputTokens, 0),
+          });
+          const hourlyInput = {
+            ...WINDOW,
+            resolution: "hour" as const,
+            sinceTime: DateTime.formatIso(DateTime.makeUnsafe(Date.parse("2026-08-01T00:00:00Z"))),
+            untilTime: DateTime.formatIso(DateTime.makeUnsafe(Date.parse("2026-08-02T00:00:00Z"))),
+          };
+          // Cold scan parses all 3 primary DBs in worker threads.
+          assert.deepStrictEqual(sumTokens(yield* service.readSummary(WINDOW)), {
+            input: 130,
+            output: 10,
+          });
+          // Now copy profile.db into backupRoot so only 1 DB is uncached (parsed on main thread)
+          // and must deduplicate against the worker-parsed copy in both daily and hourly views.
+          yield* Effect.promise(() =>
+            writeKeylessRetryDb(NodePath.join(backupRoot, "conversations"), "profile.db", 100, 7),
+          );
+          const daily = yield* service.readSummary(WINDOW);
+          const hourly = yield* service.readSummary(hourlyInput);
+          assert.deepStrictEqual(sumTokens(daily), { input: 130, output: 10 });
+          assert.deepStrictEqual(sumTokens(hourly), { input: 130, output: 10 });
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            layerService({
+              prefix: "usage-service-agy-keyless-dup",
+              home,
+              settings: withDefaultInstances({ providerInstances: {} }, "antigravity"),
+              environment: { ANTIGRAVITY_DATA_DIR: `${primaryRoot},${backupRoot}` },
+            }),
+          ),
+        );
+      }),
+  );
 });

@@ -142,6 +142,7 @@ interface CachedDatabaseSnapshot {
 interface CachedRootScan {
   readonly scannedAtMs: number;
   readonly coveredSinceMs: number;
+  readonly dbStamps: ReadonlyMap<string, string>;
   readonly files: readonly { readonly path: string; readonly records: readonly UsageRecord[] }[];
   readonly missing: boolean;
   readonly error: boolean;
@@ -160,6 +161,9 @@ const rowCache = new Map<string, { version: string; rows: Map<number, CachedRow>
 const dbSnapshotCache = new Map<string, CachedDatabaseSnapshot>();
 // Recent root scans keyed by canonical root dir, reused within `maxStaleMs` or `fromMemory`.
 const rootScanCache = new Map<string, CachedRootScan>();
+// Monotonic sequence per root so older concurrent scans cannot overwrite newer publications or failures.
+let nextRootScanSeq = 0;
+const latestRootScanSeq = new Map<string, number>();
 const loadedStateDirs = new Map<string, Effect.Effect<void>>();
 const persistStateByDir = new Map<
   string,
@@ -173,6 +177,7 @@ const persistStateByDir = new Map<
 >();
 // Serialize concurrent scans of the same database while letting distinct databases scan in parallel.
 const dbLocks = new Map<string, Semaphore.Semaphore>();
+const activeDbScans = new Map<string, number>();
 const getDbLock = (dbPath: string): Semaphore.Semaphore => {
   let lock = dbLocks.get(dbPath);
   if (lock === undefined) {
@@ -209,7 +214,8 @@ interface SerializedOpenCodeSnapshot {
 function encodeOpenCodeDedupeKey(dedupeKey: string | null): string | null {
   if (dedupeKey === null) return null;
   if (dedupeKey.startsWith(OPENCODE_DEDUPE_PREFIX)) {
-    return dedupeKey.slice(OPENCODE_DEDUPE_PREFIX.length);
+    const rest = dedupeKey.slice(OPENCODE_DEDUPE_PREFIX.length);
+    if (!rest.startsWith("\0")) return rest;
   }
   return `\0${dedupeKey}`;
 }
@@ -490,7 +496,8 @@ function decodeOpenCodeCache(document: unknown): DecodedOpenCodeCache {
             (rawUpdated !== null && !isFiniteNumber(rawUpdated)) ||
             (size !== null && !isFiniteNumber(size)) ||
             (rawCreated !== null && !isFiniteNumber(rawCreated)) ||
-            !isFiniteNumber(recordIndex) ||
+            typeof recordIndex !== "number" ||
+            !Number.isInteger(recordIndex) ||
             recordIndex < -1 ||
             recordIndex >= records.length
           ) {
@@ -723,14 +730,10 @@ const MESSAGE_PAGE_SIZE = ${MESSAGE_PAGE_SIZE};
 const COLD_SCAN_PAGE_SIZE = ${COLD_SCAN_PAGE_SIZE};
 const SEQ_SCAN_SELECTIVITY_DENOMINATOR = ${SEQ_SCAN_SELECTIVITY_DENOMINATOR};
 const OPENCODE_DEDUPE_PREFIX = "opencode:";
-const LITELLM_PREFIXES = new Map([["opencode-go", "opencode_go"]]);
-const OPENCODE_GATEWAYS = new Set(["opencode", "opencode-go"]);
-const FREE_GATEWAY_MODELS = new Set(["opencode/big-pickle", "opencode-go/beam-contributor"]);
-const NVIDIA_MAKER_PREFIXES = new Map([
-  ["minimaxai", "minimax"],
-  ["moonshotai", "moonshot"],
-  ["z-ai", "zai"],
-]);
+const LITELLM_PREFIXES = new Map(${JSON.stringify([...LITELLM_PREFIXES])});
+const OPENCODE_GATEWAYS = new Set(${JSON.stringify([...OPENCODE_GATEWAYS])});
+const FREE_GATEWAY_MODELS = new Set(${JSON.stringify([...FREE_GATEWAY_MODELS])});
+const NVIDIA_MAKER_PREFIXES = new Map(${JSON.stringify([...NVIDIA_MAKER_PREFIXES])});
 
 function nvidiaRateModel(model) {
   const slash = model.indexOf("/");
@@ -746,13 +749,7 @@ function tokens(value) {
 function text(value) {
   return typeof value === "string" ? value : "";
 }
-function parseOpenCodeMessage(source, fallback) {
-  let parsed;
-  try {
-    parsed = JSON.parse(source);
-  } catch {
-    return null;
-  }
+function parseOpenCodeObject(parsed, fallback) {
   const message = object(parsed);
   if (message.role !== undefined && message.role !== "assistant") return null;
   const usage = object(message.tokens);
@@ -784,26 +781,51 @@ function parseOpenCodeMessage(source, fallback) {
     OPENCODE_GATEWAYS.has(providerId) &&
     (model.endsWith("-free") || FREE_GATEWAY_MODELS.has(providerId + "/" + model));
   return {
-    provider: "opencode",
     timestampMs,
     model,
-    ...(rateModel ? { rateModel } : {}),
+    rateModel,
     sessionId: fallback.sessionId || text(message.sessionID),
-    totals: {
-      uncachedInputTokens,
-      cachedInputTokens,
-      cacheCreationTokens,
-      outputTokens,
-      reasoningTokens,
-    },
+    uncachedInputTokens,
+    cachedInputTokens,
+    cacheCreationTokens,
+    outputTokens,
+    reasoningTokens,
     reportedCostUsd: paid || (free && cost === 0) ? cost : null,
+    dedupeId: id || null,
+  };
+}
+function parseOpenCodeMessage(source, fallback) {
+  let parsed;
+  try {
+    parsed = JSON.parse(source);
+  } catch {
+    return null;
+  }
+  const item = parseOpenCodeObject(parsed, fallback);
+  if (item === null) return null;
+  return {
+    provider: "opencode",
+    timestampMs: item.timestampMs,
+    model: item.model,
+    ...(item.rateModel === undefined ? {} : { rateModel: item.rateModel }),
+    sessionId: item.sessionId,
+    totals: {
+      uncachedInputTokens: item.uncachedInputTokens,
+      cachedInputTokens: item.cachedInputTokens,
+      cacheCreationTokens: item.cacheCreationTokens,
+      outputTokens: item.outputTokens,
+      reasoningTokens: item.reasoningTokens,
+    },
+    reportedCostUsd: item.reportedCostUsd,
     speed: "standard",
-    dedupeKey: id ? OPENCODE_DEDUPE_PREFIX + id : null,
+    dedupeKey: item.dedupeId ? OPENCODE_DEDUPE_PREFIX + item.dedupeId : null,
   };
 }
 
 const { dbPath, fullStamp, identity, sinceMs, reusableByTable } = workerData;
 let db;
+let payload = null;
+let transferList = [];
 try {
   db = new DatabaseSync(dbPath, { readOnly: true, allowExtension: false });
   db.exec("PRAGMA busy_timeout = 100");
@@ -818,6 +840,8 @@ try {
   const columnsOf = (table) =>
     new Set(db.prepare("PRAGMA table_info(" + table + ")").all().map((row) => row.name));
 
+  // A fork copies its parent's messages through the boundary under new ids, keeping seq,
+  // creation time and data. Resolve each fork to its last copied seq so copies deduplicate.
   const forks = new Map();
   if (
     tables.has("session_v2") &&
@@ -876,7 +900,6 @@ try {
     ")";
 
   const tableResults = [];
-  const transferList = [];
 
   for (const table of OPENCODE_TABLES) {
     if (!tables.has(table)) continue;
@@ -884,6 +907,7 @@ try {
     const timestamp = columns.has("time_created") ? "time_created" : "NULL";
     const updated = columns.has("time_updated") ? "time_updated" : "NULL";
     const lineage = table === "session_message" && forks.size > 0 && columns.has("seq") ? "seq" : "NULL";
+    // Without time_updated an in-place edit can keep the byte length, so any DB write invalidates rows.
     const version = updated === "NULL" ? fullStamp : identity;
     const rawReusable = reusableByTable[table];
     const reusable = rawReusable && rawReusable.version === version ? rawReusable : undefined;
@@ -909,6 +933,7 @@ try {
       }
     }
 
+    // OpenCode 2 records a compaction request's spend on its compaction message.
     const predicates = table === "session_message" ? ["type IN ('assistant', 'compaction')"] : [];
     if (timestamp !== "NULL") {
       predicates.push(useSeqScan ? "+time_created >= ?" : "time_created >= ?");
@@ -967,106 +992,75 @@ try {
           } catch {
             parsed = null;
           }
-          if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-            const role = parsed.role;
-            if (role === undefined || role === "assistant") {
-              const usage = object(parsed.tokens);
-              const cache = object(usage.cache);
-              const modelReference = object(parsed.model);
-              const model =
-                text(modelReference.id) || text(modelReference.modelID) || text(parsed.modelID);
-              const timeObj = object(parsed.time);
-              const timestampMs =
-                timeObj.created ?? (typeof row.created === "number" ? row.created : undefined);
-              if (model && typeof timestampMs === "number" && Number.isFinite(timestampMs)) {
-                const reasoningTokens = tokens(usage.reasoning);
-                const uncachedInputTokens = tokens(usage.input);
-                const cachedInputTokens = tokens(cache.read);
-                const cacheCreationTokens = tokens(cache.write);
-                const outputTokens = tokens(usage.output) + reasoningTokens;
-                const cost = parsed.cost;
-                const paid = typeof cost === "number" && Number.isFinite(cost) && cost > 0;
-                if (
-                  uncachedInputTokens + cachedInputTokens + cacheCreationTokens + outputTokens >
-                    0 ||
-                  paid
-                ) {
-                  const providerId =
-                    text(modelReference.providerID) || text(parsed.providerID);
-                  const prefix = LITELLM_PREFIXES.get(providerId);
-                  const rateModel =
-                    prefix !== undefined && !model.includes("/")
-                      ? prefix + "/" + model
-                      : providerId === "nvidia"
-                        ? nvidiaRateModel(model)
-                        : undefined;
-                  const free =
-                    OPENCODE_GATEWAYS.has(providerId) &&
-                    (model.endsWith("-free") || FREE_GATEWAY_MODELS.has(providerId + "/" + model));
-                  const reportedCostUsd = paid || (free && cost === 0) ? cost : null;
-                  const sessionId = text(row.session_id) || text(parsed.sessionID);
-                  const msgId = text(row.id) || text(parsed.id);
-                  dedupeId = msgId || null;
-
-                  let dupFork = false;
-                  if (typeof row.seq === "number") {
-                    const copyOf = original(sessionId, row.seq, timestampMs);
-                    if (originals.has(copyOf)) dupFork = true;
-                    else originals.add(copyOf);
-                  }
-                  if (!dupFork && timestampMs >= sinceMs) {
-                    if (count === cap) {
-                      cap *= 2;
-                      const nextNums = new Float64Array(cap * 7);
-                      nextNums.set(nums);
-                      nums = nextNums;
-                      const nextIdxs = new Int32Array(cap * 3);
-                      nextIdxs.set(idxs);
-                      idxs = nextIdxs;
-                    }
-                    const nb = count * 7;
-                    nums[nb] = timestampMs;
-                    nums[nb + 1] = uncachedInputTokens;
-                    nums[nb + 2] = cachedInputTokens;
-                    nums[nb + 3] = cacheCreationTokens;
-                    nums[nb + 4] = outputTokens;
-                    nums[nb + 5] = reasoningTokens;
-                    nums[nb + 6] = reportedCostUsd === null ? Number.NaN : reportedCostUsd;
-                    const ib = count * 3;
-                    idxs[ib] = intern(model);
-                    idxs[ib + 1] = rateModel === undefined ? -1 : intern(rateModel);
-                    idxs[ib + 2] = intern(sessionId);
-                    dedupeIds.push(dedupeId);
-                    recIdx = count;
-                    count++;
-                  } else if (keepRowMeta) {
-                    recIdx = -(extraRecords.length + 2);
-                    extraRecords.push({
-                      provider: "opencode",
-                      timestampMs,
-                      model,
-                      ...(rateModel === undefined ? {} : { rateModel }),
-                      sessionId,
-                      totals: {
-                        uncachedInputTokens,
-                        cachedInputTokens,
-                        cacheCreationTokens,
-                        outputTokens,
-                        reasoningTokens,
-                      },
-                      reportedCostUsd,
-                      speed: "standard",
-                      dedupeKey: dedupeId ? OPENCODE_DEDUPE_PREFIX + dedupeId : null,
-                    });
-                  }
-                }
+          const item =
+            parsed !== null
+              ? parseOpenCodeObject(parsed, {
+                  id: text(row.id),
+                  sessionId: text(row.session_id),
+                  ...(typeof row.created === "number" ? { timestampMs: row.created } : {}),
+                })
+              : null;
+          if (item !== null) {
+            dedupeId = item.dedupeId;
+            let dupFork = false;
+            if (typeof row.seq === "number") {
+              const copyOf = original(item.sessionId, row.seq, item.timestampMs);
+              if (originals.has(copyOf)) dupFork = true;
+              else originals.add(copyOf);
+            }
+            if (!dupFork && item.timestampMs >= sinceMs) {
+              if (count === cap) {
+                cap *= 2;
+                const nextNums = new Float64Array(cap * 7);
+                nextNums.set(nums);
+                nums = nextNums;
+                const nextIdxs = new Int32Array(cap * 3);
+                nextIdxs.set(idxs);
+                idxs = nextIdxs;
               }
+              const nb = count * 7;
+              nums[nb] = item.timestampMs;
+              nums[nb + 1] = item.uncachedInputTokens;
+              nums[nb + 2] = item.cachedInputTokens;
+              nums[nb + 3] = item.cacheCreationTokens;
+              nums[nb + 4] = item.outputTokens;
+              nums[nb + 5] = item.reasoningTokens;
+              nums[nb + 6] = item.reportedCostUsd === null ? Number.NaN : item.reportedCostUsd;
+              const ib = count * 3;
+              idxs[ib] = intern(item.model);
+              idxs[ib + 1] = item.rateModel === undefined ? -1 : intern(item.rateModel);
+              idxs[ib + 2] = intern(item.sessionId);
+              dedupeIds.push(dedupeId);
+              recIdx = count;
+              count++;
+            } else if (keepRowMeta) {
+              recIdx = -(extraRecords.length + 2);
+              extraRecords.push({
+                provider: "opencode",
+                timestampMs: item.timestampMs,
+                model: item.model,
+                ...(item.rateModel === undefined ? {} : { rateModel: item.rateModel }),
+                sessionId: item.sessionId,
+                totals: {
+                  uncachedInputTokens: item.uncachedInputTokens,
+                  cachedInputTokens: item.cachedInputTokens,
+                  cacheCreationTokens: item.cacheCreationTokens,
+                  outputTokens: item.outputTokens,
+                  reasoningTokens: item.reasoningTokens,
+                },
+                reportedCostUsd: item.reportedCostUsd,
+                speed: "standard",
+                dedupeKey: dedupeId ? OPENCODE_DEDUPE_PREFIX + dedupeId : null,
+              });
             }
           }
         }
         if (keepRowMeta) {
           rowIdsList.push(row.row_id);
-          ids.push(recIdx >= 0 && typeof row.id === "string" && dedupeId === row.id ? null : row.id);
+          // undefined (distinct from SQL NULL) signals that row.id matches record.dedupeKey.
+          ids.push(
+            recIdx >= 0 && typeof row.id === "string" && dedupeId === row.id ? undefined : row.id,
+          );
           updatedList.push(row.updated);
           sizes.push(row.size);
           createdList.push(row.created);
@@ -1191,18 +1185,17 @@ try {
     });
   }
 
-  parentPort.postMessage(
-    { ok: true, missingTables, forks: [...forks], tables: tableResults },
-    transferList,
-  );
+  payload = { ok: true, missingTables, forks: [...forks], tables: tableResults };
 } catch {
-  parentPort.postMessage({ ok: false, sqlError: true });
+  payload = { ok: false, sqlError: true };
+  transferList = [];
 } finally {
   if (db !== undefined) {
     try { db.exec("ROLLBACK"); } catch {}
     try { db.close(); } catch {}
   }
 }
+parentPort.postMessage(payload, transferList);
 `;
 
 const scanDatabaseInWorker = (
@@ -1210,11 +1203,15 @@ const scanDatabaseInWorker = (
   fullStamp: string,
   identity: string,
   sinceMs: number,
+  sentReusable: ReadonlyMap<
+    string,
+    { readonly version: string; readonly rows: ReadonlyMap<number, CachedRow> }
+  >,
 ): Effect.Effect<OpenCodeWorkerMessage | null> =>
   Effect.callback<OpenCodeWorkerMessage | null>((resume) => {
     const reusableByTable: Record<string, OpenCodeWorkerReusableTable> = {};
     for (const table of OPENCODE_TABLES) {
-      const previous = rowCache.get(`${dbPath}\0${table}`);
+      const previous = sentReusable.get(table);
       if (
         previous === undefined ||
         previous.rows.size === 0 ||
@@ -1286,6 +1283,7 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
   retentionCutoffMs = sinceMs,
   options?: { readonly stateDir?: string },
 ): Effect.fn.Return<OpenCodeUsageReadResult, never, FileSystem.FileSystem | Path.Path> {
+  const scanSeq = ++nextRootScanSeq;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   if (options?.stateDir !== undefined) {
@@ -1338,227 +1336,243 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
     (name) =>
       Effect.gen(function* () {
         const dbPath = path.join(root, name);
-        return yield* getDbLock(dbPath).withPermit(
-          Effect.gen(function* () {
-            // Taken before the snapshot opens, so a write that races the scan invalidates its rows.
-            const [main, wal] = yield* Effect.forEach([dbPath, `${dbPath}-wal`], preciseStat);
-            const stamp = (info: Option.Option<import("node:fs").BigIntStats>) =>
-              Option.match(info, {
+        activeDbScans.set(dbPath, (activeDbScans.get(dbPath) ?? 0) + 1);
+        return yield* getDbLock(dbPath)
+          .withPermit(
+            Effect.gen(function* () {
+              // Taken before the snapshot opens, so a write that races the scan invalidates its rows.
+              const [main, wal] = yield* Effect.forEach([dbPath, `${dbPath}-wal`], preciseStat);
+              const stamp = (info: Option.Option<import("node:fs").BigIntStats>) =>
+                Option.match(info, {
+                  onNone: () => "none",
+                  onSome: (stat) => `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`,
+                });
+              // Size and times of the main file change at every WAL checkpoint, so only the snapshot keys on
+              // them; rows key on the file's identity and match their message id, as VACUUM renumbers rowids.
+              const identity = Option.match(main!, {
                 onNone: () => "none",
-                onSome: (stat) => `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`,
+                onSome: (stat) => `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`,
               });
-            // Size and times of the main file change at every WAL checkpoint, so only the snapshot keys on
-            // them; rows key on the file's identity and match their message id, as VACUUM renumbers rowids.
-            const identity = Option.match(main!, {
-              onNone: () => "none",
-              onSome: (stat) => `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`,
-            });
-            const fullStamp = `${identity}/${stamp(main!)}/${stamp(wal!)}`;
-            const cachedSnapshot = dbSnapshotCache.get(dbPath);
-            if (
-              cachedSnapshot !== undefined &&
-              cachedSnapshot.fullStamp === fullStamp &&
-              cachedSnapshot.coveredSinceMs <= sinceMs
-            ) {
-              return {
-                path: dbPath,
-                records: cachedSnapshot.records,
-                missingTables: cachedSnapshot.missingTables,
-                failed: false,
-                changed: false,
-                rows: 0,
-                pages: 0,
-              };
-            }
-            return yield* dbScanPool.withPermit(
-              Effect.gen(function* () {
-                const dbRecords: UsageRecord[] = [];
-                let missingTables = false;
-                let sqlFailed = false;
-                let scannedRows = 0;
-                let scannedPages = 0;
-                const workerResult = yield* scanDatabaseInWorker(
-                  dbPath,
+              const fullStamp = `${identity}/${stamp(main!)}/${stamp(wal!)}`;
+              const cachedSnapshot = dbSnapshotCache.get(dbPath);
+              if (
+                cachedSnapshot !== undefined &&
+                cachedSnapshot.fullStamp === fullStamp &&
+                cachedSnapshot.coveredSinceMs <= sinceMs
+              ) {
+                return {
+                  path: dbPath,
                   fullStamp,
-                  identity,
-                  sinceMs,
-                );
-                if (workerResult !== null) {
-                  if (!workerResult.ok) {
-                    sqlFailed = true;
-                  } else {
-                    missingTables = workerResult.missingTables;
-                    const forks = new Map(workerResult.forks);
-                    const original = (sessionId: string, seq: number, created: number) => {
-                      const visited = new Set<string>();
-                      let session = sessionId;
-                      for (
-                        let fork = forks.get(session);
-                        fork !== undefined &&
-                        seq <= fork.lastCopiedSeq &&
-                        created < fork.created &&
-                        !visited.has(session);
-                        fork = forks.get(session)
-                      ) {
-                        visited.add(session);
-                        session = fork.parent;
-                      }
-                      return `${session}:${seq}`;
-                    };
-                    const originals = new Set<string>();
-                    for (const tableResult of workerResult.tables) {
-                      scannedRows += tableResult.scannedRows;
-                      scannedPages += tableResult.scannedPages;
-                      const key = `${dbPath}\0${tableResult.table}`;
-                      if (tableResult.mode === "cold") {
-                        const { nums, idxs, strings, dedupeIds } = tableResult;
-                        const count = dedupeIds.length;
-                        const tableRecords: UsageRecord[] = new Array(count);
-                        for (let i = 0; i < count; i++) {
-                          const nb = i * 7;
-                          const ib = i * 3;
-                          const rateModelIdx = idxs[ib + 1]!;
-                          const cost = nums[nb + 6]!;
-                          const dedupeId = dedupeIds[i]!;
-                          const record: UsageRecord = {
-                            provider: "opencode",
-                            timestampMs: nums[nb]!,
-                            model: strings[idxs[ib]!]!,
-                            ...(rateModelIdx >= 0 ? { rateModel: strings[rateModelIdx]! } : {}),
-                            sessionId: strings[idxs[ib + 2]!]!,
-                            totals: {
-                              uncachedInputTokens: nums[nb + 1]!,
-                              cachedInputTokens: nums[nb + 2]!,
-                              cacheCreationTokens: nums[nb + 3]!,
-                              outputTokens: nums[nb + 4]!,
-                              reasoningTokens: nums[nb + 5]!,
-                            },
-                            reportedCostUsd: Number.isNaN(cost) ? null : cost,
-                            speed: "standard",
-                            dedupeKey:
-                              dedupeId !== null ? `${OPENCODE_DEDUPE_PREFIX}${dedupeId}` : null,
-                          };
-                          tableRecords[i] = record;
-                          dbRecords.push(record);
+                  records: cachedSnapshot.records,
+                  missingTables: cachedSnapshot.missingTables,
+                  failed: false,
+                  changed: false,
+                  rows: 0,
+                  pages: 0,
+                };
+              }
+              return yield* dbScanPool.withPermit(
+                Effect.gen(function* () {
+                  const dbRecords: UsageRecord[] = [];
+                  let missingTables = false;
+                  let sqlFailed = false;
+                  let scannedRows = 0;
+                  let scannedPages = 0;
+                  // Retain the exact rowCache generation sent to the worker so concurrent cleanup
+                  // cannot discard unchanged rows before diff reconstruction completes.
+                  const sentReusable = new Map<
+                    string,
+                    { readonly version: string; readonly rows: ReadonlyMap<number, CachedRow> }
+                  >();
+                  for (const table of OPENCODE_TABLES) {
+                    const entry = rowCache.get(`${dbPath}\0${table}`);
+                    if (entry !== undefined) sentReusable.set(table, entry);
+                  }
+                  const workerResult = yield* scanDatabaseInWorker(
+                    dbPath,
+                    fullStamp,
+                    identity,
+                    sinceMs,
+                    sentReusable,
+                  );
+                  if (workerResult !== null) {
+                    if (!workerResult.ok) {
+                      sqlFailed = true;
+                    } else {
+                      missingTables = workerResult.missingTables;
+                      const forks = new Map(workerResult.forks);
+                      const original = (sessionId: string, seq: number, created: number) => {
+                        const visited = new Set<string>();
+                        let session = sessionId;
+                        for (
+                          let fork = forks.get(session);
+                          fork !== undefined &&
+                          seq <= fork.lastCopiedSeq &&
+                          created < fork.created &&
+                          !visited.has(session);
+                          fork = forks.get(session)
+                        ) {
+                          visited.add(session);
+                          session = fork.parent;
                         }
-                        if (tableResult.rowMeta !== null) {
-                          const { rowIds, ids, updated, sizes, created, recordIndexes } =
-                            tableResult.rowMeta;
+                        return `${session}:${seq}`;
+                      };
+                      const originals = new Set<string>();
+                      for (const tableResult of workerResult.tables) {
+                        scannedRows += tableResult.scannedRows;
+                        scannedPages += tableResult.scannedPages;
+                        const key = `${dbPath}\0${tableResult.table}`;
+                        if (tableResult.mode === "cold") {
+                          const { nums, idxs, strings, dedupeIds } = tableResult;
+                          const count = dedupeIds.length;
+                          const tableRecords: UsageRecord[] = new Array(count);
+                          for (let i = 0; i < count; i++) {
+                            const nb = i * 7;
+                            const ib = i * 3;
+                            const rateModelIdx = idxs[ib + 1]!;
+                            const cost = nums[nb + 6]!;
+                            const dedupeId = dedupeIds[i]!;
+                            const record: UsageRecord = {
+                              provider: "opencode",
+                              timestampMs: nums[nb]!,
+                              model: strings[idxs[ib]!]!,
+                              ...(rateModelIdx >= 0 ? { rateModel: strings[rateModelIdx]! } : {}),
+                              sessionId: strings[idxs[ib + 2]!]!,
+                              totals: {
+                                uncachedInputTokens: nums[nb + 1]!,
+                                cachedInputTokens: nums[nb + 2]!,
+                                cacheCreationTokens: nums[nb + 3]!,
+                                outputTokens: nums[nb + 4]!,
+                                reasoningTokens: nums[nb + 5]!,
+                              },
+                              reportedCostUsd: Number.isNaN(cost) ? null : cost,
+                              speed: "standard",
+                              dedupeKey:
+                                dedupeId !== null ? `${OPENCODE_DEDUPE_PREFIX}${dedupeId}` : null,
+                            };
+                            tableRecords[i] = record;
+                            dbRecords.push(record);
+                          }
+                          if (tableResult.rowMeta !== null) {
+                            const { rowIds, ids, updated, sizes, created, recordIndexes } =
+                              tableResult.rowMeta;
+                            const cached = new Map<number, CachedRow>();
+                            const rowCount = rowIds.length;
+                            for (let i = 0; i < rowCount; i++) {
+                              const recIdx = recordIndexes[i]!;
+                              const record =
+                                recIdx >= 0
+                                  ? (tableRecords[recIdx] ?? null)
+                                  : recIdx <= -2
+                                    ? (tableResult.extraRecords[-recIdx - 2] ?? null)
+                                    : null;
+                              const rawId = ids[i];
+                              const id =
+                                rawId === undefined &&
+                                record?.dedupeKey?.startsWith(OPENCODE_DEDUPE_PREFIX)
+                                  ? record.dedupeKey.slice(OPENCODE_DEDUPE_PREFIX.length)
+                                  : rawId;
+                              cached.set(rowIds[i]!, {
+                                id,
+                                updated: updated[i],
+                                size: sizes[i],
+                                created: created[i],
+                                record,
+                              });
+                            }
+                            rowCache.set(key, { version: tableResult.version, rows: cached });
+                          } else {
+                            rowCache.delete(key);
+                          }
+                        } else {
+                          const previous = sentReusable.get(tableResult.table);
+                          const reusable =
+                            previous?.version === tableResult.version ? previous.rows : undefined;
                           const cached = new Map<number, CachedRow>();
-                          const rowCount = rowIds.length;
-                          for (let i = 0; i < rowCount; i++) {
-                            const recIdx = recordIndexes[i]!;
-                            const record =
-                              recIdx >= 0
-                                ? (tableRecords[recIdx] ?? null)
-                                : recIdx <= -2
-                                  ? (tableResult.extraRecords[-recIdx - 2] ?? null)
-                                  : null;
-                            const rawId = ids[i];
-                            const id =
-                              rawId === null &&
-                              record?.dedupeKey?.startsWith(OPENCODE_DEDUPE_PREFIX)
-                                ? record.dedupeKey.slice(OPENCODE_DEDUPE_PREFIX.length)
-                                : rawId;
-                            cached.set(rowIds[i]!, {
-                              id,
-                              updated: updated[i],
-                              size: sizes[i],
-                              created: created[i],
-                              record,
+                          for (const miss of tableResult.misses) {
+                            cached.set(miss.rowId, {
+                              id: miss.id,
+                              updated: miss.updated,
+                              size: miss.size,
+                              created: miss.created,
+                              record: miss.record,
                             });
+                          }
+                          for (let i = 0; i < tableResult.listedRowIds.length; i++) {
+                            const rowId = tableResult.listedRowIds[i]!;
+                            let entry = cached.get(rowId);
+                            if (entry === undefined) {
+                              entry = reusable?.get(rowId);
+                              if (entry !== undefined) cached.set(rowId, entry);
+                            }
+                            const record = entry?.record ?? null;
+                            const seq =
+                              tableResult.listedSeqs === null
+                                ? Number.NaN
+                                : tableResult.listedSeqs[i]!;
+                            if (record !== null && !Number.isNaN(seq)) {
+                              const copyOf = original(record.sessionId, seq, record.timestampMs);
+                              if (originals.has(copyOf)) continue;
+                              originals.add(copyOf);
+                            }
+                            if (record !== null && record.timestampMs >= sinceMs) {
+                              dbRecords.push(record);
+                            }
+                          }
+                          for (const [rowId, entry] of reusable ?? []) {
+                            const created = entry.created;
+                            if (
+                              typeof created === "number" &&
+                              created < sinceMs &&
+                              created >= retentionCutoffMs
+                            ) {
+                              cached.set(rowId, entry);
+                            }
                           }
                           rowCache.set(key, { version: tableResult.version, rows: cached });
                         }
-                      } else {
-                        const previous = rowCache.get(key);
-                        const reusable =
-                          previous?.version === tableResult.version ? previous.rows : undefined;
-                        const cached = new Map<number, CachedRow>();
-                        for (const miss of tableResult.misses) {
-                          cached.set(miss.rowId, {
-                            id: miss.id,
-                            updated: miss.updated,
-                            size: miss.size,
-                            created: miss.created,
-                            record: miss.record,
-                          });
-                        }
-                        for (let i = 0; i < tableResult.listedRowIds.length; i++) {
-                          const rowId = tableResult.listedRowIds[i]!;
-                          let entry = cached.get(rowId);
-                          if (entry === undefined) {
-                            entry = reusable?.get(rowId);
-                            if (entry !== undefined) cached.set(rowId, entry);
-                          }
-                          const record = entry?.record ?? null;
-                          const seq =
-                            tableResult.listedSeqs === null
-                              ? Number.NaN
-                              : tableResult.listedSeqs[i]!;
-                          if (record !== null && !Number.isNaN(seq)) {
-                            const copyOf = original(record.sessionId, seq, record.timestampMs);
-                            if (originals.has(copyOf)) continue;
-                            originals.add(copyOf);
-                          }
-                          if (record !== null && record.timestampMs >= sinceMs) {
-                            dbRecords.push(record);
-                          }
-                        }
-                        for (const [rowId, entry] of reusable ?? []) {
-                          const created = entry.created;
-                          if (
-                            typeof created === "number" &&
-                            created < sinceMs &&
-                            created >= retentionCutoffMs
-                          ) {
-                            cached.set(rowId, entry);
-                          }
-                        }
-                        rowCache.set(key, { version: tableResult.version, rows: cached });
                       }
                     }
-                  }
-                } else {
-                  yield* Effect.gen(function* () {
-                    const sql = yield* SqlClient.SqlClient;
-                    // Fail promptly on live-writer locks instead of stalling the server.
-                    yield* sql.unsafe("PRAGMA busy_timeout = 100");
-                    yield* sql.unsafe("PRAGMA cache_size = -32768").pipe(Effect.ignore);
-                    yield* sql.unsafe("PRAGMA mmap_size = 1073741824").pipe(Effect.ignore);
-                    const tables = new Set(
-                      (yield* sql.unsafe<{ readonly name: unknown }>(
-                        "SELECT name FROM sqlite_master WHERE type = 'table'",
-                      )).map((row) => row.name),
-                    );
-                    if (!tables.has("message") && !tables.has("session_message")) {
-                      missingTables = true;
-                    }
-                    const columnsOf = (table: string) =>
-                      sql
-                        .unsafe<{ readonly name: unknown }>(`PRAGMA table_info(${table})`)
-                        .pipe(Effect.map((rows) => new Set(rows.map((row) => row.name))));
-                    const forks = new Map<
-                      string,
-                      {
-                        readonly parent: string;
-                        readonly lastCopiedSeq: number;
-                        readonly created: number;
+                  } else {
+                    yield* Effect.gen(function* () {
+                      const sql = yield* SqlClient.SqlClient;
+                      // Fail promptly on live-writer locks instead of stalling the server.
+                      yield* sql.unsafe("PRAGMA busy_timeout = 100");
+                      yield* sql.unsafe("PRAGMA cache_size = -32768").pipe(Effect.ignore);
+                      yield* sql.unsafe("PRAGMA mmap_size = 1073741824").pipe(Effect.ignore);
+                      const tables = new Set(
+                        (yield* sql.unsafe<{ readonly name: unknown }>(
+                          "SELECT name FROM sqlite_master WHERE type = 'table'",
+                        )).map((row) => row.name),
+                      );
+                      if (!tables.has("message") && !tables.has("session_message")) {
+                        missingTables = true;
                       }
-                    >();
-                    if (
-                      tables.has("session_v2") &&
-                      tables.has("session_message") &&
-                      (yield* columnsOf("session_message")).has("seq") &&
-                      (yield* columnsOf("session_v2")).has("fork_boundary")
-                    ) {
-                      const resolved = yield* sql.unsafe<{
-                        readonly id: unknown;
-                        readonly parent: unknown;
-                        readonly created: unknown;
-                        readonly last_copied_seq: unknown;
-                      }>(
-                        `SELECT fork.id, fork.fork_session_id AS parent, fork.time_created AS created,
+                      const columnsOf = (table: string) =>
+                        sql
+                          .unsafe<{ readonly name: unknown }>(`PRAGMA table_info(${table})`)
+                          .pipe(Effect.map((rows) => new Set(rows.map((row) => row.name))));
+                      const forks = new Map<
+                        string,
+                        {
+                          readonly parent: string;
+                          readonly lastCopiedSeq: number;
+                          readonly created: number;
+                        }
+                      >();
+                      if (
+                        tables.has("session_v2") &&
+                        tables.has("session_message") &&
+                        (yield* columnsOf("session_message")).has("seq") &&
+                        (yield* columnsOf("session_v2")).has("fork_boundary")
+                      ) {
+                        const resolved = yield* sql.unsafe<{
+                          readonly id: unknown;
+                          readonly parent: unknown;
+                          readonly created: unknown;
+                          readonly last_copied_seq: unknown;
+                        }>(
+                          `SELECT fork.id, fork.fork_session_id AS parent, fork.time_created AS created,
                          (SELECT MAX(copied.seq) FROM session_message AS copied
                           WHERE copied.session_id = fork.fork_session_id
                             AND CASE json_extract(fork.fork_boundary, '$.type')
@@ -1570,125 +1584,117 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
                          ON boundary.session_id = fork.fork_session_id
                         AND boundary.id = json_extract(fork.fork_boundary, '$.messageID')
                        WHERE fork.fork_session_id IS NOT NULL AND json_valid(fork.fork_boundary)`,
-                      );
-                      for (const row of resolved) {
-                        if (
-                          typeof row.last_copied_seq !== "number" ||
-                          typeof row.created !== "number"
-                        )
-                          continue;
-                        forks.set(text(row.id), {
-                          parent: text(row.parent),
-                          lastCopiedSeq: row.last_copied_seq,
-                          created: row.created,
-                        });
+                        );
+                        for (const row of resolved) {
+                          if (
+                            typeof row.last_copied_seq !== "number" ||
+                            typeof row.created !== "number"
+                          )
+                            continue;
+                          forks.set(text(row.id), {
+                            parent: text(row.parent),
+                            lastCopiedSeq: row.last_copied_seq,
+                            created: row.created,
+                          });
+                        }
                       }
-                    }
-                    const original = (sessionId: string, seq: number, created: number) => {
-                      const visited = new Set<string>();
-                      let session = sessionId;
-                      for (
-                        let fork = forks.get(session);
-                        fork !== undefined &&
-                        seq <= fork.lastCopiedSeq &&
-                        created < fork.created &&
-                        !visited.has(session);
-                        fork = forks.get(session)
-                      ) {
-                        visited.add(session);
-                        session = fork.parent;
-                      }
-                      return `${session}:${seq}`;
-                    };
-                    const originals = new Set<string>();
-                    const validAssistant = `CASE WHEN typeof(data) = 'text' AND json_valid(data)
+                      const original = (sessionId: string, seq: number, created: number) => {
+                        const visited = new Set<string>();
+                        let session = sessionId;
+                        for (
+                          let fork = forks.get(session);
+                          fork !== undefined &&
+                          seq <= fork.lastCopiedSeq &&
+                          created < fork.created &&
+                          !visited.has(session);
+                          fork = forks.get(session)
+                        ) {
+                          visited.add(session);
+                          session = fork.parent;
+                        }
+                        return `${session}:${seq}`;
+                      };
+                      const originals = new Set<string>();
+                      const validAssistant = `CASE WHEN typeof(data) = 'text' AND json_valid(data)
                     THEN json_type(data, '$.role') IS NULL OR data ->> '$.role' = 'assistant' END`;
-                    const projectedJson = `json_object(
+                      const projectedJson = `json_object(
                     'tokens', data -> '$.tokens', 'cost', data -> '$.cost',
                     'model', data -> '$.model', 'modelID', data -> '$.modelID',
                     'providerID', data -> '$.providerID',
                     'time', data -> '$.time', 'id', data -> '$.id', 'sessionID', data -> '$.sessionID'
                   )`;
 
-                    for (const table of OPENCODE_TABLES) {
-                      if (!tables.has(table)) continue;
-                      const columns = yield* columnsOf(table);
-                      const timestamp = columns.has("time_created") ? "time_created" : "NULL";
-                      const updated = columns.has("time_updated") ? "time_updated" : "NULL";
-                      const lineage =
-                        table === "session_message" && forks.size > 0 && columns.has("seq")
-                          ? "seq"
-                          : "NULL";
-                      const version = updated === "NULL" ? fullStamp : identity;
-                      const key = `${dbPath}\0${table}`;
-                      const previous = rowCache.get(key);
-                      const reusable = previous?.version === version ? previous.rows : undefined;
+                      for (const table of OPENCODE_TABLES) {
+                        if (!tables.has(table)) continue;
+                        const columns = yield* columnsOf(table);
+                        const timestamp = columns.has("time_created") ? "time_created" : "NULL";
+                        const updated = columns.has("time_updated") ? "time_updated" : "NULL";
+                        const lineage =
+                          table === "session_message" && forks.size > 0 && columns.has("seq")
+                            ? "seq"
+                            : "NULL";
+                        const version = updated === "NULL" ? fullStamp : identity;
+                        const key = `${dbPath}\0${table}`;
+                        const previous = rowCache.get(key);
+                        const reusable = previous?.version === version ? previous.rows : undefined;
 
-                      let useSeqScan = timestamp === "NULL";
-                      if (timestamp !== "NULL") {
-                        const plan = yield* sql
-                          .unsafe<{ readonly detail: unknown }>(
-                            `EXPLAIN QUERY PLAN SELECT 1 FROM ${table} WHERE time_created >= ?`,
-                            [sinceMs],
-                          )
-                          .pipe(Effect.withTracerEnabled(false));
-                        const usesTimeIndex = plan.some(
-                          (step) =>
-                            typeof step.detail === "string" &&
-                            step.detail.includes("USING COVERING INDEX"),
-                        );
-                        if (!usesTimeIndex) {
-                          useSeqScan = true;
-                        } else {
-                          const maxRow = yield* sql
-                            .unsafe<{ readonly max_rid: unknown }>(
-                              `SELECT MAX(rowid) AS max_rid FROM ${table}`,
-                            )
-                            .pipe(Effect.withTracerEnabled(false));
-                          const countRow = yield* sql
-                            .unsafe<{ readonly cnt: unknown }>(
-                              `SELECT COUNT(*) AS cnt FROM ${table} WHERE time_created >= ?`,
+                        let useSeqScan = timestamp === "NULL";
+                        if (timestamp !== "NULL") {
+                          const plan = yield* sql
+                            .unsafe<{ readonly detail: unknown }>(
+                              `EXPLAIN QUERY PLAN SELECT 1 FROM ${table} WHERE time_created >= ?`,
                               [sinceMs],
                             )
                             .pipe(Effect.withTracerEnabled(false));
-                          const maxRid =
-                            typeof maxRow[0]?.max_rid === "number" ? maxRow[0].max_rid : 0;
-                          const inWindow =
-                            typeof countRow[0]?.cnt === "number" ? countRow[0].cnt : 0;
-                          useSeqScan =
-                            maxRid === 0 || inWindow * SEQ_SCAN_SELECTIVITY_DENOMINATOR >= maxRid;
+                          const usesTimeIndex = plan.some(
+                            (step) =>
+                              typeof step.detail === "string" &&
+                              step.detail.includes("USING COVERING INDEX"),
+                          );
+                          if (!usesTimeIndex) {
+                            useSeqScan = true;
+                          } else {
+                            const maxRow = yield* sql
+                              .unsafe<{ readonly max_rid: unknown }>(
+                                `SELECT MAX(rowid) AS max_rid FROM ${table}`,
+                              )
+                              .pipe(Effect.withTracerEnabled(false));
+                            const countRow = yield* sql
+                              .unsafe<{ readonly cnt: unknown }>(
+                                `SELECT COUNT(*) AS cnt FROM ${table} WHERE time_created >= ?`,
+                                [sinceMs],
+                              )
+                              .pipe(Effect.withTracerEnabled(false));
+                            const maxRid =
+                              typeof maxRow[0]?.max_rid === "number" ? maxRow[0].max_rid : 0;
+                            const inWindow =
+                              typeof countRow[0]?.cnt === "number" ? countRow[0].cnt : 0;
+                            useSeqScan =
+                              maxRid === 0 || inWindow * SEQ_SCAN_SELECTIVITY_DENOMINATOR >= maxRid;
+                          }
                         }
-                      }
 
-                      const predicates =
-                        table === "session_message" ? ["type IN ('assistant', 'compaction')"] : [];
-                      if (timestamp !== "NULL") {
-                        predicates.push(useSeqScan ? "+time_created >= ?" : "time_created >= ?");
-                      }
-                      const cached = new Map<number, CachedRow>();
+                        const predicates =
+                          table === "session_message"
+                            ? ["type IN ('assistant', 'compaction')"]
+                            : [];
+                        if (timestamp !== "NULL") {
+                          predicates.push(useSeqScan ? "+time_created >= ?" : "time_created >= ?");
+                        }
+                        const cached = new Map<number, CachedRow>();
 
-                      if (reusable === undefined && useSeqScan) {
-                        let afterRowId: number | null = null;
-                        while (true) {
-                          const pagePredicates: string[] =
-                            afterRowId === null ? predicates : ["rowid > ?", ...predicates];
-                          const pageParams: unknown[] = [
-                            ...(afterRowId === null ? [] : [afterRowId]),
-                            ...(timestamp === "NULL" ? [] : [sinceMs]),
-                            COLD_SCAN_PAGE_SIZE,
-                          ];
-                          scannedPages++;
-                          const page: ReadonlyArray<{
-                            readonly row_id: number;
-                            readonly id: unknown;
-                            readonly session_id: unknown;
-                            readonly updated: unknown;
-                            readonly size: unknown;
-                            readonly created: unknown;
-                            readonly seq: unknown;
-                            readonly data: unknown;
-                          }> = yield* sql
-                            .unsafe<{
+                        if (reusable === undefined && useSeqScan) {
+                          let afterRowId: number | null = null;
+                          while (true) {
+                            const pagePredicates: string[] =
+                              afterRowId === null ? predicates : ["rowid > ?", ...predicates];
+                            const pageParams: unknown[] = [
+                              ...(afterRowId === null ? [] : [afterRowId]),
+                              ...(timestamp === "NULL" ? [] : [sinceMs]),
+                              COLD_SCAN_PAGE_SIZE,
+                            ];
+                            scannedPages++;
+                            const page: ReadonlyArray<{
                               readonly row_id: number;
                               readonly id: unknown;
                               readonly session_id: unknown;
@@ -1697,202 +1703,224 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
                               readonly created: unknown;
                               readonly seq: unknown;
                               readonly data: unknown;
-                            }>(
-                              `SELECT rowid AS row_id, id, session_id, ${updated} AS updated,
+                            }> = yield* sql
+                              .unsafe<{
+                                readonly row_id: number;
+                                readonly id: unknown;
+                                readonly session_id: unknown;
+                                readonly updated: unknown;
+                                readonly size: unknown;
+                                readonly created: unknown;
+                                readonly seq: unknown;
+                                readonly data: unknown;
+                              }>(
+                                `SELECT rowid AS row_id, id, session_id, ${updated} AS updated,
                                octet_length(data) AS size, ${timestamp} AS created, ${lineage} AS seq,
                                CASE WHEN ${validAssistant} THEN ${projectedJson} END AS data
                              FROM ${table}
                              ${pagePredicates.length ? `WHERE ${pagePredicates.join(" AND ")}` : ""}
                              ORDER BY rowid
                              LIMIT ?`,
-                              pageParams,
+                                pageParams,
+                              )
+                              .pipe(Effect.withTracerEnabled(false));
+                            scannedRows += page.length;
+                            for (const row of page) {
+                              const record =
+                                typeof row.data === "string"
+                                  ? parseOpenCodeMessage(row.data, {
+                                      id: text(row.id),
+                                      sessionId: text(row.session_id),
+                                      ...(typeof row.created === "number"
+                                        ? { timestampMs: row.created }
+                                        : {}),
+                                    })
+                                  : null;
+                              cached.set(row.row_id, {
+                                id: row.id,
+                                updated: row.updated,
+                                size: row.size,
+                                created: row.created,
+                                record,
+                              });
+                              if (record !== null && typeof row.seq === "number") {
+                                const copyOf = original(
+                                  record.sessionId,
+                                  row.seq,
+                                  record.timestampMs,
+                                );
+                                if (originals.has(copyOf)) continue;
+                                originals.add(copyOf);
+                              }
+                              if (record !== null && record.timestampMs >= sinceMs) {
+                                dbRecords.push(record);
+                              }
+                            }
+                            if (page.length < COLD_SCAN_PAGE_SIZE) break;
+                            afterRowId = page.at(-1)!.row_id;
+                            yield* Effect.yieldNow;
+                          }
+                          rowCache.set(key, { version, rows: cached });
+                          continue;
+                        }
+
+                        const listed = (yield* sql.unsafe<{
+                          readonly row_id: number;
+                          readonly id: unknown;
+                          readonly updated: unknown;
+                          readonly size: unknown;
+                          readonly created: unknown;
+                          readonly seq: unknown;
+                        }>(
+                          `SELECT rowid AS row_id, id, ${updated} AS updated, octet_length(data) AS size,
+                         ${timestamp} AS created, ${lineage} AS seq
+                       FROM ${table}
+                       ${predicates.length ? `WHERE ${predicates.join(" AND ")}` : ""}`,
+                          timestamp === "NULL" ? [] : [sinceMs],
+                        )).toSorted((a, b) => a.row_id - b.row_id);
+                        scannedRows += listed.length;
+                        const misses: typeof listed = [];
+                        for (const row of listed) {
+                          const hit = reusable?.get(row.row_id);
+                          if (
+                            hit &&
+                            hit.updated === row.updated &&
+                            hit.size === row.size &&
+                            hit.id === row.id
+                          ) {
+                            cached.set(row.row_id, hit);
+                          } else {
+                            misses.push(row);
+                          }
+                        }
+                        for (let start = 0; start < misses.length; start += MESSAGE_PAGE_SIZE) {
+                          const page = misses.slice(start, start + MESSAGE_PAGE_SIZE);
+                          scannedPages++;
+                          const rows = yield* sql
+                            .unsafe<{
+                              readonly row_id: number;
+                              readonly id: unknown;
+                              readonly session_id: unknown;
+                              readonly data: unknown;
+                              readonly created: unknown;
+                            }>(
+                              `SELECT rowid AS row_id, id, session_id, ${timestamp} AS created,
+                             ${projectedJson} AS data
+                           FROM ${table}
+                           WHERE rowid IN (${page.map(() => "?").join(", ")}) AND ${validAssistant}
+                           ORDER BY rowid`,
+                              page.map((row) => row.row_id),
                             )
                             .pipe(Effect.withTracerEnabled(false));
-                          scannedRows += page.length;
+                          const parsed = new Map<number, UsageRecord | null>();
+                          for (const row of rows) {
+                            parsed.set(
+                              row.row_id,
+                              parseOpenCodeMessage(text(row.data), {
+                                id: text(row.id),
+                                sessionId: text(row.session_id),
+                                ...(typeof row.created === "number"
+                                  ? { timestampMs: row.created }
+                                  : {}),
+                              }),
+                            );
+                          }
                           for (const row of page) {
-                            const record =
-                              typeof row.data === "string"
-                                ? parseOpenCodeMessage(row.data, {
-                                    id: text(row.id),
-                                    sessionId: text(row.session_id),
-                                    ...(typeof row.created === "number"
-                                      ? { timestampMs: row.created }
-                                      : {}),
-                                  })
-                                : null;
                             cached.set(row.row_id, {
                               id: row.id,
                               updated: row.updated,
                               size: row.size,
                               created: row.created,
-                              record,
+                              record: parsed.get(row.row_id) ?? null,
                             });
-                            if (record !== null && typeof row.seq === "number") {
-                              const copyOf = original(
-                                record.sessionId,
-                                row.seq,
-                                record.timestampMs,
-                              );
-                              if (originals.has(copyOf)) continue;
-                              originals.add(copyOf);
-                            }
-                            if (record !== null && record.timestampMs >= sinceMs) {
-                              dbRecords.push(record);
-                            }
                           }
-                          if (page.length < COLD_SCAN_PAGE_SIZE) break;
-                          afterRowId = page.at(-1)!.row_id;
                           yield* Effect.yieldNow;
                         }
+                        for (const row of listed) {
+                          const record = cached.get(row.row_id)!.record;
+                          if (record !== null && typeof row.seq === "number") {
+                            const copyOf = original(record.sessionId, row.seq, record.timestampMs);
+                            if (originals.has(copyOf)) continue;
+                            originals.add(copyOf);
+                          }
+                          if (record !== null && record.timestampMs >= sinceMs)
+                            dbRecords.push(record);
+                        }
+                        for (const [rowId, entry] of reusable ?? []) {
+                          const created = entry.created;
+                          if (
+                            typeof created === "number" &&
+                            created < sinceMs &&
+                            created >= retentionCutoffMs
+                          ) {
+                            cached.set(rowId, entry);
+                          }
+                        }
                         rowCache.set(key, { version, rows: cached });
-                        continue;
                       }
-
-                      const listed = (yield* sql.unsafe<{
-                        readonly row_id: number;
-                        readonly id: unknown;
-                        readonly updated: unknown;
-                        readonly size: unknown;
-                        readonly created: unknown;
-                        readonly seq: unknown;
-                      }>(
-                        `SELECT rowid AS row_id, id, ${updated} AS updated, octet_length(data) AS size,
-                         ${timestamp} AS created, ${lineage} AS seq
-                       FROM ${table}
-                       ${predicates.length ? `WHERE ${predicates.join(" AND ")}` : ""}`,
-                        timestamp === "NULL" ? [] : [sinceMs],
-                      )).toSorted((a, b) => a.row_id - b.row_id);
-                      scannedRows += listed.length;
-                      const misses: typeof listed = [];
-                      for (const row of listed) {
-                        const hit = reusable?.get(row.row_id);
-                        if (
-                          hit &&
-                          hit.updated === row.updated &&
-                          hit.size === row.size &&
-                          hit.id === row.id
-                        ) {
-                          cached.set(row.row_id, hit);
-                        } else {
-                          misses.push(row);
-                        }
-                      }
-                      for (let start = 0; start < misses.length; start += MESSAGE_PAGE_SIZE) {
-                        const page = misses.slice(start, start + MESSAGE_PAGE_SIZE);
-                        scannedPages++;
-                        const rows = yield* sql
-                          .unsafe<{
-                            readonly row_id: number;
-                            readonly id: unknown;
-                            readonly session_id: unknown;
-                            readonly data: unknown;
-                            readonly created: unknown;
-                          }>(
-                            `SELECT rowid AS row_id, id, session_id, ${timestamp} AS created,
-                             ${projectedJson} AS data
-                           FROM ${table}
-                           WHERE rowid IN (${page.map(() => "?").join(", ")}) AND ${validAssistant}
-                           ORDER BY rowid`,
-                            page.map((row) => row.row_id),
-                          )
-                          .pipe(Effect.withTracerEnabled(false));
-                        const parsed = new Map<number, UsageRecord | null>();
-                        for (const row of rows) {
-                          parsed.set(
-                            row.row_id,
-                            parseOpenCodeMessage(text(row.data), {
-                              id: text(row.id),
-                              sessionId: text(row.session_id),
-                              ...(typeof row.created === "number"
-                                ? { timestampMs: row.created }
-                                : {}),
-                            }),
-                          );
-                        }
-                        for (const row of page) {
-                          cached.set(row.row_id, {
-                            id: row.id,
-                            updated: row.updated,
-                            size: row.size,
-                            created: row.created,
-                            record: parsed.get(row.row_id) ?? null,
-                          });
-                        }
-                        yield* Effect.yieldNow;
-                      }
-                      for (const row of listed) {
-                        const record = cached.get(row.row_id)!.record;
-                        if (record !== null && typeof row.seq === "number") {
-                          const copyOf = original(record.sessionId, row.seq, record.timestampMs);
-                          if (originals.has(copyOf)) continue;
-                          originals.add(copyOf);
-                        }
-                        if (record !== null && record.timestampMs >= sinceMs)
-                          dbRecords.push(record);
-                      }
-                      for (const [rowId, entry] of reusable ?? []) {
-                        const created = entry.created;
-                        if (
-                          typeof created === "number" &&
-                          created < sinceMs &&
-                          created >= retentionCutoffMs
-                        ) {
-                          cached.set(rowId, entry);
-                        }
-                      }
-                      rowCache.set(key, { version, rows: cached });
-                    }
-                  }).pipe(
-                    (read) =>
-                      Effect.flatMap(SqlClient.SqlClient, (sql) => sql.withTransaction(read)),
-                    NodeSqliteClient.readOnly,
-                    Effect.provide(
-                      NodeSqliteClient.layer({
-                        filename: dbPath,
-                        readonly: true,
-                        writerWorker: true,
-                      }).pipe(
-                        Layer.catch(() =>
-                          NodeSqliteClient.layer({ filename: dbPath, readonly: true }),
+                    }).pipe(
+                      (read) =>
+                        Effect.flatMap(SqlClient.SqlClient, (sql) => sql.withTransaction(read)),
+                      NodeSqliteClient.readOnly,
+                      Effect.provide(
+                        NodeSqliteClient.layer({
+                          filename: dbPath,
+                          readonly: true,
+                          writerWorker: true,
+                        }).pipe(
+                          Layer.catch(() =>
+                            NodeSqliteClient.layer({ filename: dbPath, readonly: true }),
+                          ),
                         ),
                       ),
-                    ),
-                    Effect.catchTags({
-                      SqlError: () => {
-                        sqlFailed = true;
-                        return Effect.void;
-                      },
-                    }),
-                  );
-                }
-                if (!sqlFailed) {
-                  dbSnapshotCache.set(dbPath, {
+                      Effect.catchTags({
+                        SqlError: () => {
+                          sqlFailed = true;
+                          return Effect.void;
+                        },
+                      }),
+                    );
+                  }
+                  if (!sqlFailed) {
+                    dbSnapshotCache.set(dbPath, {
+                      fullStamp,
+                      coveredSinceMs: sinceMs,
+                      missingTables,
+                      records: dbRecords,
+                    });
+                  }
+                  return {
+                    path: dbPath,
                     fullStamp,
-                    coveredSinceMs: sinceMs,
-                    missingTables,
                     records: dbRecords,
-                  });
-                }
-                return {
-                  path: dbPath,
-                  records: dbRecords,
-                  missingTables,
-                  failed: sqlFailed,
-                  changed: !sqlFailed,
-                  rows: scannedRows,
-                  pages: scannedPages,
-                };
+                    missingTables,
+                    failed: sqlFailed,
+                    changed: !sqlFailed,
+                    rows: scannedRows,
+                    pages: scannedPages,
+                  };
+                }),
+              );
+            }),
+          )
+          .pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                const next = (activeDbScans.get(dbPath) ?? 1) - 1;
+                if (next <= 0) activeDbScans.delete(dbPath);
+                else activeDbScans.set(dbPath, next);
               }),
-            );
-          }),
-        );
+            ),
+          );
       }),
     { concurrency: DB_SCAN_CONCURRENCY },
   );
+  const dbStamps = new Map<string, string>();
   for (const scanned of dbScanResults) {
     found = true;
     databaseRows += scanned.rows;
     databasePages += scanned.pages;
+    dbStamps.set(scanned.path, scanned.fullStamp);
     if (scanned.missingTables || scanned.failed) error = true;
     if (scanned.changed) snapshotChanged = true;
     let filtered: UsageRecord[] | null = null;
@@ -1984,39 +2012,54 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
       if (!dbPath.startsWith(prefix)) continue;
       const name = dbPath.slice(prefix.length);
       if (name.includes(path.sep) || !OPENCODE_DB_NAME_PATTERN.test(name)) continue;
-      if (!liveDbPaths.has(dbPath)) {
+      if (!liveDbPaths.has(dbPath) && (activeDbScans.get(dbPath) ?? 0) === 0) {
         dbSnapshotCache.delete(dbPath);
         for (const table of OPENCODE_TABLES) rowCache.delete(`${dbPath}\0${table}`);
-        dbLocks.delete(dbPath);
         snapshotChanged = true;
       }
     }
   }
   // A kept root would answer the next cached read as ok, hiding this failure.
-  if (error) rootScanCache.delete(root);
+  if (error && scanSeq > (latestRootScanSeq.get(root) ?? 0)) {
+    latestRootScanSeq.set(root, scanSeq);
+    rootScanCache.delete(root);
+  }
   if (snapshotChanged && options?.stateDir !== undefined) {
     yield* schedulePersistForStateDir(options.stateDir);
   }
   const result = { files, missing: !found && !error, error };
   if (!error) {
     const scannedAtMs = yield* Clock.currentTimeMillis;
-    const previousRoot = rootScanCache.get(root);
-    const keepWider =
-      !snapshotChanged &&
-      files.length === databases.length &&
-      previousRoot !== undefined &&
-      previousRoot.coveredSinceMs < sinceMs &&
-      files.length === previousRoot.files.length &&
-      files.every((file, index) => previousRoot.files[index]?.path === file.path);
-    const coveredSinceMs = keepWider ? previousRoot.coveredSinceMs : sinceMs;
-    const cachedFiles = keepWider ? previousRoot.files : files;
-    rootScanCache.set(root, {
-      scannedAtMs,
-      coveredSinceMs,
-      files: cachedFiles,
-      missing: result.missing,
-      error: false,
-    });
+    // Check latestRootScanSeq after all yields so the sequence check and cache update are atomic.
+    if (scanSeq > (latestRootScanSeq.get(root) ?? 0)) {
+      const previousRoot = rootScanCache.get(root);
+      const sameDbStamps =
+        previousRoot !== undefined &&
+        previousRoot.dbStamps.size === dbStamps.size &&
+        [...dbStamps.entries()].every(
+          ([dbPath, stamp]) => previousRoot.dbStamps.get(dbPath) === stamp,
+        );
+      const keepWider =
+        !snapshotChanged &&
+        sameDbStamps &&
+        databases.length > 0 &&
+        files.length === databases.length &&
+        previousRoot !== undefined &&
+        previousRoot.coveredSinceMs < sinceMs &&
+        files.length === previousRoot.files.length &&
+        files.every((file, index) => previousRoot.files[index]?.path === file.path);
+      const coveredSinceMs = keepWider ? previousRoot.coveredSinceMs : sinceMs;
+      const cachedFiles = keepWider ? previousRoot.files : files;
+      latestRootScanSeq.set(root, scanSeq);
+      rootScanCache.set(root, {
+        scannedAtMs,
+        coveredSinceMs,
+        dbStamps: keepWider ? previousRoot.dbStamps : dbStamps,
+        files: cachedFiles,
+        missing: result.missing,
+        error: false,
+      });
+    }
   }
   yield* Effect.annotateCurrentSpan({
     "usage.database_rows": databaseRows,
