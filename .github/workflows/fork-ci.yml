@@ -54,7 +54,7 @@ jobs:
         uses: ./.github/actions/ci-changes
 
   check-and-test:
-    name: Typecheck, thread usage and MCP insights tests
+    name: Format, screenshots, smoke and web build
     needs: changes
     if: ${{ github.repository != 'pingdotgg/t3code' && !cancelled() && (needs.changes.outputs.test_server != 'false' || needs.changes.outputs.test_web != 'false' || needs.changes.outputs.test != 'false' || needs.changes.outputs.build != 'false') }}
     runs-on: ubuntu-latest
@@ -192,41 +192,23 @@ jobs:
         working-directory: apps/web
         run: node node_modules/gt/bin/main.js generate --check
 
-      - name: Run delegate usage and MCP server tests
-        if: ${{ !cancelled() && needs.changes.outputs.test_server != 'false' }}
-        working-directory: apps/server
-        run: vp test run src/orchestration-v2/DelegatedTaskUsage.test.ts src/mcp/OrchestratorMcpService.test.ts src/peer/RemoteDelegation.test.ts src/mcp/OrchestratorMcpService.activity.test.ts stories/DelegatedTasks.story.ts src/orchestration-v2/ProjectionStore.test.ts
-
-      - name: Test message swarms and the MCP context budget
-        if: ${{ !cancelled() && needs.changes.outputs.test_server != 'false' }}
-        working-directory: apps/server
-        run: >-
-          vp test run src/orchestration-v2/SwarmEngine.test.ts
-          src/mcp/toolkits/orchestrator/swarm.test.ts src/provider/AgentContextBudget.test.ts
-          src/persistence/ForkMigrations.test.ts src/persistence/Migrations.test.ts
-          src/persistence/Sqlite.test.ts src/cloud/servicePreflight.test.ts
-          src/persistence/reconcileV2PreviewMigration.test.ts
-
-      - name: Test swarm tool presentation
-        if: ${{ !cancelled() && needs.changes.outputs.test != 'false' }}
-        working-directory: packages/shared
-        run: vp test run src/t3McpToolPresentation.test.ts
-
-      - name: Run client projection tests
-        if: ${{ !cancelled() && needs.changes.outputs.test != 'false' }}
-        working-directory: packages/client-runtime
-        run: vp test run src/state/orchestrationV2Projection.test.ts src/state/threadShell.test.ts
-
       - name: Install Chromium
-        if: ${{ !cancelled() && needs.changes.outputs.test_web != 'false' }}
+        if: ${{ !cancelled() && (needs.changes.outputs.test_web != 'false' || needs.changes.outputs.build != 'false') }}
         run: node apps/web/node_modules/playwright/cli.js install --only-shell chromium
 
-      - name: Test swarm UI in Chromium
+      # Sharded web-tests run all browser tests; this single invocation captures UI screenshots.
+      - name: Capture web UI screenshots
         if: ${{ !cancelled() && needs.changes.outputs.test_web != 'false' }}
         working-directory: apps/web
         env:
           VITE_SWARM_UI_SCREENSHOTS: "1"
-        run: vp test run src/components/swarm/Swarm.browser.test.tsx
+          VITE_THREAD_USAGE_SCREENSHOTS: "1"
+          VITE_MCP_SCREENSHOT: "1"
+        run: >-
+          vp test run src/components/swarm/Swarm.browser.test.tsx
+          src/components/chat/ThreadDetailsCard.browser.test.tsx
+          src/components/chat/ThreadDetailsPanel.browser.test.tsx
+          src/components/chat/ThreadDetailsMcp.browser.test.tsx
 
       - name: Upload swarm UI screenshots
         if: ${{ !cancelled() && needs.changes.outputs.test_web != 'false' }}
@@ -236,17 +218,6 @@ jobs:
           path: apps/web/src/components/swarm/__screenshots__/swarm-*.png
           if-no-files-found: error
 
-      - name: Test Thread details
-        if: ${{ !cancelled() && needs.changes.outputs.test_web != 'false' }}
-        working-directory: apps/web
-        env:
-          VITE_THREAD_USAGE_SCREENSHOTS: "1"
-        run: >-
-          vp test run src/components/chat/threadDetailsItems.test.ts
-          src/components/chat/canvasStore.test.ts
-          src/components/chat/ThreadDetailsCard.browser.test.tsx
-          src/components/chat/ThreadDetailsPanel.browser.test.tsx
-
       - name: Upload Thread usage screenshots
         if: ${{ !cancelled() && needs.changes.outputs.test_web != 'false' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -255,22 +226,6 @@ jobs:
           path: apps/web/src/components/chat/__screenshots__/usage-*.png
           if-no-files-found: error
 
-      - name: Run MCP activity and adapter tests
-        if: ${{ !cancelled() && needs.changes.outputs.test_server != 'false' }}
-        working-directory: apps/server
-        run: >-
-          vp test run src/mcp/ThreadMcpInsights.test.ts src/mcp/resolveAgentTools.test.ts
-          src/orchestration-v2/WireProjection.test.ts
-          src/orchestration-v2/Adapters/CodexAdapter.test.ts
-          src/orchestration-v2/Adapters/ClaudeAdapter.test.ts
-
-      - name: Run thread details MCP tests
-        if: ${{ !cancelled() && needs.changes.outputs.test_web != 'false' }}
-        working-directory: apps/web
-        env:
-          VITE_MCP_SCREENSHOT: "1"
-        run: vp test run src/components/chat/ThreadDetailsMcp.browser.test.tsx
-
       - name: Upload MCP panel screenshots
         if: ${{ !cancelled() && needs.changes.outputs.test_web != 'false' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -278,17 +233,10 @@ jobs:
           name: mcp-panel
           path: apps/web/src/components/chat/__screenshots__/ThreadDetailsMcp.browser.test.tsx/*.png
 
-      - name: Run contracts tests
-        if: ${{ !cancelled() && needs.changes.outputs.test != 'false' }}
-        working-directory: packages/contracts
-        run: vp test run --config ../../vite.config.ts --dir . --passWithNoTests
-
       # Types cannot show a service missing from the running server, so open a thread in the real app.
       - name: Open a thread in the real app
         if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
-        run: |
-          (cd scripts && vp exec e2e-web install chromium)
-          vp run scenarios --target web scenarios/thread-opens-by-link.e2e.ts
+        run: vp run scenarios --target web scenarios/thread-opens-by-link.e2e.ts
 
       - name: Verify server answers WebSocket server.probe
         if: ${{ !cancelled() && needs.changes.outputs.test_server != 'false' }}
@@ -306,10 +254,6 @@ jobs:
           path: apps/web/dist
           retention-days: 7
           if-no-files-found: error
-
-      - name: Lint and typecheck changed files
-        if: ${{ !cancelled() }}
-        run: vp exec effect-tsgo vp check --no-fmt $CHECK_FILES
 
   # ci.yml needs upstream's paid runners, so in a fork it stays queued. These run its tests here.
   server-tests:

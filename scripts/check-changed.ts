@@ -11,6 +11,7 @@
 //   vp run check:changed <ref>            compare against the merge base with <ref>
 //   vp run check:changed --compact        only print failing/timed-out step output plus summary
 //   vp run check:changed --format         format changed files before running checks (opt-in)
+//   vp run check:changed --knip           force full-monorepo knip:check even on internal edits
 //   vp run check:changed --no-tests       skip local test runs (for example when CI owns tests)
 //   vp run check:changed --concurrency 1  run the steps one at a time
 //
@@ -163,6 +164,9 @@ const CacheEntry = Schema.fromJsonString(
 );
 const decodeCacheEntry = Schema.decodeEffect(CacheEntry);
 const encodeCacheEntry = Schema.encodeEffect(CacheEntry);
+const decodePackageManifest = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+);
 
 const collectBytes = (stream: Stream.Stream<Uint8Array, PlatformError.PlatformError>) =>
   Stream.runCollect(stream).pipe(Effect.map((chunks) => Buffer.concat(chunks)));
@@ -339,12 +343,76 @@ export const docReaderTests = (files: ReadonlyArray<string>) =>
     ? ["apps/server/src/cloud/ConnectReachability.test.ts"]
     : [];
 
+const INDEX_ENTRYPOINT = /(?:^|\/)index\.[cm]?[jt]sx?$/;
+
+function collectManifestTargetPaths(value: unknown, out: Set<string>): void {
+  if (typeof value === "string") {
+    const normalized = value.replace(/^\.\//, "");
+    if (normalized.length > 0 && normalized !== "package.json") out.add(normalized);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const entry of value) collectManifestTargetPaths(entry, out);
+    return;
+  }
+  if (typeof value === "object" && value !== null) {
+    for (const entry of Object.values(value)) collectManifestTargetPaths(entry, out);
+  }
+}
+
+export function collectManifestEntrypoints(
+  packageDir: string,
+  manifest: Readonly<Record<string, unknown>>,
+): ReadonlyArray<string> {
+  const relative = new Set<string>();
+  for (const field of ["exports", "main", "module", "types", "bin"] as const) {
+    collectManifestTargetPaths(manifest[field], relative);
+  }
+  const prefix =
+    packageDir === "." || packageDir === "" ? "" : `${packageDir.replace(/\/+$/, "")}/`;
+  return [...relative].map((entry) => `${prefix}${entry}`);
+}
+
+export function shouldRunKnip(input: {
+  readonly files: ReadonlyArray<string>;
+  readonly addedOrDeleted: ReadonlySet<string>;
+  readonly entrypoints: ReadonlyArray<string>;
+}): boolean {
+  const exactEntrypoints = new Set<string>();
+  const wildcardEntrypoints: Array<RegExp> = [];
+  for (const entrypoint of input.entrypoints) {
+    if (entrypoint.includes("*")) {
+      wildcardEntrypoints.push(
+        new RegExp(`^${entrypoint.split("*").map(escapeRegExp).join(".*")}$`),
+      );
+    } else {
+      exactEntrypoints.add(entrypoint);
+    }
+  }
+  return input.files.some((file) => {
+    const baseName = file.slice(file.lastIndexOf("/") + 1);
+    if (
+      baseName === "package.json" ||
+      file === "knip.jsonc" ||
+      file === "pnpm-workspace.yaml" ||
+      input.addedOrDeleted.has(file) ||
+      INDEX_ENTRYPOINT.test(file) ||
+      exactEntrypoints.has(file) ||
+      wildcardEntrypoints.some((pattern) => pattern.test(file))
+    ) {
+      return true;
+    }
+    return false;
+  });
+}
+
 const checkChanged = Effect.fn("checkChanged")(function* (input: {
   readonly ref: Option.Option<string>;
   readonly concurrency: Option.Option<number>;
   readonly timeout: Option.Option<number>;
   readonly compact: boolean;
   readonly format: boolean;
+  readonly knip: boolean;
   readonly noTests: boolean;
 }) {
   const fs = yield* FileSystem.FileSystem;
@@ -404,6 +472,23 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     }
     return hash.digest("hex");
   });
+  const hashFileMetadata = Effect.fn("checkChanged.hashFileMetadata")(function* (
+    fileList: ReadonlyArray<string>,
+  ) {
+    const hash = NodeCrypto.createHash("sha256");
+    for (const file of fileList) {
+      hash.update(`\0${file}\0`);
+      const info = yield* Effect.option(fs.stat(inRoot(file)));
+      if (Option.isSome(info) && info.value.type === "File") {
+        const mtimeMs = Option.match(info.value.mtime, {
+          onNone: () => "",
+          onSome: (at) => String(at.getTime()),
+        });
+        hash.update(`${mtimeMs}:${info.value.size}\0`);
+      }
+    }
+    return hash.digest("hex");
+  });
   const inputSnapshot = Effect.gen(function* () {
     const flags = ["--no-renames", "--no-ext-diff", "--no-textconv", base, "--"];
     const raw = yield* git(root, ["diff", "--raw", "-z", "--no-abbrev", ...flags]);
@@ -437,11 +522,16 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       generated: yield* hashFiles(byCategory.generated),
       declarations: yield* hashFiles(byCategory.declarations),
       env: yield* hashFiles(byCategory.env),
-      install: yield* hashFiles(["node_modules/.modules.yaml", "node_modules/.pnpm/lock.yaml"]),
+      install: yield* hashFileMetadata([
+        "node_modules/.modules.yaml",
+        "node_modules/.pnpm/lock.yaml",
+      ]),
     };
     const keyHash = NodeCrypto.createHash("sha256");
     // CI changes test behavior (vite.config.ts rejects .only under CI).
-    keyHash.update(`${process.version}\0${base}\0${ci}\0${input.noTests ? "no-tests" : "tests"}\0`);
+    keyHash.update(
+      `${process.version}\0${base}\0${ci}\0${input.noTests ? "no-tests" : "tests"}\0${input.knip ? "knip" : "knip-gated"}\0`,
+    );
     for (const category of Object.keys(INPUT_CATEGORY_LABELS) as ReadonlyArray<InputCategory>) {
       keyHash.update(`${category}:${categories[category]}\0`);
     }
@@ -581,13 +671,36 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     return pattern.length > 0 ? [{ test, names, pattern }] : [];
   });
 
-  // knip:check cannot be scoped to a package. Any code change can leave a file,
-  // export, or dependency unused (removing the last import of a helper does), so
-  // it runs whenever code or a manifest changes. It reparses only what changed
-  // since its last run in this checkout.
-  const runKnip = files.some(
-    (file) => CODE.test(file) || path.basename(file) === "package.json" || file === "knip.jsonc",
-  );
+  // Full-monorepo knip:check cannot be scoped to a package. Gate it on manifest, config,
+  // exported entrypoint, or added/deleted file changes; pass --knip to force it on internal edits.
+  const addedOrDeletedTracked = yield* gitPaths(root, "diff", [
+    "--name-only",
+    "--no-renames",
+    "--diff-filter=AD",
+    base,
+    "--",
+  ]);
+  const currentUntracked = yield* untrackedFiles;
+  const presentSet = new Set(present);
+  const addedOrDeleted = new Set([
+    ...addedOrDeletedTracked,
+    ...currentUntracked,
+    ...files.filter((file) => !presentSet.has(file)),
+  ]);
+  const packageEntrypoints = (yield* Effect.forEach(packages, (pkg) =>
+    fs.readFileString(inRoot(`${pkg.dir}/package.json`)).pipe(
+      Effect.flatMap(decodePackageManifest),
+      Effect.map((manifest) => collectManifestEntrypoints(pkg.dir, manifest)),
+      Effect.orElseSucceed((): ReadonlyArray<string> => []),
+    ),
+  )).flat();
+  const runKnip =
+    input.knip ||
+    shouldRunKnip({
+      files,
+      addedOrDeleted,
+      entrypoints: packageEntrypoints,
+    });
 
   // A version bump can leave a patch unused, causing pnpm to reject the install
   // with ERR_PNPM_UNUSED_PATCH. Check it here as Release Smoke does in CI.
@@ -767,7 +880,11 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     summary.push("  tests skipped: --no-tests");
   }
   if (!runPatchCheck) summary.push("  unused patch check skipped: no dependency files changed");
-  if (!runKnip) summary.push("  knip skipped: no code or manifest changed");
+  if (!runKnip) {
+    summary.push(
+      "  knip skipped: no manifest, entrypoint, or added/deleted files changed (pass --knip to force)",
+    );
+  }
   yield* Console.log(`\n${summary.join("\n")}`);
 
   if (results.some((result) => result.outcome !== "pass")) return false;
@@ -822,6 +939,12 @@ export const checkChangedCommand = Command.make(
     format: Flag.Boolean("format").pipe(
       Flag.withDescription(
         "Format changed files before running checks (opt-in; default is read-only).",
+      ),
+      Flag.withDefault(false),
+    ),
+    knip: Flag.Boolean("knip").pipe(
+      Flag.withDescription(
+        "Run full-monorepo knip:check even when only internal implementation files changed.",
       ),
       Flag.withDefault(false),
     ),

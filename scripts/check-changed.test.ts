@@ -12,8 +12,10 @@ import * as TestClock from "effect/testing/TestClock";
 
 import {
   changedInputCategories,
+  collectManifestEntrypoints,
   compactStepOutput,
   runSteps,
+  shouldRunKnip,
   type InputCategoryDigests,
   type Step,
 } from "./check-changed.ts";
@@ -471,4 +473,92 @@ it("--no-tests skips test steps and keeps its cache separate from full runs", ()
   expect(full.status, full.stdout + full.stderr).toBe(0);
   expect(full.stdout).not.toContain("  cache: hit");
   expect(project.calls().some(({ args }) => args[0] === "test")).toBe(true);
+});
+
+it("gates knip on manifests, exported entrypoints, and added or deleted files, with --knip override", () => {
+  const entrypoints = collectManifestEntrypoints("packages/example", {
+    main: "./src/main.ts",
+    exports: {
+      ".": { types: "./src/index.ts", import: "./src/index.ts" },
+      "./public": "./src/public.ts",
+      "./vendor/*": "./src/vendor/*",
+    },
+  });
+  expect(entrypoints).toEqual([
+    "packages/example/src/index.ts",
+    "packages/example/src/public.ts",
+    "packages/example/src/vendor/*",
+    "packages/example/src/main.ts",
+  ]);
+  expect(
+    shouldRunKnip({
+      files: ["packages/example/src/internal.ts"],
+      addedOrDeleted: new Set(),
+      entrypoints,
+    }),
+  ).toBe(false);
+  expect(
+    shouldRunKnip({
+      files: ["packages/example/src/public.ts"],
+      addedOrDeleted: new Set(),
+      entrypoints,
+    }),
+  ).toBe(true);
+  expect(
+    shouldRunKnip({
+      files: ["packages/example/src/vendor/foo.ts"],
+      addedOrDeleted: new Set(),
+      entrypoints,
+    }),
+  ).toBe(true);
+  expect(
+    shouldRunKnip({
+      files: ["packages/example/src/internal.ts"],
+      addedOrDeleted: new Set(["packages/example/src/internal.ts"]),
+      entrypoints,
+    }),
+  ).toBe(true);
+  expect(
+    shouldRunKnip({
+      files: ["packages/example/package.json"],
+      addedOrDeleted: new Set(),
+      entrypoints,
+    }),
+  ).toBe(true);
+
+  using project = launcherFixture();
+  project.write(project.source, "export const value = 2;\n");
+
+  const internal = project.run("", ["--compact"]);
+  expect(internal.status, internal.stdout + internal.stderr).toBe(0);
+  expect(internal.stdout).toContain("knip skipped:");
+  expect(project.calls().some(({ args }) => args[0] === "run" && args[1] === "knip:check")).toBe(
+    false,
+  );
+
+  const forced = project.run("", ["--compact", "--knip"]);
+  expect(forced.status, forced.stdout + forced.stderr).toBe(0);
+  expect(forced.stdout).not.toContain("knip skipped:");
+  expect(project.calls().some(({ args }) => args[0] === "run" && args[1] === "knip:check")).toBe(
+    true,
+  );
+});
+
+it("fingerprints install metadata by mtime and size without full file reads", () => {
+  using project = launcherFixture();
+  project.write(project.source, "export const value = 2;\n");
+  project.write("node_modules/.pnpm/lock.yaml", "lockfileVersion: '9.0'\n");
+
+  const first = project.run("", ["--compact"]);
+  expect(first.status, first.stdout + first.stderr).toBe(0);
+  expect(first.stdout).toContain("  cache: updated");
+
+  const hit = project.run("", ["--compact"]);
+  expect(hit.status, hit.stdout + hit.stderr).toBe(0);
+  expect(hit.stdout).toContain("  cache: hit");
+
+  project.write("node_modules/.pnpm/lock.yaml", "lockfileVersion: '9.0'\n# updated\n");
+  const miss = project.run("", ["--compact"]);
+  expect(miss.status, miss.stdout + miss.stderr).toBe(0);
+  expect(miss.stdout).toContain("  cache: updated");
 });
