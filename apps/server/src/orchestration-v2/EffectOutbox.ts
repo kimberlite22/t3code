@@ -931,7 +931,6 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           if (rows.length === 1) {
             cancellationSignals.delete(effectId);
             yield* signalSettled([effectId]);
-            for (const listener of failedListeners) listener(effectId);
             yield* notifyAvailable();
           }
           return rows.length === 1;

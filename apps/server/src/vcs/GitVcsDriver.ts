@@ -1539,6 +1539,17 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       const preparing = input.prepareObjectsIn !== undefined;
       if (preparing && input.prepareObjectsIn !== gitCommonDir) return null;
       const previousCheckpointRef = input.previousCheckpointRef;
+      const canFastPathUnchanged =
+        !preparing && !input.rebuildIndex && previousCheckpointRef !== undefined;
+      // When no previous checkpoint is supplied, fork the reflog read up front alongside
+      // config lookup (preserving rev-parse -> log -> config ordering); otherwise defer it
+      // until after the unchanged-checkout fast path misses.
+      const eagerMoves = canFastPathUnchanged
+        ? undefined
+        : yield* Effect.forkScoped(
+            preparing || head === undefined ? Effect.succeed([]) : readHeadMoves(input.cwd),
+            { startImmediately: true },
+          );
       const readPreviousCheckpoint = () =>
         previousCheckpointRef === undefined
           ? Effect.succeed(null)
@@ -1627,8 +1638,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       // Fast-path unchanged checkouts: reuse the previous checkpoint ref when HEAD and the working
       // tree match the kept capture index, avoiding `git add -A`, `ls-files --ignored`, and `diff --cached`.
       if (
-        !preparing &&
-        !input.rebuildIndex &&
+        canFastPathUnchanged &&
         previous !== null &&
         headExists &&
         head !== undefined &&
@@ -1674,10 +1684,12 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
 
       // Read the reflog alongside scratch index preparation, but finish before staging so a
       // branch switch during staging still belongs to the next checkpoint.
-      const moves = yield* Effect.forkScoped(
-        preparing || head === undefined ? Effect.succeed([]) : readHeadMoves(input.cwd),
-        { startImmediately: true },
-      );
+      const moves =
+        eagerMoves ??
+        (yield* Effect.forkScoped(
+          preparing || head === undefined ? Effect.succeed([]) : readHeadMoves(input.cwd),
+          { startImmediately: true },
+        ));
       const indexId = yield* random.uuidV4();
       const tempIndexPath = path.join(gitCommonDir, `t3-checkpoint-index-${indexId}`);
       // VcsProcess clears inherited object selectors, so every other command uses this store.
