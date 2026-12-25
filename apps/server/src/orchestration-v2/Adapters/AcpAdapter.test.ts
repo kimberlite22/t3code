@@ -5487,4 +5487,86 @@ describe("AcpAdapter", () => {
       );
     }).pipe(Effect.provide(layerTest)),
   );
+
+  it.effect(
+    "serves auto-approved session/request_permission without waiting on outliving subagent or config I/O",
+    () =>
+      Effect.gen(function* () {
+        const reconcileEntered = yield* Deferred.make<void>();
+        const releaseReconcile = yield* Deferred.make<void>();
+        const configEntered = yield* Deferred.make<void>();
+        const releaseConfig = yield* Deferred.make<void>();
+        let armConfig = false;
+
+        const opened = yield* openAcpHarness({
+          flavor: {
+            replyEndsWithUsageUpdate: true,
+            extractSubagentUpdate: (toolCall) =>
+              toolCall.toolCallId === "sub-outlive-1"
+                ? {
+                    nativeTaskId: "sub-outlive-1",
+                    childSessionId: "child-outlive-1",
+                    title: "Worker",
+                    prompt: "work",
+                    model: null,
+                    status: "running",
+                    result: null,
+                  }
+                : undefined,
+            subagentsOutlivingPrompt: () =>
+              Deferred.succeed(reconcileEntered, undefined).pipe(
+                Effect.andThen(Deferred.await(releaseReconcile)),
+                Effect.as({ atWork: ["sub-outlive-1"], parked: [], ended: [] }),
+              ),
+            onSessionConfigurationUpdate: () =>
+              armConfig
+                ? Deferred.succeed(configEntered, undefined).pipe(
+                    Effect.andThen(Deferred.await(releaseConfig)),
+                    Effect.as("catalog-updated"),
+                  )
+                : Effect.succeed("catalog-initial"),
+          },
+          runtime: {
+            onPrompt: () => Effect.never,
+          },
+        });
+
+        const controller = opened.controller();
+        yield* opened.thread.startTurn("Start turn");
+        yield* emit(controller, u.tc("sub-outlive-1", "Worker", "other", "completed"));
+
+        // 1. Auto-approved permission completes even while onSessionConfigurationUpdate is blocked.
+        armConfig = true;
+        const configFiber = yield* controller
+          .emitSessionUpdate({ sessionUpdate: "config_option_update", configOptions: [] })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(configEntered);
+        const configPerm = yield* controller.requestPermission({
+          sessionId: SESSION_ID,
+          toolCall: { toolCallId: "perm-during-config", kind: "read", title: "Read" },
+          options: [{ optionId: "allow-once", name: "Allow", kind: "allow_once" }],
+        });
+        assert.deepEqual(configPerm, {
+          outcome: { outcome: "selected", optionId: "allow-once" },
+        });
+        yield* Deferred.succeed(releaseConfig, undefined);
+        yield* Fiber.join(configFiber);
+
+        // 2. Auto-approved permission completes even while subagentsOutlivingPrompt is blocked.
+        const reconcileFiber = yield* controller
+          .emitSessionUpdate({ sessionUpdate: "usage_update", used: 10, size: 1000 })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(reconcileEntered);
+        const reconcilePerm = yield* controller.requestPermission({
+          sessionId: SESSION_ID,
+          toolCall: { toolCallId: "perm-during-reconcile", kind: "read", title: "Read" },
+          options: [{ optionId: "allow-once", name: "Allow", kind: "allow_once" }],
+        });
+        assert.deepEqual(reconcilePerm, {
+          outcome: { outcome: "selected", optionId: "allow-once" },
+        });
+        yield* Deferred.succeed(releaseReconcile, undefined);
+        yield* Fiber.join(reconcileFiber);
+      }).pipe(Effect.provide(layerTest)),
+  );
 });

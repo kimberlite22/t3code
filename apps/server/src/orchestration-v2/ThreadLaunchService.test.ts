@@ -28,6 +28,7 @@ import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.t
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import type * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import {
@@ -998,4 +999,112 @@ it.live(
         }).pipe(Effect.provide(layerTaskFolders));
       }),
     ),
+);
+
+it.live(
+  "releases the workspace without waiting for a slow branch-name LLM call and renames asynchronously",
+  () =>
+    withGitRepo("launch-async-branch-rename-", ({ repo, git }) =>
+      Effect.gen(function* () {
+        const allowBranchName = yield* Deferred.make<void>();
+        const fixture = makeLaunchFixture({
+          workspaceRoot: repo,
+          generateBranchName: () =>
+            Deferred.await(allowBranchName).pipe(Effect.as({ branch: "async-renamed-branch" })),
+        });
+        yield* Effect.gen(function* () {
+          const launches = yield* ThreadLaunch.ThreadLaunchService;
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const launched = yield* launches.launch(
+            launchInput({
+              command: "command:launch:async-rename",
+              thread: "thread:async-rename",
+              message: "Start quickly",
+              workspace: { type: "worktree", baseRef: "main" },
+            }),
+          );
+          // Workspace becomes ready while generateBranchName is still blocked.
+          const settled = yield* preparationSettled(launched.threadId);
+          assert.equal(settled.runs[0]?.status, "starting");
+          assert.isNotNull(settled.thread.worktreePath);
+          assert.notEqual(settled.thread.branch, "async-renamed-branch");
+          // Unblocking the LLM completes the rename asynchronously.
+          yield* Deferred.succeed(allowBranchName, undefined);
+          yield* threads.streamStoredEventsFrom({ threadId: launched.threadId }).pipe(
+            Stream.filter(
+              (stored) =>
+                stored.event.type === "thread.metadata-updated" &&
+                stored.event.payload.branch === "async-renamed-branch",
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+          );
+          const currentBranch = yield* git
+            .execute({
+              operation: "launch-test",
+              cwd: settled.thread.worktreePath!,
+              args: ["branch", "--show-current"],
+            })
+            .pipe(Effect.map(({ stdout }) => stdout.trim()));
+          assert.equal(currentBranch, "async-renamed-branch");
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
+);
+
+it.live("skips redundant origin base fetches within 30 seconds across check and launch", () =>
+  withGitRepo("launch-fetch-cache-", ({ tmp, repo, git }) =>
+    Effect.gen(function* () {
+      const origin = `${tmp}/origin.git`;
+      yield* git.execute({ operation: "launch-test", cwd: tmp, args: ["init", "--bare", origin] });
+      yield* git.execute({
+        operation: "launch-test",
+        cwd: repo,
+        args: ["remote", "add", "origin", origin],
+      });
+      yield* git.execute({
+        operation: "launch-test",
+        cwd: repo,
+        args: ["push", "-u", "origin", "main"],
+      });
+
+      let fetchCalls = 0;
+      const fixture = makeLaunchFixture({ workspaceRoot: repo });
+      const countingWorkflowLayer = Layer.effect(
+        GitWorkflow.GitWorkflowService,
+        Effect.map(GitWorkflow.GitWorkflowService, (real) =>
+          GitWorkflow.GitWorkflowService.of({
+            ...real,
+            fetchWorktreeBaseCommit: (input) =>
+              Effect.sync(() => {
+                fetchCalls += 1;
+              }).pipe(Effect.andThen(real.fetchWorktreeBaseCommit(input))),
+          }),
+        ),
+      ).pipe(Layer.provideMerge(fixture.layer));
+      const launchLayer = Layer.fresh(ThreadLaunch.layer).pipe(
+        Layer.provideMerge(countingWorkflowLayer),
+      );
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const strategy = {
+          type: "worktree" as const,
+          baseRef: "main",
+          startFromOrigin: true,
+        };
+        yield* launches.checkWorktreeBase({ projectId, workspaceStrategy: strategy });
+        const launched = yield* launches.launch(
+          launchInput({
+            command: "command:launch:fetch-cached",
+            thread: "thread:fetch-cached",
+            message: "Start",
+            workspace: strategy,
+          }),
+        );
+        const settled = yield* preparationSettled(launched.threadId);
+        assert.equal(settled.runs[0]?.status, "starting");
+        assert.equal(fetchCalls, 1);
+      }).pipe(Effect.provide(launchLayer));
+    }),
+  ),
 );

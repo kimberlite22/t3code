@@ -3127,9 +3127,20 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const trailingTranscriptDrains = new Set<ActiveAcpSubagent>();
         // Outliving subagents (e.g. swarm workers) that parked at idle and may wake in a later turn.
         const idleOutlivingSubagents = new Map<string, Map<string, ActiveAcpSubagent>>();
+        interface SessionUpdatePostWork {
+          publishConfig: boolean;
+          reconcileContext: ActiveAcpTurn | null;
+          afterUsageUpdate: boolean;
+        }
+        // Owned by the single fiber holding runtimeCallbackPermit during projectAcpRuntimeSessionUpdateEffect.
+        let activeSessionUpdatePostWork: SessionUpdatePostWork | null = null;
         let reconcileOutlivingSubagents: (
           context: ActiveAcpTurn,
-          options?: { readonly allowIdle?: boolean; readonly rearmOnClear?: boolean },
+          options?: {
+            readonly allowIdle?: boolean;
+            readonly rearmOnClear?: boolean;
+            readonly guard?: Effect.Effect<boolean>;
+          },
         ) => Effect.Effect<void> = () => Effect.void;
         const unreadToolCalls = makeAcpUnreadToolCalls();
         // session/load replays history before activeSessionId names the loaded session.
@@ -5645,33 +5656,20 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               if (flavor.subagentsOutlivingPrompt !== undefined) {
                 const active = yield* Ref.get(activeTurn);
                 if (
-                  changed ||
-                  (active !== null &&
-                    active.promptSettled &&
-                    !active.finalized &&
-                    !active.interrupted &&
-                    active.nativeThreadId === subagent.rootSessionId)
+                  active !== null &&
+                  !active.finalized &&
+                  !active.interrupted &&
+                  active.nativeThreadId === subagent.rootSessionId &&
+                  (changed || active.promptSettled)
                 ) {
-                  yield* runtimeCallbackPermit.withPermit(
-                    Effect.gen(function* () {
-                      if (
-                        (yield* Deferred.isDone(stop)) ||
-                        (yield* Ref.get(stoppedRunQuarantine))
-                      ) {
-                        return;
-                      }
-                      const current = yield* Ref.get(activeTurn);
-                      if (
-                        current === null ||
-                        current.finalized ||
-                        current.interrupted ||
-                        current.nativeThreadId !== subagent.rootSessionId
-                      ) {
-                        return;
-                      }
-                      yield* reconcileOutlivingSubagents(current, { rearmOnClear: true });
+                  yield* reconcileOutlivingSubagents(active, {
+                    rearmOnClear: true,
+                    guard: Effect.gen(function* () {
+                      return (
+                        !(yield* Deferred.isDone(stop)) && !(yield* Ref.get(stoppedRunQuarantine))
+                      );
                     }),
-                  );
+                  });
                 }
               }
               idleStep = changed
@@ -6573,6 +6571,35 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           });
         });
 
+        /** Runs transcript drains and follower stops outside runtimeCallbackPermit before applying a report. */
+        const prepareOutlivingSubagentsTransition = Effect.fnUntraced(function* (
+          candidates: OutlivingSubagentCandidates,
+          reported: OutlivingSubagentsReport,
+        ) {
+          const atWork = new Set(reported.atWork);
+          const parked = new Set(reported.parked);
+          const ended = new Set(reported.ended);
+          for (const [taskId, candidate] of candidates) {
+            const { subagent } = candidate;
+            if (
+              subagent.task.status !== candidate.status ||
+              subagent.lifecycleEpoch !== candidate.epoch
+            ) {
+              continue;
+            }
+            if (
+              subagent.wakeTranscript === "pending" &&
+              (parked.has(taskId) || ended.has(taskId))
+            ) {
+              subagent.wakeTranscript = "retry";
+              yield* drainSubagentTranscript(subagent, true);
+            }
+            if (subagent.task.status === "idle" && atWork.has(taskId)) {
+              yield* stopSubagentTranscriptFollower(subagent);
+            }
+          }
+        });
+
         /** Applies one read of outliving subagents to the open turn: idle, park, unpark, or wake. */
         const applyOutlivingSubagentsReport = Effect.fn("applyOutlivingSubagentsReport")(function* (
           context: ActiveAcpTurn,
@@ -6598,17 +6625,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             }
             const workers = reported.workerIds?.get(taskId);
             if (workers !== undefined) subagent.workerIds = workers;
-            // A worker can finish and park again before the queued wake starts. No running
-            // transcript follower will pick up its reply in that case.
-            if (
-              subagent.wakeTranscript === "pending" &&
-              (parked.has(taskId) || ended.has(taskId))
-            ) {
-              // Mark the retry before reading. If the turn ends during the read, its
-              // final drain waits on the same permit until the reply has been published.
-              subagent.wakeTranscript = "retry";
-              yield* drainSubagentTranscript(subagent, true);
-            }
             if (canIdleOutlivingSubagent(context, taskId, subagent, allowIdle)) {
               if (atWork.has(taskId)) continue;
               yield* emitSubagent(context, {
@@ -6755,6 +6771,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 ) {
                   continue;
                 }
+                if (turn !== null && turn.nativeThreadId === sessionId) {
+                  yield* prepareOutlivingSubagentsTransition(candidates, reported);
+                }
                 yield* runtimeCallbackPermit.withPermit(
                   Effect.gen(function* () {
                     if (
@@ -6818,6 +6837,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             reconcileOptions?: {
               readonly allowIdle?: boolean;
               readonly rearmOnClear?: boolean;
+              readonly guard?: Effect.Effect<boolean>;
             },
           ) {
             if (flavor.subagentsOutlivingPrompt === undefined) return;
@@ -6825,78 +6845,139 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               Ref.get(activeTurn),
               (current) => !context.finalized && !context.interrupted && current === context,
             );
-            if (!(yield* isTurnActive)) return;
+            const canProceed = Effect.gen(function* () {
+              if (reconcileOptions?.guard !== undefined && !(yield* reconcileOptions.guard)) {
+                return false;
+              }
+              return yield* isTurnActive;
+            });
             const allowIdle = reconcileOptions?.allowIdle !== false;
-            const hadDeferredWork =
-              reconcileOptions?.rearmOnClear === true && hasDeferredBackgroundWork(context);
             const nativeTaskId = (subagent: ActiveAcpSubagent) =>
               subagent.task.nativeTaskRef?.nativeId ?? String(subagent.task.id);
+            const collectCandidates = () => {
+              const candidates = new Map<string, OutlivingSubagentCandidate>();
+              for (const subagent of context.subagents.values()) {
+                const taskId = nativeTaskId(subagent);
+                if (
+                  canIdleOutlivingSubagent(context, taskId, subagent, allowIdle) ||
+                  subagent.task.status === "idle"
+                ) {
+                  candidates.set(taskId, {
+                    subagent,
+                    status: subagent.task.status,
+                    epoch: subagent.lifecycleEpoch,
+                  });
+                }
+              }
+              for (const [taskId, subagent] of idleOutlivingSubagents.get(context.nativeThreadId) ??
+                []) {
+                if (!candidates.has(taskId) && subagent.task.status === "idle") {
+                  candidates.set(taskId, {
+                    subagent,
+                    status: subagent.task.status,
+                    epoch: subagent.lifecycleEpoch,
+                  });
+                }
+              }
+              return candidates;
+            };
+            const initial = yield* runtimeCallbackPermit.withPermit(
+              Effect.gen(function* () {
+                if (!(yield* canProceed)) return null;
+                const hadDeferredWork =
+                  reconcileOptions?.rearmOnClear === true && hasDeferredBackgroundWork(context);
+                const carryover = yield* Ref.get(carryoverSubagents);
+                const tracked = new Set([
+                  ...context.subagents.keys(),
+                  ...(idleOutlivingSubagents.get(context.nativeThreadId)?.keys() ?? []),
+                  ...(carryover?.sessionId === context.nativeThreadId
+                    ? carryover.subagents.map(nativeTaskId)
+                    : []),
+                ]);
+                return { hadDeferredWork, tracked };
+              }),
+            );
+            if (initial === null) return;
+            // Perform external I/O outside runtimeCallbackPermit so permission requests never stall behind it.
             if (flavor.outlivingSubagentsAtWork !== undefined) {
-              const carryover = yield* Ref.get(carryoverSubagents);
-              const tracked = new Set([
-                ...context.subagents.keys(),
-                ...(idleOutlivingSubagents.get(context.nativeThreadId)?.keys() ?? []),
-                ...(carryover?.sessionId === context.nativeThreadId
-                  ? carryover.subagents.map(nativeTaskId)
-                  : []),
-              ]);
               const atWork = yield* flavor.outlivingSubagentsAtWork({
                 sessionId: context.nativeThreadId,
               });
-              for (const child of atWork) {
-                if (
-                  tracked.has(child.nativeTaskId) ||
-                  context.subagentsBySessionId.has(child.childSessionId)
-                ) {
-                  continue;
-                }
-                if (!(yield* isTurnActive)) return;
-                yield* emitSubagent(context, {
-                  ...child,
-                  model: null,
-                  status: child.parked === true ? "idle" : "running",
-                  result: null,
-                });
+              const untracked = atWork.filter((child) => !initial.tracked.has(child.nativeTaskId));
+              if (untracked.length > 0) {
+                const stillActive = yield* runtimeCallbackPermit.withPermit(
+                  Effect.gen(function* () {
+                    if (!(yield* canProceed)) return false;
+                    const carryover = yield* Ref.get(carryoverSubagents);
+                    const trackedNow = new Set([
+                      ...context.subagents.keys(),
+                      ...(idleOutlivingSubagents.get(context.nativeThreadId)?.keys() ?? []),
+                      ...(carryover?.sessionId === context.nativeThreadId
+                        ? carryover.subagents.map(nativeTaskId)
+                        : []),
+                    ]);
+                    for (const child of untracked) {
+                      if (
+                        trackedNow.has(child.nativeTaskId) ||
+                        context.subagentsBySessionId.has(child.childSessionId)
+                      ) {
+                        continue;
+                      }
+                      yield* emitSubagent(context, {
+                        ...child,
+                        model: null,
+                        status: child.parked === true ? "idle" : "running",
+                        result: null,
+                      });
+                    }
+                    return true;
+                  }),
+                );
+                if (!stillActive) return;
               }
             }
-            const candidates = new Map<string, OutlivingSubagentCandidate>();
-            for (const subagent of context.subagents.values()) {
-              const taskId = nativeTaskId(subagent);
-              if (
-                canIdleOutlivingSubagent(context, taskId, subagent, allowIdle) ||
-                subagent.task.status === "idle"
-              ) {
-                candidates.set(taskId, {
-                  subagent,
-                  status: subagent.task.status,
-                  epoch: subagent.lifecycleEpoch,
-                });
-              }
-            }
-            for (const [taskId, subagent] of idleOutlivingSubagents.get(context.nativeThreadId) ??
-              []) {
-              if (!candidates.has(taskId) && subagent.task.status === "idle") {
-                candidates.set(taskId, {
-                  subagent,
-                  status: subagent.task.status,
-                  epoch: subagent.lifecycleEpoch,
-                });
-              }
-            }
-            if (candidates.size === 0) return;
+            const candidateSnapshot = yield* runtimeCallbackPermit.withPermit(
+              Effect.gen(function* () {
+                if (!(yield* canProceed)) return null;
+                const candidates = collectCandidates();
+                if (candidates.size === 0) return null;
+                return {
+                  candidates,
+                  nativeTaskIds: [...candidates.keys()],
+                  childSessionIds: knownChildSessions(candidates),
+                  parkedTaskIds: [...candidates]
+                    .filter(([, { subagent }]) => subagent.task.parked)
+                    .map(([id]) => id),
+                };
+              }),
+            );
+            if (candidateSnapshot === null) return;
             const reported = yield* flavor.subagentsOutlivingPrompt({
               sessionId: context.nativeThreadId,
-              nativeTaskIds: [...candidates.keys()],
-              childSessionIds: knownChildSessions(candidates),
-              parkedTaskIds: [...candidates]
-                .filter(([, { subagent }]) => subagent.task.parked)
-                .map(([id]) => id),
+              nativeTaskIds: candidateSnapshot.nativeTaskIds,
+              childSessionIds: candidateSnapshot.childSessionIds,
+              parkedTaskIds: candidateSnapshot.parkedTaskIds,
             });
-            yield* applyOutlivingSubagentsReport(context, candidates, reported, allowIdle);
-            yield* watchParkedSubagents;
-            if (hadDeferredWork && (yield* isTurnActive) && !hasDeferredBackgroundWork(context)) {
-              yield* rearmDeferredFinalize(context);
-            }
+            yield* prepareOutlivingSubagentsTransition(candidateSnapshot.candidates, reported);
+            yield* runtimeCallbackPermit.withPermit(
+              Effect.gen(function* () {
+                if (!(yield* canProceed)) return;
+                yield* applyOutlivingSubagentsReport(
+                  context,
+                  candidateSnapshot.candidates,
+                  reported,
+                  allowIdle,
+                );
+                yield* watchParkedSubagents;
+                if (
+                  initial.hadDeferredWork &&
+                  (yield* isTurnActive) &&
+                  !hasDeferredBackgroundWork(context)
+                ) {
+                  yield* rearmDeferredFinalize(context);
+                }
+              }),
+            );
           },
         );
 
@@ -7477,7 +7558,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             ((previousStatus !== "running" && status === "running") ||
               (previous?.status !== "completed" && toolCall.status === "completed"))
           ) {
-            yield* reconcileOutlivingSubagents(context);
+            if (activeSessionUpdatePostWork !== null) {
+              activeSessionUpdatePostWork.reconcileContext = context;
+            } else {
+              yield* reconcileOutlivingSubagents(context, { rearmOnClear: true }).pipe(
+                Effect.ignoreCause,
+                Effect.forkIn(sessionScope),
+                Effect.asVoid,
+              );
+            }
           }
           yield* rearmDeferredFinalize(context);
         });
@@ -8502,9 +8591,23 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             } else if (context.nativeThreadId === notification.sessionId) {
               if (update.sessionUpdate === "usage_update") {
                 context.replyOpen = false;
-                yield* reconcileOutlivingSubagents(context);
-                yield* rearmDeferredFinalize(context);
-                yield* scheduleUnsettledReplyVerification(context);
+                if (
+                  flavor.subagentsOutlivingPrompt !== undefined &&
+                  activeSessionUpdatePostWork !== null
+                ) {
+                  activeSessionUpdatePostWork.reconcileContext = context;
+                  activeSessionUpdatePostWork.afterUsageUpdate = true;
+                } else {
+                  if (flavor.subagentsOutlivingPrompt !== undefined) {
+                    yield* reconcileOutlivingSubagents(context, { rearmOnClear: true }).pipe(
+                      Effect.ignoreCause,
+                      Effect.forkIn(sessionScope),
+                      Effect.asVoid,
+                    );
+                  }
+                  yield* rearmDeferredFinalize(context);
+                  yield* scheduleUnsettledReplyVerification(context);
+                }
               } else if (acpRootSessionUpdateIngestsOutput(notification)) {
                 const isRunningCommandProgress =
                   !context.replyOpen &&
@@ -9895,7 +9998,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 notification.update.sessionUpdate === "config_option_update" ||
                 notification.update.sessionUpdate === "current_mode_update"
               ) {
-                yield* publishSessionConfiguration(runtime);
+                if (activeSessionUpdatePostWork !== null) {
+                  activeSessionUpdatePostWork.publishConfig = true;
+                } else {
+                  yield* publishSessionConfiguration(runtime).pipe(
+                    Effect.ignoreCause,
+                    Effect.forkIn(sessionScope),
+                    Effect.asVoid,
+                  );
+                }
               }
               const normalized = flavor.normalizeSessionUpdate?.(notification) ?? notification;
               // Turn projection misses compactions that finish while idle or after settlement.
@@ -9940,11 +10051,57 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 promptActivitySeq += 1;
               }
             }
+            const postWork: SessionUpdatePostWork = {
+              publishConfig: false,
+              reconcileContext: null,
+              afterUsageUpdate: false,
+            };
             return runRuntimeCallbackAtGeneration(
               handlerGeneration,
-              projectAcpRuntimeSessionUpdateEffect(rawNotification),
+              Effect.acquireUseRelease(
+                Effect.sync(() => {
+                  activeSessionUpdatePostWork = postWork;
+                }),
+                () => projectAcpRuntimeSessionUpdateEffect(rawNotification),
+                () =>
+                  Effect.sync(() => {
+                    if (activeSessionUpdatePostWork === postWork) {
+                      activeSessionUpdatePostWork = null;
+                    }
+                  }),
+              ),
+            ).pipe(
+              Effect.andThen(
+                Effect.gen(function* () {
+                  if (postWork.publishConfig) {
+                    yield* publishSessionConfiguration(runtime);
+                  }
+                  if (postWork.reconcileContext !== null) {
+                    const reconcileContext = postWork.reconcileContext;
+                    yield* reconcileOutlivingSubagents(reconcileContext, { rearmOnClear: true });
+                    if (postWork.afterUsageUpdate) {
+                      yield* runRuntimeCallbackAtGeneration(
+                        handlerGeneration,
+                        Effect.gen(function* () {
+                          if (
+                            reconcileContext.finalized ||
+                            reconcileContext.interrupted ||
+                            (yield* Ref.get(activeTurn)) !== reconcileContext ||
+                            reconcileContext.replyOpen
+                          ) {
+                            return;
+                          }
+                          yield* rearmDeferredFinalize(reconcileContext);
+                          yield* scheduleUnsettledReplyVerification(reconcileContext);
+                        }),
+                      );
+                    }
+                  }
+                }),
+              ),
+              Effect.asVoid,
             );
-          }).pipe(Effect.asVoid);
+          });
 
         // Post-settle background work retains the latest turn policy.
         const clientPolicyContext = Effect.map(Ref.get(activeTurn), (context) => ({
@@ -10022,15 +10179,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         });
 
         // The adopted response never passes through the raw session-update
-        // handler, so this is its one catalog publication.
+        // handler, so its caller publishes the catalog outside runtimeCallbackPermit.
         const adoptLateSessionSetup = Effect.fnUntraced(function* (
-          targetRuntime: AcpSessionRuntime.AcpSessionRuntime["Service"],
+          _targetRuntime: AcpSessionRuntime.AcpSessionRuntime["Service"],
           result: AcpSessionRuntime.AcpSessionRuntimeStartResult,
           provisionalBuildSnapshot: AcpNativeBuildConfiguration | undefined,
         ) {
           const current = yield* Ref.get(activeSessionSetup);
           if (current === null || current.sessionId !== result.sessionId) {
-            return;
+            return false;
           }
           yield* Ref.set(activeSessionSetup, result);
           yield* resetPublishedCatalogKey;
@@ -10048,7 +10205,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             nativeBuildConfigurationBySessionId.delete(result.sessionId);
           }
           yield* refreshModelSwitchCapability;
-          yield* publishSessionConfiguration(targetRuntime);
+          return true;
         });
 
         const wireAcpRuntimeHandlers = Effect.fnUntraced(function* (
@@ -10068,25 +10225,40 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               }
               return runRuntimeCallbackAtGeneration(
                 handlerGeneration,
-                Effect.andThen(
-                  event._tag === "ConfigOptionsUpdated"
-                    ? refreshModelSwitchCapability
-                    : event._tag === "SessionSetupAdopted"
-                      ? Effect.suspend(() => {
-                          const adopt = adoptLateSessionSetup(
-                            targetRuntime,
-                            event.result,
-                            nativeBuildConfigurationBySessionId.get(event.result.sessionId),
-                          );
-                          if (lateSessionSetup.openSessionConfigured) return adopt;
-                          lateSessionSetup.pending = adopt;
-                          return Effect.void;
-                        })
-                      : Effect.void,
-                  flavor.onSessionEvent?.(event, input.runtimePolicy.cwd ?? process.cwd()) ??
-                    Effect.void,
+                Effect.gen(function* () {
+                  let shouldPublishConfig = false;
+                  if (event._tag === "ConfigOptionsUpdated") {
+                    yield* refreshModelSwitchCapability;
+                  } else if (event._tag === "SessionSetupAdopted") {
+                    const adopt = adoptLateSessionSetup(
+                      targetRuntime,
+                      event.result,
+                      nativeBuildConfigurationBySessionId.get(event.result.sessionId),
+                    );
+                    if (lateSessionSetup.openSessionConfigured) {
+                      shouldPublishConfig = yield* adopt;
+                    } else {
+                      lateSessionSetup.pending = adopt.pipe(
+                        Effect.flatMap((adopted) =>
+                          adopted ? publishSessionConfiguration(targetRuntime) : Effect.void,
+                        ),
+                      );
+                    }
+                  }
+                  yield* (
+                    flavor.onSessionEvent?.(event, input.runtimePolicy.cwd ?? process.cwd()) ??
+                    Effect.void
+                  );
+                  return shouldPublishConfig;
+                }),
+              ).pipe(
+                Effect.flatMap((adopted) =>
+                  Option.contains(adopted, true)
+                    ? publishSessionConfiguration(targetRuntime)
+                    : Effect.void,
                 ),
-              ).pipe(Effect.asVoid);
+                Effect.asVoid,
+              );
             }),
             Effect.forkIn(handlerOptions.scope ?? runtimeScope ?? sessionScope),
           );
@@ -10224,22 +10396,42 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   );
                   if (disposition === "allow") {
                     const optionId = selectAutoApprovedPermissionOption(answerableParams);
+                    const response =
+                      optionId === undefined
+                        ? ({ outcome: { outcome: "cancelled" } } as const)
+                        : ({ outcome: { outcome: "selected", optionId } } as const);
+                    const nativeResponseAcknowledgement = yield* Deferred.make<
+                      void,
+                      EffectAcpErrors.AcpError
+                    >();
+                    yield* registerNativeResponseAcknowledgement(
+                      handlerGeneration,
+                      transportRequestId,
+                      nativeResponseAcknowledgement,
+                    );
                     return {
                       _tag: "Immediate" as const,
-                      response:
-                        optionId === undefined
-                          ? ({ outcome: { outcome: "cancelled" } } as const)
-                          : ({ outcome: { outcome: "selected", optionId } } as const),
+                      response,
                     };
                   }
                   if (disposition === "deny") {
                     const optionId = selectPermissionOptionId(answerableParams, "decline");
+                    const response =
+                      optionId === undefined
+                        ? ({ outcome: { outcome: "cancelled" } } as const)
+                        : ({ outcome: { outcome: "selected", optionId } } as const);
+                    const nativeResponseAcknowledgement = yield* Deferred.make<
+                      void,
+                      EffectAcpErrors.AcpError
+                    >();
+                    yield* registerNativeResponseAcknowledgement(
+                      handlerGeneration,
+                      transportRequestId,
+                      nativeResponseAcknowledgement,
+                    );
                     return {
                       _tag: "Immediate" as const,
-                      response:
-                        optionId === undefined
-                          ? ({ outcome: { outcome: "cancelled" } } as const)
-                          : ({ outcome: { outcome: "selected", optionId } } as const),
+                      response,
                     };
                   }
                   const approvalContext = yield* activeContext;
@@ -10261,23 +10453,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 return yield* Effect.never;
               }
               if (admitted.value._tag === "Immediate") {
-                const response = admitted.value.response;
-                const checked = yield* runRuntimeCallbackAtGeneration(
-                  handlerGeneration,
-                  Effect.gen(function* () {
-                    const nativeResponseAcknowledgement = yield* Deferred.make<
-                      void,
-                      EffectAcpErrors.AcpError
-                    >();
-                    yield* registerNativeResponseAcknowledgement(
-                      handlerGeneration,
-                      transportRequestId,
-                      nativeResponseAcknowledgement,
-                    );
-                    return response;
-                  }),
-                );
-                return Option.isSome(checked) ? checked.value : yield* Effect.never;
+                return admitted.value.response;
               }
               const {
                 context,
@@ -11977,26 +12153,34 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             activitySeq: number,
             backgroundActivity: AcpPromptBackgroundActivity | undefined,
           ) {
+            const stillCurrent = () =>
+              !context.finalized &&
+              !context.interrupted &&
+              !context.promptSettled &&
+              !context.replyOpen &&
+              context.unsettledReplyVerifyGeneration === verifyGeneration &&
+              promptActivitySeq === activitySeq &&
+              context.promptDispatched === dispatched &&
+              pendingPromptSteersSent(context);
+            if (
+              flavor.subagentsOutlivingPrompt !== undefined &&
+              stillCurrent() &&
+              context.inactivityOutcomeCheck !== undefined &&
+              (yield* Ref.get(activeTurn)) === context &&
+              (yield* Deferred.isDone(context.promptDispatched)) &&
+              !(yield* Deferred.isDone(context.promptWireSettled))
+            ) {
+              yield* reconcileOutlivingSubagents(context);
+            }
             const retired = yield* runRuntimeCallbackAtGeneration(
               runtimeGeneration,
               Effect.gen(function* () {
-                const stillCurrent = () =>
-                  !context.finalized &&
-                  !context.interrupted &&
-                  !context.promptSettled &&
-                  !context.replyOpen &&
-                  context.unsettledReplyVerifyGeneration === verifyGeneration &&
-                  promptActivitySeq === activitySeq &&
-                  context.promptDispatched === dispatched &&
-                  pendingPromptSteersSent(context);
                 if (!stillCurrent()) return "skipped" as const;
                 if ((yield* Ref.get(activeTurn)) !== context) return "skipped" as const;
                 if (!(yield* Deferred.isDone(context.promptDispatched))) return "skipped" as const;
                 if (yield* Deferred.isDone(context.promptWireSettled)) return "skipped" as const;
                 const checkPromptOutcome = context.inactivityOutcomeCheck;
                 if (checkPromptOutcome === undefined) return "skipped" as const;
-                yield* reconcileOutlivingSubagents(context);
-                if (!stillCurrent()) return "skipped" as const;
                 if (hasDeferredBackgroundWork(context, ignoreDetachableCommand)) {
                   return "skipped" as const;
                 }
@@ -12673,8 +12857,68 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               }),
             ),
             Effect.tap(() => options.testHooks?.afterPromptWireSettled?.() ?? Effect.void),
-            Effect.flatMap((result) =>
-              runRuntimeCallbackAtGeneration(
+            Effect.flatMap((result) => {
+              const finishSettledPrompt = Effect.fnUntraced(function* (
+                status: "completed" | "cancelled" | "interrupted" | "failed",
+              ) {
+                if (context.finalized) return;
+                const deferredBackgroundWork =
+                  defersFinalizeForBackgroundWork &&
+                  !context.interrupted &&
+                  hasDeferredBackgroundWork(context);
+                const pendingReply =
+                  !deferredBackgroundWork &&
+                  defersFinalizeForBackgroundWork &&
+                  status === "completed" &&
+                  !context.interrupted &&
+                  flavor.hasPendingReply !== undefined
+                    ? yield* flavor.hasPendingReply(context.nativeThreadId)
+                    : false;
+                const pendingSteerReply =
+                  !pendingReply &&
+                  deferredBackgroundWork &&
+                  status === "completed" &&
+                  !context.interrupted &&
+                  context.pendingPromptSteers.length > 0 &&
+                  flavor.hasPendingReply !== undefined
+                    ? yield* flavor.hasPendingReply(context.nativeThreadId)
+                    : false;
+                if (context.finalized) return;
+                if (deferredBackgroundWork || pendingReply) {
+                  if (!pendingReply && !pendingSteerReply) {
+                    yield* settlePendingPromptSteers(context, status);
+                  }
+                  yield* closeTextStreams(context);
+                  yield* schedulePostSettleHoldExpiry(context);
+                  if (pendingReply || pendingSteerReply) {
+                    context.replyOpen = true;
+                    context.steerBoundary?.onReplyResumed?.();
+                    if (pendingReply) yield* scheduleDeferredFinalize(context);
+                  }
+                  yield* options.testHooks?.afterPromptSettledWithBackgroundWork?.() ?? Effect.void;
+                  return;
+                }
+                if (status === "cancelled") {
+                  // Nobody stopped this turn; if the agent exits now, its exit fails the turn.
+                  context.promptSettled = true;
+                  context.promptSettledStatus = status;
+                  const generation = context.backgroundFinalizeGeneration;
+                  yield* Effect.sleep(ACP_UNREQUESTED_CANCEL_EXIT_GRACE).pipe(
+                    Effect.andThen(
+                      Effect.suspend(() =>
+                        context.finalized || context.backgroundFinalizeGeneration !== generation
+                          ? Effect.void
+                          : finalizeTurn(context, status),
+                      ),
+                    ),
+                    Effect.forkIn(sessionScope),
+                    Effect.asVoid,
+                  );
+                  return;
+                }
+                yield* finalizeTurn(context, status);
+              });
+              return runRuntimeCallbackAtGeneration(
                 settle.generation,
                 Effect.gen(function* () {
                   // Record delivery only for this runtime: a replacement can reuse the session id.
@@ -12789,7 +13033,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     (context.interrupted
                       ? undefined
                       : stopReasonFailure(result.stopReason, result.error));
-                  const status =
+                  const status: "completed" | "cancelled" | "interrupted" | "failed" =
                     failure !== undefined
                       ? "failed"
                       : result.stopReason === "cancelled"
@@ -12817,71 +13061,28 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     });
                     return;
                   }
-                  yield* reconcileOutlivingSubagents(context);
-                  if (context.finalized) return;
-                  const deferredBackgroundWork =
-                    defersFinalizeForBackgroundWork &&
-                    !context.interrupted &&
-                    hasDeferredBackgroundWork(context);
-                  const pendingReply =
-                    !deferredBackgroundWork &&
-                    defersFinalizeForBackgroundWork &&
-                    status === "completed" &&
-                    !context.interrupted &&
-                    flavor.hasPendingReply !== undefined
-                      ? yield* flavor.hasPendingReply(context.nativeThreadId)
-                      : false;
-                  const pendingSteerReply =
-                    !pendingReply &&
-                    deferredBackgroundWork &&
-                    status === "completed" &&
-                    !context.interrupted &&
-                    context.pendingPromptSteers.length > 0 &&
-                    flavor.hasPendingReply !== undefined
-                      ? yield* flavor.hasPendingReply(context.nativeThreadId)
-                      : false;
-                  if (context.finalized) return;
-                  if (deferredBackgroundWork || pendingReply) {
-                    if (!pendingReply && !pendingSteerReply) {
-                      yield* settlePendingPromptSteers(context, status);
-                    }
-                    yield* closeTextStreams(context);
-                    yield* schedulePostSettleHoldExpiry(context);
-                    if (pendingReply || pendingSteerReply) {
-                      context.replyOpen = true;
-                      context.steerBoundary?.onReplyResumed?.();
-                      if (pendingReply) yield* scheduleDeferredFinalize(context);
-                    }
-                    yield* (
-                      options.testHooks?.afterPromptSettledWithBackgroundWork?.() ?? Effect.void
-                    );
-                    return;
+                  if (flavor.subagentsOutlivingPrompt !== undefined) {
+                    return { _tag: "Reconcile" as const, status };
                   }
-                  if (status === "cancelled") {
-                    // Nobody stopped this turn; if the agent exits now, its exit fails the turn.
-                    context.promptSettled = true;
-                    context.promptSettledStatus = status;
-                    const generation = context.backgroundFinalizeGeneration;
-                    yield* Effect.sleep(ACP_UNREQUESTED_CANCEL_EXIT_GRACE).pipe(
-                      Effect.andThen(
-                        Effect.suspend(() =>
-                          context.finalized || context.backgroundFinalizeGeneration !== generation
-                            ? Effect.void
-                            : finalizeTurn(context, status),
-                        ),
-                      ),
-                      Effect.forkIn(sessionScope),
-                      Effect.asVoid,
-                    );
-                    return;
-                  }
-                  yield* finalizeTurn(context, status);
+                  yield* finishSettledPrompt(status);
                 }),
               ).pipe(
+                Effect.flatMap((step) =>
+                  Option.isNone(step) || step.value?._tag !== "Reconcile"
+                    ? Effect.void
+                    : reconcileOutlivingSubagents(context).pipe(
+                        Effect.andThen(
+                          runRuntimeCallbackAtGeneration(
+                            settle.generation,
+                            finishSettledPrompt(step.value.status),
+                          ),
+                        ),
+                      ),
+                ),
                 Effect.andThen(() => options.testHooks?.afterPromptCallback?.() ?? Effect.void),
                 Effect.asVoid,
-              ),
-            ),
+              );
+            }),
             Effect.catchCause((cause) =>
               runRuntimeCallbackAtGeneration(
                 settle.generation,
@@ -13295,9 +13496,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               flavor.subagentsOutlivingPrompt !== undefined &&
               (idleOutlivingSubagents.get(requestedSessionId)?.size ?? 0) > 0
             ) {
-              yield* runtimeCallbackPermit.withPermit(
-                reconcileOutlivingSubagents(context, { allowIdle: false }),
-              );
+              yield* reconcileOutlivingSubagents(context, { allowIdle: false });
             }
             const attached = turnAttached;
             turnAttached = yield* Deferred.make<boolean>();
@@ -13359,7 +13558,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               context.promptSettled = true;
               context.promptSettledStatus = "completed";
               // The replayed reply ended before the prompt counted as settled.
-              yield* runtimeCallbackPermit.withPermit(reconcileOutlivingSubagents(context));
+              yield* reconcileOutlivingSubagents(context);
               if (drainedWakeCount === 0) {
                 if (continuationWasRequested && defersFinalizeForBackgroundWork) {
                   // A roster wake has no coordinator reply to close with a usage update.

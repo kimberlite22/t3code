@@ -36,6 +36,7 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -79,8 +80,14 @@ import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 
-// The agent waits for its branch name; a rate-limited provider would hold it for minutes.
+// Bound how long the branch-name LLM call can hold background rename before timing out.
 const BRANCH_NAME_TIMEOUT = "20 seconds";
+// Give an already-finishing LLM branch rename a brief window before releasing the workspace,
+// without blocking workspace readiness on a slow 20s LLM call.
+const BRANCH_RENAME_NAME_GRACE = "250 millis";
+const BRANCH_RENAME_COMMIT_GRACE = "2 seconds";
+const WORKTREE_BASE_FETCH_CACHE_TTL_MS = 30_000;
+const WORKTREE_BASE_FETCH_CACHE_MAX_ENTRIES = 256;
 
 export type ThreadLaunchWorkspaceStrategy =
   | { readonly type: "root"; readonly branch?: string | undefined }
@@ -378,6 +385,119 @@ const make = Effect.gen(function* () {
   const scheduledLaunches = yield* Ref.make<ReadonlySet<CommandId>>(new Set());
   yield* Effect.addFinalizer(() => Scope.close(preparationScope, Exit.void));
 
+  type FetchedWorktreeBase = {
+    readonly commitSha: string;
+    readonly remoteRefName: string;
+  };
+  const recentBaseFetches = new Map<
+    string,
+    { readonly base: FetchedWorktreeBase; readonly fetchedAtMs: number }
+  >();
+  const inFlightBaseFetches = new Map<
+    string,
+    Deferred.Deferred<Exit.Exit<FetchedWorktreeBase | null, GitCommandError> | "retry">
+  >();
+
+  // Resolve git common dir from filesystem metadata without spawning a git subprocess.
+  const resolveGitCommonDirKey = Effect.fnUntraced(function* (cwd: string) {
+    let dir = yield* fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => path.resolve(cwd)));
+    while (true) {
+      const dotGit = path.join(dir, ".git");
+      const stat = yield* fileSystem.stat(dotGit).pipe(Effect.orElseSucceed(() => null));
+      if (stat !== null) {
+        if (stat.type === "Directory") {
+          return dotGit.toLowerCase();
+        }
+        if (stat.type === "File") {
+          const content = yield* fileSystem
+            .readFileString(dotGit)
+            .pipe(Effect.orElseSucceed(() => ""));
+          const match = /^gitdir:\s*(.+)$/m.exec(content);
+          if (match?.[1]) {
+            const gitDir = path.resolve(dir, match[1].trim());
+            const commonDirText = yield* fileSystem
+              .readFileString(path.join(gitDir, "commondir"))
+              .pipe(Effect.orElseSucceed(() => ""));
+            const commonDir =
+              commonDirText.trim().length > 0 ? path.resolve(gitDir, commonDirText.trim()) : gitDir;
+            return (yield* fileSystem
+              .realPath(commonDir)
+              .pipe(Effect.orElseSucceed(() => commonDir))).toLowerCase();
+          }
+        }
+        return dotGit.toLowerCase();
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) return path.resolve(cwd).toLowerCase();
+      dir = parent;
+    }
+  });
+
+  // Coalesce concurrent and recently-completed remote base fetches for the same (gitCommonDir, remoteName, branchName).
+  const fetchWorktreeBaseCommitCached = Effect.fn(
+    "ThreadLaunchService.fetchWorktreeBaseCommitCached",
+  )(function* (input: {
+    readonly cwd: string;
+    readonly refName: string;
+    readonly remote: GitVcsDriver.GitWorktreeBaseRemote;
+  }) {
+    const commonDir = yield* resolveGitCommonDirKey(input.cwd);
+    const key = `${commonDir}\0${input.remote.remoteName}\0${input.remote.branchName}`;
+    while (true) {
+      const now = yield* Clock.currentTimeMillis;
+      const cached = recentBaseFetches.get(key);
+      if (cached !== undefined) {
+        if (now - cached.fetchedAtMs < WORKTREE_BASE_FETCH_CACHE_TTL_MS) {
+          return cached.base;
+        }
+        recentBaseFetches.delete(key);
+      }
+      const pending = inFlightBaseFetches.get(key);
+      if (pending !== undefined) {
+        const joined = yield* Deferred.await(pending);
+        if (joined === "retry") continue;
+        return Exit.isSuccess(joined) ? joined.value : yield* Effect.failCause(joined.cause);
+      }
+      const deferred = yield* Deferred.make<
+        Exit.Exit<FetchedWorktreeBase | null, GitCommandError> | "retry"
+      >();
+      inFlightBaseFetches.set(key, deferred);
+      let settled = false;
+      return yield* git.fetchWorktreeBaseCommit(input).pipe(
+        Effect.onExit((exit) =>
+          Effect.gen(function* () {
+            settled = true;
+            if (inFlightBaseFetches.get(key) === deferred) {
+              inFlightBaseFetches.delete(key);
+            }
+            if (Exit.isSuccess(exit) && exit.value !== null) {
+              const fetchedAtMs = yield* Clock.currentTimeMillis;
+              if (recentBaseFetches.size >= WORKTREE_BASE_FETCH_CACHE_MAX_ENTRIES) {
+                const oldest = recentBaseFetches.keys().next().value;
+                if (oldest !== undefined) recentBaseFetches.delete(oldest);
+              }
+              recentBaseFetches.set(key, { base: exit.value, fetchedAtMs });
+            }
+            if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
+              yield* Deferred.succeed(deferred, "retry").pipe(Effect.ignore);
+            } else {
+              yield* Deferred.succeed(deferred, exit).pipe(Effect.ignore);
+            }
+          }),
+        ),
+        Effect.ensuring(
+          Effect.suspend(() => {
+            if (settled) return Effect.void;
+            if (inFlightBaseFetches.get(key) === deferred) {
+              inFlightBaseFetches.delete(key);
+            }
+            return Deferred.succeed(deferred, "retry").pipe(Effect.ignore);
+          }),
+        ),
+      );
+    }
+  });
+
   const mapError =
     (input: PreparationInput, operation: ThreadLaunchError["operation"], threadId?: ThreadId) =>
     (cause: unknown) =>
@@ -560,7 +680,7 @@ const make = Effect.gen(function* () {
         // The remote may have deleted the branch; ask it rather than trusting the name.
         if (
           remote !== null &&
-          (yield* git.fetchWorktreeBaseCommit({ cwd: repository, refName: baseRef, remote })) !==
+          (yield* fetchWorktreeBaseCommitCached({ cwd: repository, refName: baseRef, remote })) !==
             null
         )
           return true;
@@ -639,16 +759,14 @@ const make = Effect.gen(function* () {
       const defaultBranch = yield* git.resolveDefaultBranchName(cwd, remoteName);
       if (defaultBranch !== null) {
         // Fetch freshens the default branch the way the recorded base would have been.
-        const remoteBase = yield* git
-          .fetchWorktreeBaseCommit({
-            cwd,
-            refName: defaultBranch,
-            remote: { remoteName, branchName: defaultBranch },
-          })
-          .pipe(
-            Effect.map((base) => ({ fetchFailed: false as const, base })),
-            Effect.orElseSucceed(() => ({ fetchFailed: true as const, base: null })),
-          );
+        const remoteBase = yield* fetchWorktreeBaseCommitCached({
+          cwd,
+          refName: defaultBranch,
+          remote: { remoteName, branchName: defaultBranch },
+        }).pipe(
+          Effect.map((base) => ({ fetchFailed: false as const, base })),
+          Effect.orElseSucceed(() => ({ fetchFailed: true as const, base: null })),
+        );
         if (remoteBase.base !== null) {
           return {
             startRef: remoteBase.base.commitSha,
@@ -847,13 +965,11 @@ const make = Effect.gen(function* () {
         yield* setupTracker.stageStatus(threadId, "fetch", shouldFetch ? "running" : "skipped");
         let fetchedBase = false;
         if (remote !== null) {
-          const remoteBase = yield* git
-            .fetchWorktreeBaseCommit({
-              cwd: project.workspaceRoot,
-              refName: input.workspaceStrategy.baseRef,
-              remote,
-            })
-            .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
+          const remoteBase = yield* fetchWorktreeBaseCommitCached({
+            cwd: project.workspaceRoot,
+            refName: input.workspaceStrategy.baseRef,
+            remote,
+          }).pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
           if (remoteBase !== null) {
             startRef = remoteBase.commitSha;
             baseRefName = `refs/remotes/${remoteBase.remoteRefName}`;
@@ -1289,8 +1405,30 @@ const make = Effect.gen(function* () {
       } else {
         yield* setupTracker.stageStatus(threadId, "setup-script", "skipped");
       }
-      // The agent must start on the branch name the thread will show.
-      if (branchRename !== null) yield* Fiber.join(branchRename);
+      // Wait briefly if the LLM branch name already finished so fast renames land before release,
+      // but never block workspace readiness on a slow LLM call (rename settles asynchronously).
+      if (branchRename !== null) {
+        if (branchName !== null) {
+          const nameReady = yield* Fiber.await(branchName).pipe(
+            Effect.as(true),
+            Effect.timeoutOrElse({
+              duration: BRANCH_RENAME_NAME_GRACE,
+              orElse: () => Effect.succeed(false),
+            }),
+          );
+          if (nameReady) {
+            yield* Fiber.join(branchRename).pipe(
+              Effect.timeoutOption(BRANCH_RENAME_COMMIT_GRACE),
+              Effect.asVoid,
+            );
+          }
+        } else {
+          yield* Fiber.join(branchRename).pipe(
+            Effect.timeoutOption(BRANCH_RENAME_NAME_GRACE),
+            Effect.asVoid,
+          );
+        }
+      }
       yield* setupTracker.markUncancellable(threadId);
       yield* setupTracker.stageStatus(threadId, "agent", "running");
       yield* Effect.gen(function* () {
