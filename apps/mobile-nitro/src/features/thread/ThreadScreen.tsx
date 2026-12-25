@@ -181,7 +181,7 @@ import {
 } from "./runFoldExpansion.ts";
 import { threadStreamHaptics } from "./threadStreamHaptics.ts";
 import {
-  automationRowId,
+  foldedMessageRowId,
   isAutomationMessage,
   LoadEarlier,
   PendingGuestMessageRow,
@@ -370,7 +370,7 @@ function expandedIdsForEntry(
 ): ReadonlyArray<string> {
   if (expandedRows.size === 0) return NO_EXPANDED_ROWS;
   if (entry.type === "message") {
-    const rowId = automationRowId(entry.message.id);
+    const rowId = foldedMessageRowId(entry.message.id);
     return expandedRows.has(rowId) ? [rowId] : NO_EXPANDED_ROWS;
   }
   if (entry.type !== "activity-group") return NO_EXPANDED_ROWS;

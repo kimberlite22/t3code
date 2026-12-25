@@ -1,4 +1,5 @@
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
+import { swarmWakePreview } from "@t3tools/client-runtime/swarm";
 import { copySnapshot as copySnapshotToClipboard } from "./copySnapshot";
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
 import { filePreviewKind } from "@t3tools/shared/filePreview";
@@ -48,6 +49,8 @@ import {
   type LucideIcon,
   MessagesSquareIcon,
   MonitorUpIcon,
+  NetworkIcon,
+  TriangleAlertIcon,
   Redo2Icon,
   PencilIcon,
   LinkIcon,
@@ -581,6 +584,7 @@ export function useScheduledTaskTitle(
 
 export function FoldedMessageHeader(props: {
   icon: LucideIcon;
+  inline?: boolean;
   label: string;
   /** A generic label (not a thread title) never truncates, whatever its length in the UI language. */
   fitLabel?: boolean;
@@ -595,12 +599,20 @@ export function FoldedMessageHeader(props: {
       aria-expanded={props.expanded}
       data-scroll-anchor-ignore
       onClick={props.onToggle}
-      className="flex w-full min-w-0 items-center gap-1.5 rounded-2xl px-3 py-2 text-left text-sm focus-visible:outline-2 focus-visible:outline-ring"
+      className={cn(
+        "flex w-full min-w-0 items-center gap-1.5 text-left text-sm focus-visible:outline-2 focus-visible:outline-ring",
+        props.inline
+          ? "py-1 text-secondary-label hover:text-foreground @max-[32rem]:grid @max-[32rem]:grid-cols-[auto_minmax(0,1fr)_auto] @max-[32rem]:gap-y-0.5"
+          : "rounded-2xl px-3 py-2",
+      )}
     >
       <Icon className="size-4 shrink-0 stroke-2 text-muted-foreground" />
       <span
         className={cn(
-          "shrink-0 text-muted-foreground",
+          "shrink-0",
+          props.inline
+            ? "font-medium text-foreground @max-[32rem]:max-w-full"
+            : "text-muted-foreground",
           props.fitLabel !== true && "max-w-1/2 truncate",
         )}
         dir={props.fitLabel === true ? undefined : textDirection(props.label)}
@@ -608,7 +620,13 @@ export function FoldedMessageHeader(props: {
         {props.label}
       </span>
       {/* Mentioned macOS paths can be NFD; compose them like the chips in the body. */}
-      <span className="min-w-0 flex-1 truncate" dir={textDirection(props.summary)}>
+      <span
+        className={cn(
+          "min-w-0 truncate",
+          props.inline ? "@max-[32rem]:col-[2/4] @max-[32rem]:row-start-2" : "flex-1",
+        )}
+        dir={textDirection(props.summary)}
+      >
         {props.summary.normalize("NFC")}
       </span>
       <ChevronDownIcon
@@ -689,12 +707,13 @@ function UserTimelineRow({
   const author = userMessage.attribution === "t3code" ? "T3 Code" : ownerAuthor;
   // Messages from other agents fold to one line so the user's own messages stay easy to find.
   const folded = userMessage.attribution === "agent";
+  const wake = folded ? swarmWakePreview(row.message) : null;
   const [expanded, setExpanded] = useState(false);
   const revealFoldRef = findRevealRef(() => setExpanded(true));
   const senderShellTitle = useQuietThreadShellSelector(folded ? senderRef : null, selectShellTitle);
   const senderTitle = senderShellTitle || row.message.linkedSender?.title.trim();
   const senderLabel =
-    senderTitle || gt({ context: "sender of a message from another agent" })`Agent`;
+    wake?.label || senderTitle || gt({ context: "sender of a message from another agent" })`Agent`;
   // Only an environment this client is connected to can open the sender's thread there.
   const linkedSenderEnvironmentId = row.message.linkedSender?.environmentId ?? null;
   const hasLinkedSenderEnvironment = useEnvironmentLabel(linkedSenderEnvironmentId) !== null;
@@ -1185,13 +1204,14 @@ function UserTimelineRow({
       ) : null}
       <div
         className={cn(
-          "relative min-w-0 max-w-[80%] rounded-2xl text-message-foreground",
+          "relative min-w-0",
+          wake ? "w-full" : "max-w-[80%] rounded-2xl text-message-foreground",
           (mediaAboveText || filesAboveText || row.groupedWithPrevious) && "rounded-tr-md",
           row.groupedWithNext && "rounded-br-md",
           BUBBLE_CHIP_CLASS_NAME,
           userMessage.attribution === "guest"
             ? guestBubbleClassName(false)
-            : !mediaOnly && !fileCardsOnly && !audioOnly && "bg-message",
+            : !wake && !mediaOnly && !fileCardsOnly && !audioOnly && "bg-message",
           !folded && !mediaOnly && !fileCardsOnly && !audioOnly && "p-3",
           folded && expanded && "w-full",
         )}
@@ -1209,23 +1229,24 @@ function UserTimelineRow({
         )}
         {folded ? (
           <FoldedMessageHeader
-            icon={MessagesSquareIcon}
+            icon={wake ? (wake.error ? TriangleAlertIcon : NetworkIcon) : MessagesSquareIcon}
+            inline={!!wake}
             label={senderLabel}
-            fitLabel={!senderTitle}
-            summary={foldSummary}
+            fitLabel={!wake && !senderTitle}
+            summary={wake?.summary ?? foldSummary}
             expanded={expanded}
             onToggle={() => setExpanded((value) => !value)}
           />
         ) : null}
         {/* Find reads the DOM, so a folded message stays mounted but hidden while find is open. */}
         {!folded || expanded || ctx.findActive ? (
-          <div className={cn(folded && FOLDED_BODY_CLIP_CLASS_NAME)}>
+          <div className={cn(folded && !wake && FOLDED_BODY_CLIP_CLASS_NAME)}>
             <div
               ref={folded ? revealFoldRef : undefined}
               hidden={folded && !expanded}
               dir={markdownProseDirection(resolvedContext.text)}
               className={cn(
-                folded && "px-3 pb-3",
+                wake ? "ps-6 pt-1" : folded && "px-3 pb-3",
                 folded && !ctx.findActive && "max-h-96 overflow-auto",
               )}
             >
@@ -1350,7 +1371,14 @@ function UserTimelineRow({
                   ))}
                 </div>
               ) : null}
-              {fileCardsOnly || audioOnly ? null : (
+              {wake ? (
+                <div
+                  data-thread-find-text="true"
+                  className="whitespace-pre-wrap text-sm wrap-anywhere"
+                >
+                  {plainText}
+                </div>
+              ) : fileCardsOnly || audioOnly ? null : (
                 <div onCopyCapture={onBodyCopyCapture}>
                   <CollapsibleUserMessageBody
                     text={body.text}
