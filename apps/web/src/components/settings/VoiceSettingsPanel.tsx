@@ -1896,7 +1896,7 @@ export function VoiceSettingsPanel() {
               {...setting("voice-unprocessed-microphone")}
               title={gt`Unprocessed microphone`}
               devicePreference
-              description={gt`Turn off echo cancellation, noise suppression and automatic gain. Try this if your voice sounds muffled or cuts out.`}
+              description={gt`Turn off echo cancellation, noise suppression and automatic gain.`}
               control={
                 <Switch
                   aria-label={gt`Unprocessed microphone`}
