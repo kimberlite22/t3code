@@ -5,6 +5,11 @@ export function openCode2NestedBackgroundInput(): OrchestratorFixtureInput {
     steps: [
       { type: "message", text: OPENCODE2_NESTED_BACKGROUND_PROMPT },
       { type: "await_run_status", targetRunIndex: 1, status: "completed" },
+      {
+        type: "await_subagent_wake_settled",
+        targetRunIndex: 1,
+        minAssistantMessages: 2,
+      },
     ],
   };
 }

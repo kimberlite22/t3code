@@ -1,17 +1,18 @@
-import type {
-  OrchestrationV2Command,
-  OrchestrationV2DomainEvent,
-  OrchestrationV2RuntimeRequest,
-  OrchestrationV2Run,
-  OrchestrationV2ThreadShellSnapshot,
-  OrchestrationV2StoredEvent,
-  OrchestrationV2ThreadProjection,
-  OrchestrationV2TurnItem,
-  ProviderApprovalDecision,
-  ProviderUserInputAnswers,
-  CommandId,
-  ThreadId,
-  TurnItemId,
+import {
+  isOrchestrationV2WorkActive,
+  type OrchestrationV2Command,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2RuntimeRequest,
+  type OrchestrationV2Run,
+  type OrchestrationV2ThreadShellSnapshot,
+  type OrchestrationV2StoredEvent,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2TurnItem,
+  type ProviderApprovalDecision,
+  type ProviderUserInputAnswers,
+  type CommandId,
+  type ThreadId,
+  type TurnItemId,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
@@ -82,6 +83,12 @@ export type OrchestratorV2ScenarioStep =
       readonly itemStatus?: OrchestrationV2TurnItem["status"];
       /** Look in the threads of the run's provider subagents instead of the run itself. */
       readonly inSubagentThreads?: boolean;
+    }
+  | {
+      readonly type: "await_subagent_wake_settled";
+      readonly threadId: ThreadId;
+      readonly runId: OrchestrationV2Run["id"];
+      readonly minAssistantMessages: number;
     }
   | {
       readonly type: "release_replay_gate_after_waiting";
@@ -518,6 +525,55 @@ export function runOrchestratorV2Scenario(
           );
         });
 
+      const waitForSubagentWakeSettled = (
+        threadId: ThreadId,
+        runId: OrchestrationV2Run["id"],
+        minAssistantMessages: number,
+        attemptsRemaining = SCENARIO_WAIT_ATTEMPTS,
+        deadlineAt = scenarioWaitDeadline(),
+      ): Effect.Effect<
+        void,
+        Orchestrator.OrchestratorV2Error | OrchestratorV2ScenarioStepError,
+        never
+      > =>
+        Effect.gen(function* () {
+          const projection = yield* orchestrator.getThreadProjection(threadId);
+          const run = projection.runs.find((candidate) => candidate.id === runId);
+          const childThreadIds = projection.subagents.flatMap((subagent) =>
+            subagent.runId === runId && subagent.childThreadId !== null
+              ? [subagent.childThreadId]
+              : [],
+          );
+          if (run?.checkpointId !== null && childThreadIds.length > 0) {
+            for (const childThreadId of childThreadIds) {
+              const child = yield* orchestrator.getThreadProjection(childThreadId);
+              const completedMessages = child.turnItems.filter(
+                (item) => item.type === "assistant_message" && item.status === "completed",
+              ).length;
+              const rootTurnActive = child.nodes.some(
+                (node) => node.kind === "root_turn" && isOrchestrationV2WorkActive(node.status),
+              );
+              if (completedMessages >= minAssistantMessages && !rootTurnActive) {
+                return;
+              }
+            }
+          }
+          if (scenarioWaitExhausted(attemptsRemaining, deadlineAt)) {
+            return yield* new OrchestratorV2ScenarioStepError({
+              scenario: scenario.name,
+              step: `await_subagent_wake_settled:${runId}:minAssistantMessages=${minAssistantMessages}`,
+            });
+          }
+          yield* yieldToRuntime;
+          return yield* waitForSubagentWakeSettled(
+            threadId,
+            runId,
+            minAssistantMessages,
+            attemptsRemaining - 1,
+            deadlineAt,
+          );
+        });
+
       const releaseReplayGateAfterWaiting = (
         label: string,
         threadId: ThreadId,
@@ -728,6 +784,9 @@ export function runOrchestratorV2Scenario(
               step.itemStatus,
               step.inSubagentThreads === true,
             );
+            break;
+          case "await_subagent_wake_settled":
+            yield* waitForSubagentWakeSettled(step.threadId, step.runId, step.minAssistantMessages);
             break;
           case "release_replay_gate_after_waiting":
             yield* releaseReplayGateAfterWaiting(step.label, step.threadId, step.runId);

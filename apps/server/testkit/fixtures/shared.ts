@@ -204,6 +204,11 @@ export type OrchestratorFixtureInputStep =
       readonly waitForTurnItemType?: OrchestrationV2TurnItem["type"];
     }
   | {
+      readonly type: "await_subagent_wake_settled";
+      readonly targetRunIndex: number;
+      readonly minAssistantMessages: number;
+    }
+  | {
       /** Replay finishes background-held runs through the adapter's debounce receipt. */
       readonly type: "finish_held_run";
       readonly targetRunIndex: number;
@@ -659,6 +664,14 @@ export function materializeFixtureInput(input: {
               itemType: step.waitForTurnItemType,
             });
           }
+          break;
+        case "await_subagent_wake_settled":
+          steps.push({
+            type: "await_subagent_wake_settled",
+            threadId: ids.threadId,
+            runId: runIdFor(step.targetRunIndex),
+            minAssistantMessages: step.minAssistantMessages,
+          });
           break;
         case "finish_held_run":
           steps.push({
