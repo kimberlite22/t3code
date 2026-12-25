@@ -787,8 +787,12 @@ const PLAN_MONTHLY_PRICE_USD: Record<string, number> = {
   "ChatGPT Pro 100 Subscription": 100,
   "ChatGPT Pro 200 Subscription": 200,
   "ChatGPT Pro 500 Subscription": 500,
+  "Google AI Pro": 20,
+  "Google AI Ultra": 200,
+  "Antigravity Ultra": 200,
 };
 const OPENCODE_GO_MONTHLY_PRICE_USD = 10;
+const ANTIGRAVITY_ULTRA_MONTHLY_PRICE_USD = 200;
 
 /** What a subscription costs, or null when the provider does not say which one it is. */
 export function planMonthlyPriceUsd(
@@ -797,7 +801,12 @@ export function planMonthlyPriceUsd(
 ): number | null {
   // OpenCode names no plan, but only OpenCode Go has these limits.
   if (windows.some(({ id }) => id.startsWith("go_"))) return OPENCODE_GO_MONTHLY_PRICE_USD;
-  return (plan && PLAN_MONTHLY_PRICE_USD[plan]) || null;
+  if (plan && PLAN_MONTHLY_PRICE_USD[plan]) return PLAN_MONTHLY_PRICE_USD[plan];
+  // Antigravity does not report its Google AI tier; default to Ultra ($200/mo) unless overridden.
+  if (windows.some(({ id }) => id === "gemini-5h" || id === "gemini-weekly")) {
+    return ANTIGRAVITY_ULTRA_MONTHLY_PRICE_USD;
+  }
+  return null;
 }
 
 function planCapacity(account: LimitAccount, kind: ServerProviderUsageWindow["kind"]) {
