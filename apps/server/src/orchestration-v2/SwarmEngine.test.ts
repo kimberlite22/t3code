@@ -1503,3 +1503,39 @@ it.live(
       }).pipe(Effect.provide(services));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+it.effect("isolates corrupt swarm rows during tick so healthy swarms still wake", () =>
+  Effect.gen(function* () {
+    const { engine, sent, swarmId, add, finish } = yield* setup();
+    const sql = yield* SqlClient.SqlClient;
+    yield* add("broken-peer");
+    yield* finish("broken-peer");
+
+    const second = yield* engine.manage(owner, {
+      action: "create",
+      title: "Healthy Swarm",
+      stallTimeoutSeconds: 600,
+    });
+    const healthyId = second.swarm.swarmId;
+    yield* engine.manage(owner, {
+      action: "add",
+      name: "healthy-peer",
+      swarmId: healthyId,
+      brief: "Work",
+      workspace: "worktree",
+      target: { providerInstanceId: ProviderInstanceId.make("account2"), model: "reviewer" },
+    });
+    yield* engine.reconcile(healthyId, ThreadId.make("healthy-peer"));
+
+    // Queue unread wakes on both swarms, then corrupt the first swarm's payload row.
+    yield* sql`UPDATE swarm_inbox SET pending = read_seq + 1, retry_at = 0 WHERE swarm_id = ${swarmId} AND name = 'broken-peer'`;
+    yield* sql`UPDATE message_swarms SET payload = '{"broken":true}' WHERE id = ${swarmId}`;
+    yield* engine.post("user", { swarmId: healthyId, text: "Ping healthy peer" });
+    yield* sql`UPDATE swarm_inbox SET pending = read_seq + 1, retry_at = 0 WHERE swarm_id = ${healthyId} AND name = 'healthy-peer'`;
+
+    sent.length = 0;
+    yield* engine.tick();
+
+    expect(sent.some((item) => item.name === "healthy-peer")).toBe(true);
+  }).pipe(Effect.provide(layer)),
+);
