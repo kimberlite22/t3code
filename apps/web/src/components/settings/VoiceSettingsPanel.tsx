@@ -1537,6 +1537,7 @@ export function VoiceSettingsPanel() {
   const advancedTargetIds = [
     "voice-input",
     "voice-microphone",
+    "voice-unprocessed-microphone",
     "microphone-test",
     "dictation-shortcut-mode",
     "speech-silence-filtering",
@@ -1891,9 +1892,25 @@ export function VoiceSettingsPanel() {
                 </DeviceEditorLock>
               </div>
             </SettingsRow>
+            <SettingsRow
+              {...setting("voice-unprocessed-microphone")}
+              title={gt`Unprocessed microphone`}
+              devicePreference
+              description={gt`Turn off echo cancellation, noise suppression and automatic gain.`}
+              control={
+                <Switch
+                  aria-label={gt`Unprocessed microphone`}
+                  checked={settings.voiceUnprocessedMicrophone}
+                  onCheckedChange={(checked) =>
+                    void updateClientSettings({ voiceUnprocessedMicrophone: checked })
+                  }
+                />
+              }
+            />
             <MicrophoneTest
-              key={selectedMicrophone}
+              key={`${selectedMicrophone}:${settings.voiceUnprocessedMicrophone}`}
               microphoneId={selectedMicrophone}
+              unprocessed={settings.voiceUnprocessedMicrophone}
               onMicrophoneAccess={() => void refreshMicrophones()}
             />
             <SettingsRow

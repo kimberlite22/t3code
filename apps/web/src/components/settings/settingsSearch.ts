@@ -722,6 +722,14 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("mic input audio device order priority preferred")],
   },
   {
+    id: "voice-unprocessed-microphone",
+    title: msg("Unprocessed microphone"),
+    to: "/settings/voice",
+    searchTerms: [
+      msg("mic raw audio echo cancellation noise suppression automatic gain control processing"),
+    ],
+  },
+  {
     id: "dictation-shortcut-mode",
     title: msg("Dictation shortcut"),
     to: "/settings/voice",

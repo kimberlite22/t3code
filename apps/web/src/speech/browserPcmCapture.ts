@@ -28,6 +28,8 @@ type PreparedBrowserTranscription = PreparedVoiceTranscription & {
 export function createBrowserPcmCapture(
   input: {
     readonly getMicrophoneId: () => string | Promise<string>;
+    /** Asks the browser to skip echo cancellation, noise suppression and auto gain. */
+    readonly getUnprocessedMicrophone?: () => boolean;
     readonly onLevel: (level: number) => void;
     readonly onError: (failure: VoiceInputFailure) => void;
   },
@@ -88,7 +90,10 @@ export function createBrowserPcmCapture(
       captureSignal.throwIfAborted();
       const captured = await new Promise<MediaStream>((resolve, reject) => {
         const onAbort = () => reject(captureSignal.reason);
-        const permission = requestMicrophone(microphoneId, captureSignal);
+        const permission = requestMicrophone(microphoneId, {
+          signal: captureSignal,
+          unprocessed: input.getUnprocessedMicrophone?.() ?? false,
+        });
         captureSignal.addEventListener("abort", onAbort, { once: true });
         void permission.then(
           (media) => {
