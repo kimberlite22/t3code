@@ -2671,61 +2671,99 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       }),
   );
 
-  it.effect("re-probes a signed-out provider before reporting it unable to run a child task", () =>
-    Effect.gen(function* () {
-      const piInstanceId = ProviderInstanceId.make("pi");
-      const pi = providerSnapshot({
-        instanceId: piInstanceId,
-        driver: ProviderDriverKind.make("pi"),
-        model: "pi-model",
-      });
-      const codex = providerSnapshot({
-        instanceId: codexInstanceId,
-        driver: ProviderDriverKind.make("codex"),
-        model: "gpt-5.4",
-      });
-      let providers: ReadonlyArray<ServerProvider> = [
-        codex,
-        { ...pi, status: "warning", auth: { status: "unauthenticated" } },
-      ];
-      const refreshedInstances: Array<ProviderInstanceId> = [];
-      yield* Effect.gen(function* () {
-        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        const capabilities = yield* service.capabilities(scope);
-        const entry = capabilities.providers.find(
-          (provider) => provider.providerInstanceId === piInstanceId,
-        );
-        assert.equal(entry?.canRunChildTask, true);
-        assert.deepEqual(refreshedInstances, [piInstanceId]);
-      }).pipe(
-        Effect.provide(
-          layerOrchestratorMcp({
-            settings: {
-              providerInstances: {
-                [piInstanceId]: { driver: ProviderDriverKind.make("pi"), enabled: true },
+  it.effect(
+    "returns cached status immediately for a signed-out provider while triggering a rate-limited background re-probe",
+    () =>
+      Effect.gen(function* () {
+        const piInstanceId = ProviderInstanceId.make("pi");
+        const pi = providerSnapshot({
+          instanceId: piInstanceId,
+          driver: ProviderDriverKind.make("pi"),
+          model: "pi-model",
+        });
+        const codex = providerSnapshot({
+          instanceId: codexInstanceId,
+          driver: ProviderDriverKind.make("codex"),
+          model: "gpt-5.4",
+        });
+        let providers: ReadonlyArray<ServerProvider> = [
+          codex,
+          { ...pi, status: "warning", auth: { status: "unauthenticated" } },
+        ];
+        const refreshedInstances: Array<ProviderInstanceId> = [];
+        const probeStarted = yield* Deferred.make<void>();
+        const releaseProbe = yield* Deferred.make<void>();
+        const probeFinished = yield* Deferred.make<void>();
+        const workspaceWarmStarted = yield* Deferred.make<void>();
+        const workspaceWarms: Array<ProviderInstanceId> = [];
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          // Without refresh: true, capabilities returns cached state without blocking on slow probes or workspace scans.
+          const first = yield* service.capabilities(scope);
+          const firstEntry = first.providers.find(
+            (provider) => provider.providerInstanceId === piInstanceId,
+          );
+          assert.equal(firstEntry?.canRunChildTask, false);
+          // A second call within the cooldown does not start a duplicate background probe.
+          yield* service.capabilities(scope);
+          yield* Deferred.await(probeStarted);
+          yield* Deferred.await(workspaceWarmStarted);
+          assert.deepEqual(refreshedInstances, [piInstanceId]);
+          yield* Deferred.succeed(releaseProbe, undefined);
+          yield* Deferred.await(probeFinished);
+          // Subsequent call observes the refreshed healthy status immediately.
+          const afterBackground = yield* service.capabilities(scope);
+          const updatedEntry = afterBackground.providers.find(
+            (provider) => provider.providerInstanceId === piInstanceId,
+          );
+          assert.equal(updatedEntry?.canRunChildTask, true);
+          assert.isAbove(workspaceWarms.length, 0);
+        }).pipe(
+          Effect.provide(
+            layerOrchestratorMcp({
+              settings: {
+                providerInstances: {
+                  [piInstanceId]: { driver: ProviderDriverKind.make("pi"), enabled: true },
+                },
               },
-            },
-            wrapProviderRegistry: (real) =>
-              ProviderRegistry.ProviderRegistry.of({
-                ...real,
-                getProviders: Effect.sync(() => providers),
-                refreshInstance: (instanceId) =>
-                  Effect.sync(() => {
-                    refreshedInstances.push(instanceId);
-                    providers = [codex, pi];
-                    return providers;
-                  }),
-              }),
-            adapterInstanceIds: [codexInstanceId, piInstanceId],
-            wrapThreads: (real) =>
-              ThreadManagementService.ThreadManagementService.of({
-                ...real,
-                getThreadRecords: () => Effect.succeed(parentProjection([])),
-              }),
-          }),
-        ),
-      );
-    }),
+              wrapProviderRegistry: (real) =>
+                ProviderRegistry.ProviderRegistry.of({
+                  ...real,
+                  getProviders: Effect.sync(() => providers),
+                  refreshInstance: (instanceId) =>
+                    Effect.gen(function* () {
+                      refreshedInstances.push(instanceId);
+                      yield* Deferred.succeed(probeStarted, undefined);
+                      yield* Deferred.await(releaseProbe);
+                      providers = [codex, pi];
+                      yield* Deferred.succeed(probeFinished, undefined);
+                      return providers;
+                    }),
+                  refreshWorkspaceSnapshot: ({ instanceId }) =>
+                    Effect.gen(function* () {
+                      workspaceWarms.push(instanceId);
+                      yield* Deferred.succeed(workspaceWarmStarted, undefined);
+                      yield* Deferred.await(releaseProbe);
+                      return providers;
+                    }),
+                }),
+              adapterInstanceIds: [codexInstanceId, piInstanceId],
+              wrapThreads: (real) =>
+                ThreadManagementService.ThreadManagementService.of({
+                  ...real,
+                  getThreadRecords: () =>
+                    Effect.succeed({
+                      ...parentProjection([]),
+                      thread: {
+                        ...parentProjection([]).thread,
+                        worktreePath: "/work/new-worktree",
+                      },
+                    }),
+                }),
+            }),
+          ),
+        );
+      }),
   );
 
   // docs/user/multi-repo-projects.md: each repository branches from the thread's base branch.

@@ -100,6 +100,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -200,6 +201,8 @@ const THREAD_PULL_REQUEST_PREVIEW_LIMIT = 5;
 // Claude Code saves MCP results over ~25k tokens to a file instead of showing them. Bytes, not
 // chars: CJK text runs near one token per char, which a char budget lets through at 30k tokens.
 const THREAD_RESULT_MAX_BYTES = 30_000;
+const CAPABILITIES_BACKGROUND_REFRESH_COOLDOWN_MS = 60_000;
+const CAPABILITIES_WORKSPACE_WARM_MAX_ENTRIES = 512;
 
 function promptTitle(prompt: string): string {
   const line = firstLineTitle(prompt) ?? "";
@@ -1623,6 +1626,66 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const backgroundScope = yield* Scope.make("sequential");
+  yield* Effect.addFinalizer(() => Scope.close(backgroundScope, Exit.void));
+
+  const lastUnhealthyRefreshAt = new Map<string, number>();
+  const inFlightUnhealthyRefreshes = new Set<string>();
+  const lastWorkspaceWarmAt = new Map<string, number>();
+  const inFlightWorkspaceWarms = new Set<string>();
+
+  const triggerBackgroundInstanceRefresh = Effect.fnUntraced(function* (
+    instanceId: ServerProvider["instanceId"],
+  ) {
+    const key = String(instanceId);
+    if (inFlightUnhealthyRefreshes.has(key)) return;
+    const now = yield* Clock.currentTimeMillis;
+    const lastAt = lastUnhealthyRefreshAt.get(key);
+    if (lastAt !== undefined && now - lastAt < CAPABILITIES_BACKGROUND_REFRESH_COOLDOWN_MS) {
+      return;
+    }
+    inFlightUnhealthyRefreshes.add(key);
+    lastUnhealthyRefreshAt.set(key, now);
+    yield* providerRegistry.refreshInstance(instanceId).pipe(
+      Effect.ignore({ log: true }),
+      Effect.ensuring(
+        Effect.sync(() => {
+          inFlightUnhealthyRefreshes.delete(key);
+        }),
+      ),
+      Effect.forkIn(backgroundScope),
+      Effect.asVoid,
+    );
+  });
+
+  const triggerBackgroundWorkspaceWarm = Effect.fnUntraced(function* (
+    instanceId: ServerProvider["instanceId"],
+    cwd: string,
+  ) {
+    const key = `${instanceId}\0${cwd}`;
+    if (inFlightWorkspaceWarms.has(key)) return;
+    const now = yield* Clock.currentTimeMillis;
+    const lastAt = lastWorkspaceWarmAt.get(key);
+    if (lastAt !== undefined && now - lastAt < CAPABILITIES_BACKGROUND_REFRESH_COOLDOWN_MS) {
+      return;
+    }
+    inFlightWorkspaceWarms.add(key);
+    if (lastWorkspaceWarmAt.size >= CAPABILITIES_WORKSPACE_WARM_MAX_ENTRIES) {
+      const oldest = lastWorkspaceWarmAt.keys().next().value;
+      if (oldest !== undefined) lastWorkspaceWarmAt.delete(oldest);
+    }
+    lastWorkspaceWarmAt.set(key, now);
+    yield* scanWorkspace(instanceId, cwd, { modelsOnly: true }).pipe(
+      Effect.ignore({ log: true }),
+      Effect.ensuring(
+        Effect.sync(() => {
+          inFlightWorkspaceWarms.delete(key);
+        }),
+      ),
+      Effect.forkIn(backgroundScope),
+      Effect.asVoid,
+    );
+  });
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -3247,35 +3310,11 @@ const make = Effect.gen(function* () {
         }
       }
       const cachedProviders = yield* loadProviders;
-      // Periodic health checks need a client lease, so a headless or peer-driven host re-probes here.
-      const unhealthy =
-        input.refresh === true
-          ? []
-          : cachedProviders.filter(
-              (provider) =>
-                provider.enabled &&
-                provider.installed &&
-                (provider.status === "error" || provider.auth.status === "unauthenticated") &&
-                enabledForCaller(provider) &&
-                orchestrationCapableInstanceIds.has(provider.instanceId),
-            );
-      yield* Effect.forEach(
-        unhealthy,
-        (provider) => providerRegistry.refreshInstance(provider.instanceId),
-        { concurrency: "unbounded", discard: true },
-      );
-      const machineProviders = unhealthy.length > 0 ? yield* loadProviders : cachedProviders;
-      const toScan =
-        cwd === undefined
-          ? []
-          : machineProviders.filter(
-              (provider) =>
-                provider.enabled &&
-                (input.refresh === true ||
-                  !provider.workspaceSnapshots?.some((snapshot) => snapshot.cwd === cwd)),
-            );
-      if (cwd !== undefined && toScan.length > 0) {
-        if (input.refresh === true) {
+      let providersToUse = cachedProviders;
+      if (input.refresh === true) {
+        const toScan =
+          cwd === undefined ? [] : cachedProviders.filter((provider) => provider.enabled);
+        if (cwd !== undefined && toScan.length > 0) {
           // `fresh: true` drops sibling snapshots for `cwd`; run it once first so concurrent scans don't drop each other.
           const [first, ...rest] = toScan;
           if (first !== undefined) {
@@ -3287,21 +3326,34 @@ const make = Effect.gen(function* () {
               discard: true,
             });
           }
-        } else {
-          yield* Effect.forEach(
-            toScan,
-            (provider) => scanWorkspace(provider.instanceId, cwd, { modelsOnly: true }),
-            {
-              concurrency: "unbounded",
-              discard: true,
-            },
+          providersToUse = yield* loadProviders;
+        }
+      } else {
+        // Return cached provider status and global models immediately; warm unhealthy probes
+        // and missing workspace snapshots in the background under per-instance cooldowns.
+        const unhealthy = cachedProviders.filter(
+          (provider) =>
+            provider.enabled &&
+            provider.installed &&
+            (provider.status === "error" || provider.auth.status === "unauthenticated") &&
+            enabledForCaller(provider) &&
+            orchestrationCapableInstanceIds.has(provider.instanceId),
+        );
+        for (const provider of unhealthy) {
+          yield* triggerBackgroundInstanceRefresh(provider.instanceId);
+        }
+        if (cwd !== undefined) {
+          const toWarm = cachedProviders.filter(
+            (provider) =>
+              provider.enabled &&
+              !provider.workspaceSnapshots?.some((snapshot) => snapshot.cwd === cwd),
           );
+          for (const provider of toWarm) {
+            yield* triggerBackgroundWorkspaceWarm(provider.instanceId, cwd);
+          }
         }
       }
-      const providers = withWorkspaceModels(
-        toScan.length > 0 ? yield* loadProviders : machineProviders,
-        cwd,
-      );
+      const providers = withWorkspaceModels(providersToUse, cwd);
       const inherited = parent?.thread.modelSelection;
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];

@@ -69,6 +69,38 @@ function acpCanonicalPathForContainment(path: string): string | undefined {
   }
 }
 
+// Bounded short-TTL cache for workspace/sandbox roots so realpathSync/lstatSync isn't repeated per tool call.
+const ACP_CANONICAL_ROOT_CACHE_TTL_MS = 5_000;
+const ACP_CANONICAL_ROOT_CACHE_MAX_ENTRIES = 256;
+const canonicalRootCache = new Map<
+  string,
+  { readonly canonical: string; readonly expiresAtMs: number }
+>();
+
+function acpCanonicalRootForContainment(root: string): string | undefined {
+  const now = performance.now();
+  const cached = canonicalRootCache.get(root);
+  if (cached !== undefined) {
+    if (cached.expiresAtMs > now) {
+      canonicalRootCache.delete(root);
+      canonicalRootCache.set(root, cached);
+      return cached.canonical;
+    }
+    canonicalRootCache.delete(root);
+  }
+  const canonical = acpCanonicalPathForContainment(root);
+  if (canonical === undefined) return undefined;
+  if (canonicalRootCache.size >= ACP_CANONICAL_ROOT_CACHE_MAX_ENTRIES) {
+    const oldest = canonicalRootCache.keys().next().value;
+    if (oldest !== undefined) canonicalRootCache.delete(oldest);
+  }
+  canonicalRootCache.set(root, {
+    canonical,
+    expiresAtMs: now + ACP_CANONICAL_ROOT_CACHE_TTL_MS,
+  });
+  return canonical;
+}
+
 /**
  * Every path a file change touches, each exactly as the agent sent it, or "unknown" when any
  * part of the change could not be read. An unknown change is never approved by a folder check.
@@ -224,7 +256,7 @@ function acpMutationStaysInWorkspace(
       : null;
   const roots: Array<string> = [];
   if (cwd !== null) {
-    const canonicalCwd = acpCanonicalPathForContainment(cwd);
+    const canonicalCwd = acpCanonicalRootForContainment(cwd);
     if (canonicalCwd !== undefined) roots.push(canonicalCwd);
   }
   const writableRoots = [
@@ -235,7 +267,7 @@ function acpMutationStaysInWorkspace(
     if (typeof writableRoot !== "string") continue;
     const resolved = resolveAcpPermissionPath(writableRoot, cwd);
     if (resolved === undefined) continue;
-    const canonicalRoot = acpCanonicalPathForContainment(resolved);
+    const canonicalRoot = acpCanonicalRootForContainment(resolved);
     if (canonicalRoot !== undefined) roots.push(canonicalRoot);
   }
   if (roots.length === 0) return false;
