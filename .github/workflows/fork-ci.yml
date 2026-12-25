@@ -95,12 +95,17 @@ jobs:
         apps/server/src/peer/RemoteDelegation.test.ts
         apps/server/src/peer/RemoteDelegation.ts
         apps/server/src/peer/SwarmLink.ts
+        apps/server/src/cloud/servicePreflight.ts
+        apps/server/src/persistence/databaseMigrationHead.ts
+        apps/server/src/persistence/ForkMigrations.test.ts
+        apps/server/src/persistence/ForkMigrations.ts
+        apps/server/src/persistence/ForkMigrations/001_RunUsageIndexes.ts
+        apps/server/src/persistence/ForkMigrations/002_MessageSwarms.ts
+        apps/server/src/persistence/ForkMigrations/003_SwarmDelivery.ts
+        apps/server/src/persistence/ForkMigrations/004_SwarmSteering.ts
         apps/server/src/persistence/Migrations.ts
-        apps/server/src/persistence/Migrations/173_RunUsageIndexes.ts
-        apps/server/src/persistence/Migrations/174_MessageSwarms.ts
-        apps/server/src/persistence/Migrations/175_SwarmDelivery.ts
-        apps/server/src/persistence/Migrations/176_SwarmSteering.ts
         apps/server/src/persistence/reconcileV2PreviewMigration.test.ts
+        apps/server/src/persistence/Sqlite.ts
         apps/server/src/relay/AgentAwarenessRelay.ts
         apps/server/src/server.ts
         apps/server/src/ws.ts
@@ -198,6 +203,8 @@ jobs:
         run: >-
           vp test run src/orchestration-v2/SwarmEngine.test.ts
           src/mcp/toolkits/orchestrator/swarm.test.ts src/provider/AgentContextBudget.test.ts
+          src/persistence/ForkMigrations.test.ts src/persistence/Migrations.test.ts
+          src/persistence/Sqlite.test.ts src/cloud/servicePreflight.test.ts
           src/persistence/reconcileV2PreviewMigration.test.ts
 
       - name: Test swarm tool presentation

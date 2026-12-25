@@ -5,6 +5,7 @@ import * as NodeSqlite from "node:sqlite";
 
 import * as Migrator from "effect/sql/Migrator";
 
+import { FORK_MIGRATIONS_TABLE, reconciledForkHistory } from "./ForkMigrations.ts";
 import { BUILD_MIGRATION_HEAD } from "./Migrations.ts";
 
 // Creating a new database can discard committed pages in a previous database's WAL.
@@ -29,9 +30,9 @@ export function missingDatabaseError(databasePath: string) {
   });
 }
 
-/** Read the history startup will see. An unreadable history is unknown. */
-export function recordedMigrations(
+function readMigrationTable(
   databasePath: string,
+  tableName: "effect_sql_migrations" | typeof FORK_MIGRATIONS_TABLE,
 ): ReadonlyArray<{ readonly id: number; readonly name: string }> | Migrator.MigrationError | null {
   let db: NodeSqlite.DatabaseSync;
   try {
@@ -42,18 +43,16 @@ export function recordedMigrations(
     if (error) return error;
     // The first V2 start imports this file before running migrations.
     return NodePath.basename(databasePath) === "statev2.sqlite"
-      ? recordedMigrations(NodePath.join(NodePath.dirname(databasePath), "state.sqlite"))
+      ? readMigrationTable(NodePath.join(NodePath.dirname(databasePath), "state.sqlite"), tableName)
       : [];
   }
   try {
     const hasTable = db
-      .prepare(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'",
-      )
-      .get();
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get(tableName);
     if (hasTable === undefined) return [];
     return db
-      .prepare("SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id")
+      .prepare(`SELECT migration_id, name FROM ${tableName} ORDER BY migration_id`)
       .all()
       .map((row) => ({ id: Number(row.migration_id), name: String(row.name) }));
   } catch {
@@ -67,13 +66,27 @@ export function recordedMigrations(
   }
 }
 
+/** Read the history startup will see. An unreadable history is unknown. */
+export function recordedMigrations(
+  databasePath: string,
+): ReadonlyArray<{ readonly id: number; readonly name: string }> | Migrator.MigrationError | null {
+  return readMigrationTable(databasePath, "effect_sql_migrations");
+}
+
+/** Read the fork migration history startup will see. An unreadable history is unknown. */
+export function recordedForkMigrations(
+  databasePath: string,
+): ReadonlyArray<{ readonly id: number; readonly name: string }> | Migrator.MigrationError | null {
+  return readMigrationTable(databasePath, FORK_MIGRATIONS_TABLE);
+}
+
 /** Highest migration the database holds once this build's startup migrations have run. A newer
  * build may have recorded more than this build knows. Undefined when the database is unreadable. */
 export function databaseMigrationHead(databasePath: string): number | undefined {
   const recorded = recordedMigrations(databasePath);
-  return recorded === null || "message" in recorded
-    ? undefined
-    : Math.max(BUILD_MIGRATION_HEAD, ...recorded.map(({ id }) => id));
+  if (recorded === null || "message" in recorded) return undefined;
+  const { history } = reconciledForkHistory(recorded);
+  return Math.max(BUILD_MIGRATION_HEAD, ...history.map(({ id }) => id));
 }
 
 /** Bytes in pages SQLite uses, without the freelist. Undefined when the database cannot be read. */

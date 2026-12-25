@@ -18,6 +18,14 @@ import {
   reconciledV2PreviewHistory,
   reconcileV2PreviewMigration,
 } from "./reconcileV2PreviewMigration.ts";
+import {
+  checkForkMigrations,
+  FIRST_LEGACY_FORK_MIGRATION_ID,
+  FORK_BUILD_MIGRATION_HEAD,
+  reconciledForkHistory,
+  reconcileLegacyForkMigrations,
+  runForkMigrations,
+} from "./ForkMigrations.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", () => import("./Migrations/001_OrchestrationEvents.ts")],
@@ -501,11 +509,6 @@ const migrationEntries = [
     "PullRequestWatchCandidateIndex",
     () => import("./Migrations/172_PullRequestWatchCandidateIndex.ts"),
   ],
-  [173, "RunUsageIndexes", () => import("./Migrations/173_RunUsageIndexes.ts")],
-  [174, "MessageSwarms", () => import("./Migrations/174_MessageSwarms.ts")],
-  [175, "SwarmDelivery", () => import("./Migrations/175_SwarmDelivery.ts")],
-  [176, "SwarmSteering", () => import("./Migrations/176_SwarmSteering.ts")],
-  [177, "SwarmPeerLineage", () => import("./Migrations/177_SwarmPeerLineage.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -595,7 +598,8 @@ export function checkMigrationHistory(
   recorded: ReadonlyArray<MigrationRow>,
   throughId = BUILD_MIGRATION_HEAD,
 ) {
-  const unknown = recorded.findLast(
+  const { history: withoutLegacyFork, legacyFork } = reconciledForkHistory(recorded);
+  const unknown = withoutLegacyFork.findLast(
     ({ id }) => id >= FIRST_V2_MIGRATION_ID && !manifestNames.has(id),
   );
   if (unknown) {
@@ -606,7 +610,9 @@ export function checkMigrationHistory(
 
   // Preview ids move before the migrator skips everything up to the highest recorded id.
   const history =
-    throughId < FIRST_V2_MIGRATION_ID ? recorded : reconciledV2PreviewHistory(recorded);
+    throughId < FIRST_V2_MIGRATION_ID
+      ? withoutLegacyFork
+      : reconciledV2PreviewHistory(withoutLegacyFork);
   if (history === null) {
     return {
       reason:
@@ -624,7 +630,12 @@ export function checkMigrationHistory(
       };
     }
   }
-  return { history, latest, preview: history !== recorded };
+  return {
+    history,
+    latest,
+    preview: history !== withoutLegacyFork,
+    legacyFork: legacyFork.length > 0,
+  };
 }
 
 export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId?: number) {
@@ -632,7 +643,11 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
   const tables = yield* sql`
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
   `;
-  if (tables.length === 0) return { latest: 0, preview: false };
+  const forkState =
+    throughId === undefined ? yield* checkForkMigrations() : { latest: FORK_BUILD_MIGRATION_HEAD };
+  if (tables.length === 0) {
+    return { latest: 0, preview: false, legacyFork: false, latestFork: forkState.latest };
+  }
   const recorded = yield* sql<MigrationRow>`
     SELECT migration_id AS id, name FROM effect_sql_migrations ORDER BY migration_id
   `;
@@ -649,7 +664,12 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
       "Database migration history diverges from this build; recorded migration ids are skipped, not reconciled by name.",
     ).pipe(Effect.annotateLogs({ divergent }));
   }
-  return { latest: result.latest, preview: result.preview };
+  return {
+    latest: result.latest,
+    preview: result.preview,
+    legacyFork: result.legacyFork,
+    latestFork: forkState.latest,
+  };
 });
 
 export const isDatabaseBusy = (cause: unknown) =>
@@ -685,11 +705,27 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   toMigrationInclusive,
 }: RunMigrationsOptions = {}) {
   const progress = yield* Effect.serviceOption(DatabaseMigrationProgress.DatabaseMigrationProgress);
-  const { latest: latestRecordedId, preview } = yield* checkMigrations(toMigrationInclusive);
+  const {
+    latest: latestRecordedId,
+    preview,
+    legacyFork,
+    latestFork,
+  } = yield* checkMigrations(toMigrationInclusive);
+  const shouldReconcileLegacyFork =
+    legacyFork &&
+    (toMigrationInclusive === undefined || toMigrationInclusive >= FIRST_LEGACY_FORK_MIGRATION_ID);
+  const hasPendingFork =
+    toMigrationInclusive === undefined &&
+    (shouldReconcileLegacyFork || latestFork < FORK_BUILD_MIGRATION_HEAD);
   // The desktop waits past its readiness budget until the finished line follows this one.
-  if (preview || latestRecordedId < (toMigrationInclusive ?? BUILD_MIGRATION_HEAD)) {
+  if (
+    preview ||
+    latestRecordedId < (toMigrationInclusive ?? BUILD_MIGRATION_HEAD) ||
+    hasPendingFork
+  ) {
     yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
   }
+  const movedLegacyFork = shouldReconcileLegacyFork ? yield* reconcileLegacyForkMigrations() : [];
   const previewMigrations = preview ? yield* reconcileV2PreviewMigration() : [];
   const pending = migrationEntries.filter(
     ([id]) =>
@@ -727,10 +763,22 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     Effect.scoped,
     Effect.ensuring(Option.isSome(progress) ? Ref.set(progress.value.current, null) : Effect.void),
   );
+  const executedForkMigrations =
+    toMigrationInclusive === undefined ? yield* runForkMigrations() : [];
   const migrations = executedMigrations.map(([id, name]) => `${id}_${name}`);
-  yield* migrations.length === 0
+  const forkMigrations = executedForkMigrations.map(([id, name]) => `${id}_${name}`);
+  const movedForkMigrations = movedLegacyFork.map(([id, name]) => `${id}_${name}`);
+  const isCurrent =
+    migrations.length === 0 && forkMigrations.length === 0 && movedForkMigrations.length === 0;
+  yield* isCurrent
     ? Effect.logDebug("Database schema is current")
-    : Effect.log(DATABASE_MIGRATIONS_FINISHED_MESSAGE).pipe(Effect.annotateLogs({ migrations }));
+    : Effect.log(DATABASE_MIGRATIONS_FINISHED_MESSAGE).pipe(
+        Effect.annotateLogs({
+          migrations,
+          ...(forkMigrations.length > 0 ? { forkMigrations } : {}),
+          ...(movedForkMigrations.length > 0 ? { movedForkMigrations } : {}),
+        }),
+      );
 
   return executedMigrations;
 });
