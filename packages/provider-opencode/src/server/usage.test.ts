@@ -702,18 +702,13 @@ describe("openCodeUsageReader", () => {
       const cachePath = path.join(stateDir, cacheName!);
       const cache = JSON.parse(yield* fileSystem.readFileString(cachePath)) as {
         version: number;
-        databases: Record<string, { r?: unknown[][]; rf?: unknown[] }>;
+        databases: Record<string, { rf?: unknown[] }>;
       };
       cache.version = 2;
       for (const snapshot of Object.values(cache.databases)) {
-        const rows: unknown[][] = [];
         for (let i = 0; i < (snapshot.rf?.length ?? 0); i += 11) {
-          const row = snapshot.rf!.slice(i, i + 11);
-          row[9] = null;
-          rows.push(row);
+          snapshot.rf![i + 9] = null;
         }
-        snapshot.r = rows;
-        delete snapshot.rf;
       }
       yield* fileSystem.remove(cachePath);
       yield* fileSystem.writeFileString(

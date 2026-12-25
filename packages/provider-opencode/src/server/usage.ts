@@ -207,7 +207,6 @@ interface SerializedOpenCodeSnapshot {
   readonly mt?: true;
   // Flat stride-11 array replacing nested per-record arrays to avoid hundreds of thousands of array allocations.
   readonly rf?: readonly (number | string | null)[];
-  readonly r?: readonly (readonly unknown[])[];
   readonly rc?: Readonly<Record<string, SerializedOpenCodeTableCache>>;
 }
 
@@ -424,32 +423,6 @@ function decodeOpenCodeCache(document: unknown): DecodedOpenCodeCache {
           entry.rf[i + 9],
           entry.rf[i + 10],
           true,
-        );
-        if (record === null) {
-          valid = false;
-          break;
-        }
-        records.push(record);
-      }
-    } else if (Array.isArray(entry.r)) {
-      for (const row of entry.r) {
-        if (!Array.isArray(row) || row.length !== RECORD_STRIDE) {
-          valid = false;
-          break;
-        }
-        const record = decodeRecordFields(
-          row[0],
-          row[1],
-          row[2],
-          row[3],
-          row[4],
-          row[5],
-          row[6],
-          row[7],
-          row[8],
-          row[9],
-          row[10],
-          false,
         );
         if (record === null) {
           valid = false;
