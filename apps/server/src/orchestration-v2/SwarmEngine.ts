@@ -13,6 +13,7 @@ import {
   type ProjectId,
   type EnvironmentId,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -759,7 +760,14 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
       Effect.mapError(dbFailure),
     );
     for (const { id } of ready) {
-      if (!skip?.has(id)) yield* drain(id);
+      if (skip?.has(id)) continue;
+      yield* drain(id).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Swarm tick failed to drain swarm; skipping").pipe(
+            Effect.annotateLogs({ swarmId: id, cause: Cause.pretty(cause) }),
+          ),
+        ),
+      );
     }
     const due = yield* sql<{ id: string }>`
       SELECT s.id FROM message_swarms AS s
@@ -773,9 +781,18 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
             AND p.activity+1000*json_extract(s.payload,'$.stallTimeoutSeconds')<=${time})
         )`.pipe(Effect.mapError(dbFailure));
     for (const { id } of due) {
-      if (skip?.has(id) || !(yield* checkStall(id))) continue;
-      yield* notify(id);
-      yield* drain(id);
+      if (skip?.has(id)) continue;
+      yield* Effect.gen(function* () {
+        if (!(yield* checkStall(id))) return;
+        yield* notify(id);
+        yield* drain(id);
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Swarm tick failed stall check; skipping").pipe(
+            Effect.annotateLogs({ swarmId: id, cause: Cause.pretty(cause) }),
+          ),
+        ),
+      );
     }
   });
   const create = Effect.fn("Swarm.create")(function* (
