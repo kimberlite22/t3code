@@ -877,9 +877,7 @@ export function makeAntigravityStdoutTransform(
     ) => Effect.Effect<void, AcpErrors.AcpError>;
   } = {},
 ) {
-  const handleLine = Effect.fn("antigravityAuthSupport.handleStdoutLine")(function* (
-    line: Uint8Array,
-  ) {
+  const handleLine = Effect.fnUntraced(function* (line: Uint8Array) {
     if (!authPrefixBytes.every((byte, index) => line[index] === byte)) return [line];
     const message = new TextDecoder().decode(line).replace(/\r?\n$/, "");
     const request = yield* parseAntigravityAuthorizationUrl(
@@ -906,7 +904,7 @@ export function makeAntigravityStdoutTransform(
       };
       return stdout.pipe(
         Stream.mapEffect(
-          Effect.fn("antigravityAuthSupport.splitStdoutLines")(function* (chunk: Uint8Array) {
+          Effect.fnUntraced(function* (chunk: Uint8Array) {
             const lines: Uint8Array[] = [];
             let offset = 0;
             while (offset < chunk.byteLength) {
@@ -966,7 +964,7 @@ export function makeAntigravityStderrHandler(
     );
   });
 
-  return Effect.fn("antigravityAuthSupport.handleStderr")(function* (text: string) {
+  return Effect.fnUntraced(function* (text: string) {
     const lines = `${pending}${text}`.split("\n");
     pending = lines.pop() ?? "";
     if (pending.length > maxBrowserHelperLineLength) pending = "";

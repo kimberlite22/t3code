@@ -1159,4 +1159,74 @@ describe("MuseAdapter", () => {
       ]);
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
+
+  it.effect(
+    "reconciles pendingBackgroundTasks from live observed children when a new turn receives a stale thread snapshot",
+    () =>
+      Effect.gen(function* () {
+        const fake = yield* makeMuse();
+        const { harness, thread } = yield* openMuse(fake);
+        const { turn, nativeId } = yield* startTurn(thread, fake);
+        yield* fake.emit("item/started", {
+          turnId: nativeId,
+          item: {
+            itemId: "wf-1",
+            kind: "workflow",
+            revision: 1,
+            status: "inProgress",
+            turnId: nativeId,
+            objective: "ping-pong",
+          },
+        });
+        const withWorkflow = yield* harness.awaitEventOf(
+          "provider_thread.updated",
+          (event) => (event.providerThread.pendingBackgroundTasks?.length ?? 0) === 1,
+        );
+        yield* fake.emit("turn/completed", { turnId: nativeId, terminal: "completed" });
+        assert.strictEqual((yield* turn.awaitTerminal()).status, "completed");
+
+        const beforeClear = new Set(harness.eventsOf("provider_thread.updated"));
+        yield* fake.emit("item/completed", {
+          turnId: nativeId,
+          item: {
+            itemId: "wf-1",
+            kind: "workflow",
+            revision: 2,
+            status: "completed",
+            turnId: nativeId,
+            objective: "ping-pong",
+          },
+        });
+        yield* awaitNext(
+          harness,
+          "provider_thread.updated",
+          beforeClear,
+          (event) => (event.providerThread.pendingBackgroundTasks?.length ?? 0) === 0,
+        );
+
+        const beforeNextTurn = new Set(harness.eventsOf("provider_thread.updated"));
+        yield* harness.session.startTurn({
+          appThread: thread.appThread,
+          threadId: thread.threadId,
+          runId: RunId.make("run-stale-roster-2"),
+          runOrdinal: 2,
+          providerTurnOrdinal: 2,
+          attemptId: RunAttemptId.make("attempt-stale-roster-2"),
+          rootNodeId: NodeId.make("root-stale-roster-2"),
+          providerThread: withWorkflow.providerThread,
+          message: AdapterHarness.turnMessage("Next turn", {
+            messageId: MessageId.make("message-stale-roster-2"),
+          }),
+          modelSelection: MODEL_SELECTION,
+          runtimePolicy: harness.defaultRuntimePolicy,
+        });
+        const started = yield* awaitNext(
+          harness,
+          "provider_thread.updated",
+          beforeNextTurn,
+          (event) => event.providerThread.lastRunOrdinal === 2,
+        );
+        assert.deepStrictEqual(started.providerThread.pendingBackgroundTasks, []);
+      }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
+  );
 });

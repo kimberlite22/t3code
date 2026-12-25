@@ -299,7 +299,7 @@ export const layerModelCatalog = Layer.effect(
   Effect.gen(function* () {
     const manifest = yield* ModelManifest;
     return ModelCatalog.ModelCatalog.of({
-      current: Effect.fn("ModelCatalog.current")(function* (driverKind: ProviderDriverKind) {
+      current: Effect.fnUntraced(function* (driverKind: ProviderDriverKind) {
         const data = yield* manifest.current;
         const nowMs = yield* Clock.currentTimeMillis;
         return resolveProviderCatalog(data, driverKind, nowMs) ?? undefined;

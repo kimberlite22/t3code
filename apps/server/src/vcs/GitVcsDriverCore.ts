@@ -67,6 +67,7 @@ import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
 import { CHECKPOINT_REFS_PREFIX } from "./VcsDriver.ts";
 import {
   gitConfigEnv,
+  noteInternalIndexWrite,
   serverGitConfigEnv,
   unsetInheritedRepositoryEnv,
   WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
@@ -134,14 +135,23 @@ const FETCH_REMOTE_TIMEOUT_MS = Duration.toMillis(Duration.minutes(5));
 const FETCH_REMOTE_LOW_SPEED_BYTES_PER_SECOND = "1000";
 const FETCH_REMOTE_LOW_SPEED_SECONDS = "30";
 const WORKTREE_INDEX_REFRESH_TIMEOUT_MS = Duration.toMillis(Duration.minutes(5));
-// On macOS, APFS serializes metadata writes in the kernel; checkout.workers=0 spawns one worker
-// per logical core and saturates the host on high-core Macs or concurrent worktree checkouts.
+// On macOS, APFS serializes metadata writes in the kernel; on Windows, NTFS and antivirus hooks
+// serialize parallel file creation. checkout.workers=0 spawns one worker per logical core and
+// saturates high-core hosts or concurrent worktree checkouts. Override via `git config checkout.workers`.
 const MACOS_DEFAULT_CHECKOUT_WORKERS_CAP = 6;
+const WINDOWS_DEFAULT_CHECKOUT_WORKERS_CAP = 6;
 export const defaultCheckoutWorkers = (
   platform: NodeJS.Platform,
   parallelism = NodeOS.availableParallelism(),
-) =>
-  platform === "darwin" ? String(Math.min(parallelism, MACOS_DEFAULT_CHECKOUT_WORKERS_CAP)) : "0";
+) => {
+  if (platform === "darwin") {
+    return String(Math.min(parallelism, MACOS_DEFAULT_CHECKOUT_WORKERS_CAP));
+  }
+  if (platform === "win32") {
+    return String(Math.min(parallelism, WINDOWS_DEFAULT_CHECKOUT_WORKERS_CAP));
+  }
+  return "0";
+};
 
 const DEFAULT_MAX_OUTPUT_BYTES = 1_000_000;
 const REF_SNAPSHOT_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
@@ -4652,8 +4662,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 NodeFS.closeSync(lock);
                 // Rename the file Git wrote to keep its timestamp and avoid a shared inode.
                 if (indexFileStamp(indexPath).key === original.key) {
+                  noteInternalIndexWrite(indexPath, null);
                   NodeFS.renameSync(copyPath, indexPath);
-                  recordRefreshedIndexKey(indexPath, indexFileStamp(indexPath).key, recordedAtSec);
+                  const swapped = indexFileStamp(indexPath);
+                  recordRefreshedIndexKey(indexPath, swapped.key, recordedAtSec);
+                  noteInternalIndexWrite(
+                    indexPath,
+                    `${swapped.size}:${Math.trunc(Number(swapped.mtimeNs) / 1_000_000)}`,
+                  );
                 }
               } finally {
                 NodeFS.rmSync(lockPath, { force: true });
@@ -4669,6 +4685,100 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
   const isDefaultRefName = (name: string | null, base: string | null) =>
     name !== null && (name === base || (base === null && (name === "main" || name === "master")));
+
+  const STATUS_CONFIG_CACHE_CAPACITY = 512;
+  const statusConfigCache = new Map<
+    string,
+    {
+      readonly stamp: string;
+      readonly configLookupOk: boolean;
+      readonly untrackedFilesHidden: boolean;
+      readonly indexRefreshReusable: boolean;
+    }
+  >();
+  const statusConfigCommonDirs = new Map<string, string>();
+  const statStampSync = (filePath: string) => {
+    try {
+      const stat = NodeFS.statSync(filePath);
+      return `${stat.mtimeMs}:${stat.size}`;
+    } catch {
+      return "-";
+    }
+  };
+  const statusConfigStamp = (gitCommonDir: string, hostEnv: NodeJS.ProcessEnv): string | null => {
+    // Environment-injected config overrides bypass file-mtime caching.
+    if (hostEnv.GIT_CONFIG_COUNT || hostEnv.GIT_CONFIG_PARAMETERS) return null;
+    const globalConfig =
+      hostEnv.GIT_CONFIG_GLOBAL ??
+      (hostEnv.HOME || hostEnv.USERPROFILE
+        ? path.join(hostEnv.HOME ?? hostEnv.USERPROFILE ?? "", ".gitconfig")
+        : "");
+    const xdgConfig = hostEnv.XDG_CONFIG_HOME
+      ? path.join(hostEnv.XDG_CONFIG_HOME, "git", "config")
+      : "";
+    return [
+      statStampSync(path.join(gitCommonDir, "config")),
+      statStampSync(path.join(gitCommonDir, "config.worktree")),
+      globalConfig ? statStampSync(globalConfig) : "-",
+      xdgConfig ? statStampSync(xdgConfig) : "-",
+      hostEnv.GIT_CONFIG_NOSYSTEM ?? "",
+    ].join("|");
+  };
+  const parseStatusConfig = (
+    configResult: GitVcsDriver.ExecuteGitResult | null,
+  ): {
+    readonly configLookupOk: boolean;
+    readonly untrackedFilesHidden: boolean;
+    readonly indexRefreshReusable: boolean;
+  } => {
+    const configLookupOk =
+      configResult !== null && (configResult.exitCode === 0 || configResult.exitCode === 1);
+    const config = configResult?.exitCode === 0 ? configResult.stdout : "";
+    // The last value of a key wins, as with `git config --get`. A valueless key reads as null and
+    // an explicitly empty one as "", which Git treats as false.
+    const configValues = new Map(
+      config
+        .split("\0")
+        .filter(Boolean)
+        .map((entry) => {
+          const newline = entry.indexOf("\n");
+          return newline === -1
+            ? [entry, null]
+            : [entry.slice(0, newline), entry.slice(newline + 1).trim()];
+        }),
+    );
+    // Hidden untracked files could not be committed; `all` stays as configured.
+    const untrackedFilesHidden = untrackedFilesHiddenByConfig(
+      configValues.get("status.showuntrackedfiles") || null,
+    );
+    // With weaker stat checks, an in-place edit restoring size and mtime matches stats a skipped
+    // refresh left behind, so only a full refresh keeps the index's stats current.
+    const indexRefreshReusable =
+      configLookupOk &&
+      /^true$/i.test(configValues.get("core.trustctime") ?? "true") &&
+      /^default$/i.test(configValues.get("core.checkstat") ?? "default");
+    return { configLookupOk, untrackedFilesHidden, indexRefreshReusable };
+  };
+  const recordStatusConfigCache = (
+    cwd: string,
+    gitCommonDir: string,
+    stamp: string | null,
+    parsed: ReturnType<typeof parseStatusConfig>,
+  ) => {
+    statusConfigCommonDirs.delete(cwd);
+    statusConfigCommonDirs.set(cwd, gitCommonDir);
+    if (statusConfigCommonDirs.size > REPOSITORY_PATHS_CACHE_CAPACITY) {
+      const oldestCwd = statusConfigCommonDirs.keys().next().value;
+      if (oldestCwd !== undefined) statusConfigCommonDirs.delete(oldestCwd);
+    }
+    if (stamp === null || !parsed.configLookupOk) return;
+    statusConfigCache.delete(gitCommonDir);
+    statusConfigCache.set(gitCommonDir, { stamp, ...parsed });
+    if (statusConfigCache.size > STATUS_CONFIG_CACHE_CAPACITY) {
+      const oldestDir = statusConfigCache.keys().next().value;
+      if (oldestDir !== undefined) statusConfigCache.delete(oldestDir);
+    }
+  };
 
   const readStatusDetailsLocal = Effect.fn("readStatusDetailsLocal")(function* (
     cwd: string,
@@ -4696,19 +4806,31 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     for (const key of Object.keys(hostEnv)) {
       if (key.toUpperCase() === "GIT_CONFIG") configEnv[key] = undefined;
     }
+    const readStatusConfig = () =>
+      executeGit(
+        "GitVcsDriver.statusDetails.config",
+        cwd,
+        [
+          "config",
+          "--null",
+          "--get-regexp",
+          "^(status\\.showuntrackedfiles|core\\.trustctime|core\\.checkstat)$",
+        ],
+        { allowNonZeroExit: true, env: configEnv },
+      ).pipe(Effect.orElseSucceed(() => null));
+    const knownCommonDir = statusConfigCommonDirs.get(cwd);
+    const knownStamp =
+      knownCommonDir === undefined ? null : statusConfigStamp(knownCommonDir, hostEnv);
+    const cachedConfig =
+      knownCommonDir !== undefined && knownStamp !== null
+        ? statusConfigCache.get(knownCommonDir)
+        : undefined;
+    const cacheHit =
+      cachedConfig !== undefined && cachedConfig.stamp === knownStamp ? cachedConfig : undefined;
+
     const [configResult, paths] = yield* Effect.all(
       [
-        executeGit(
-          "GitVcsDriver.statusDetails.config",
-          cwd,
-          [
-            "config",
-            "--null",
-            "--get-regexp",
-            "^(status\\.showuntrackedfiles|core\\.trustctime|core\\.checkstat)$",
-          ],
-          { allowNonZeroExit: true, env: configEnv },
-        ).pipe(Effect.orElseSucceed(() => null)),
+        cacheHit !== undefined ? Effect.succeed(null) : readStatusConfig(),
         readPaths(
           "--path-format=absolute",
           "--git-path",
@@ -4723,41 +4845,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     if (paths === null || (paths.exitCode !== 0 && isNonRepositoryGitStderr(paths.stderr))) {
       return NON_REPOSITORY_STATUS_DETAILS;
     }
-    const configLookupOk =
-      configResult !== null && (configResult.exitCode === 0 || configResult.exitCode === 1);
-    const config = configResult?.exitCode === 0 ? configResult.stdout : "";
-    // The last value of a key wins, as with `git config --get`. A valueless key reads as null and
-    // an explicitly empty one as "", which Git treats as false.
-    const configValues = new Map(
-      config
-        .split("\0")
-        .filter(Boolean)
-        .map((entry) => {
-          const newline = entry.indexOf("\n");
-          return newline === -1
-            ? [entry, null]
-            : [entry.slice(0, newline), entry.slice(newline + 1).trim()];
-        }),
-    );
-    // Hidden untracked files could not be committed; `all` stays as configured.
-    const untrackedFilesHidden = untrackedFilesHiddenByConfig(
-      configValues.get("status.showuntrackedfiles") || null,
-    );
-    // With weaker stat checks, an in-place edit restoring size and mtime matches stats a skipped
-    // refresh left behind, so only a full refresh keeps the index's stats current.
-    const indexRefreshReusable =
-      configLookupOk &&
-      /^true$/i.test(configValues.get("core.trustctime") ?? "true") &&
-      /^default$/i.test(configValues.get("core.checkstat") ?? "default");
-    const statusArgs = [
-      ...WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
-      "status",
-      "--porcelain=2",
-      "--branch",
-      "-z",
-      ...(untrackedFilesHidden ? ["--untracked-files=normal"] : []),
-      ...(includeDivergence ? [] : ["--no-ahead-behind"]),
-    ];
     const fields = paths.stdout.replace(/\n$/, "").split("\n");
     const pinnedHead =
       pinHead && paths.exitCode === 0 && /^(?:[\da-f]{40}|[\da-f]{64})$/.test(fields.at(-1) ?? "")
@@ -4811,6 +4898,31 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             Effect.catchTags({ GitCommandError: () => Effect.succeed(null) }),
           );
     const statusCacheKey = repositoryPaths?.gitCommonDir;
+    const parsedConfig =
+      cacheHit !== undefined && statusCacheKey === knownCommonDir
+        ? cacheHit
+        : parseStatusConfig(cacheHit !== undefined ? yield* readStatusConfig() : configResult);
+    if (
+      statusCacheKey !== undefined &&
+      (cacheHit === undefined || statusCacheKey !== knownCommonDir)
+    ) {
+      recordStatusConfigCache(
+        cwd,
+        statusCacheKey,
+        statusConfigStamp(statusCacheKey, hostEnv),
+        parsedConfig,
+      );
+    }
+    const { untrackedFilesHidden, indexRefreshReusable } = parsedConfig;
+    const statusArgs = [
+      ...WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
+      "status",
+      "--porcelain=2",
+      "--branch",
+      "-z",
+      ...(untrackedFilesHidden ? ["--untracked-files=normal"] : []),
+      ...(includeDivergence ? [] : ["--no-ahead-behind"]),
+    ];
     const refsGeneration =
       statusCacheKey === undefined ? undefined : currentListRefsGeneration(statusCacheKey);
     const readStatus = (env: NodeJS.ProcessEnv | undefined) =>

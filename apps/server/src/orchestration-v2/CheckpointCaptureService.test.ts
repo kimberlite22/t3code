@@ -961,27 +961,25 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
               commands: (yield* thread.takeGitCommands).map(gitSubcommand),
             };
           });
-        // Turn 1 kept the scope's index, so no read-tree or ls-files rebuilds it. diff-tree
-        // lists where it differs from HEAD, cat-file checks its blobs survived gc, and the
-        // second diff-tree checks no .gitattributes changed under it.
+        // Turn 1 kept the scope's index, so no read-tree or ls-files rebuilds it. On a changed
+        // turn with the same HEAD, the unchanged check runs one fast status before claim's
+        // diff-tree, cat-file, and add. On an unchanged turn, the fast path reuses the previous
+        // checkpoint ref via update-ref without diff-tree, cat-file, add, or commit-tree.
         const stage = ["rev-parse", "log", "config", "diff-tree", "cat-file", "add"];
-        const publish = ["log", "commit-tree", "update-ref"];
+        const publish = ["commit-tree", "update-ref"];
         const snapshot = [...stage, "write-tree", "diff-tree", ...publish];
 
-        assert.deepEqual(yield* capture(2, thread.write(`${root}/README.md`, "# two\n")), {
-          files: ["README.md"],
-          commands: [...snapshot, "diff"],
-        });
-        // Some Git versions invalidate the index's TREE extension even on a no-op add.
-        // That costs a write-tree, but identical trees never need an attributes diff.
+        const changed = yield* capture(2, thread.write(`${root}/README.md`, "# two\n"));
+        assert.deepEqual(changed.files, ["README.md"]);
+        assert.deepEqual(
+          changed.commands.toSorted(),
+          [...snapshot, "log", "status", "diff"].toSorted(),
+        );
         const unchanged = yield* capture(3, Effect.void);
         assert.deepEqual(unchanged.files, []);
-        assert.deepInclude(
-          [
-            [...stage, ...publish],
-            [...stage, "write-tree", ...publish],
-          ],
-          unchanged.commands,
+        assert.deepEqual(
+          unchanged.commands.toSorted(),
+          ["rev-parse", "config", "log", "status", "update-ref"].toSorted(),
         );
         // A commit moves HEAD; its paths are read without resolving the range again.
         const committed = yield* capture(
@@ -996,6 +994,7 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
           committed.commands.toSorted(),
           [
             ...snapshot,
+            "log",
             "diff",
             "version",
             "rev-list",

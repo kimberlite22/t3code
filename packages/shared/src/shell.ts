@@ -720,6 +720,8 @@ function resolvePathEnvironmentVariable(env: NodeJS.ProcessEnv): string {
 function resolveWindowsPathExtensions(env: NodeJS.ProcessEnv): ReadonlyArray<string> {
   const rawValue =
     env.PATHEXT ??
+    env.Pathext ??
+    env.pathext ??
     Object.entries(env).find(
       ([key, value]) => key.toUpperCase() === "PATHEXT" && value !== undefined,
     )?.[1];
@@ -766,6 +768,8 @@ function resolveCommandCandidates(
 
 // Explicit paths bypass the cache for new installs; cached misses can otherwise hide binaries for 30 seconds.
 const COMMAND_RESOLUTION_CACHE_TTL_NANOS = 30_000_000_000n;
+// Successful spawn lookups (such as git.exe on Windows) stay memoized for 5 minutes to avoid re-statting PATH directories.
+const SPAWN_COMMAND_RESOLUTION_CACHE_TTL_NANOS = 300_000_000_000n;
 const COMMAND_RESOLUTION_CACHE_MAX_ENTRIES = 512;
 const COMMAND_RESOLUTION_CACHE_KEY_SEPARATOR = String.fromCharCode(0);
 
@@ -1050,6 +1054,7 @@ function cacheCommandResolution(
   cacheKey: string,
   resolvedPath: string | null,
   nowNanos: bigint,
+  ttlNanos: bigint = COMMAND_RESOLUTION_CACHE_TTL_NANOS,
 ): void {
   if (cache.size >= COMMAND_RESOLUTION_CACHE_MAX_ENTRIES) {
     const oldestKey = cache.keys().next().value;
@@ -1059,7 +1064,7 @@ function cacheCommandResolution(
   }
   cache.set(cacheKey, {
     resolvedPath,
-    expiresAtNanos: nowNanos + COMMAND_RESOLUTION_CACHE_TTL_NANOS,
+    expiresAtNanos: nowNanos + ttlNanos,
   });
 }
 
@@ -1544,7 +1549,13 @@ export const resolveSpawnCommand = Effect.fnUntraced(function* (
     const found = yield* Effect.promise(async () => resolveExecutable(command, platform, env));
     resolvedExecutable = found === undefined ? null : preferGitForWindowsBinary(found, env);
     if (!explicitPath && resolvedExecutable !== null) {
-      cacheCommandResolution(cache, cacheKey, resolvedExecutable, nowNanos);
+      cacheCommandResolution(
+        cache,
+        cacheKey,
+        resolvedExecutable,
+        nowNanos,
+        SPAWN_COMMAND_RESOLUTION_CACHE_TTL_NANOS,
+      );
     }
   }
   const resolvedCommand = resolvedExecutable ?? command;

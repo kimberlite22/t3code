@@ -17,6 +17,7 @@ import * as Tracer from "effect/Tracer";
 import {
   compactTraceAttributes,
   errorTag,
+  importantSpan,
   makeLocalFileTracer,
   makeTraceSink,
   type TraceRecord,
@@ -141,6 +142,40 @@ describe("observability", () => {
         delegates.map((span) => span.status._tag),
         Array(7).fill("Ended"),
       );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("drops sub-1ms non-error spans unless tagged important or carrying events", () =>
+    Effect.gen(function* () {
+      const names: Array<string> = [];
+      const tracer = yield* makeLocalFileTracer({
+        filePath: "unused",
+        maxBytes: 1024,
+        maxFiles: 1,
+        batchWindowMs: 1000,
+        sampleRoutineSpans: true,
+        sink: {
+          filePath: "unused",
+          push: (r) => names.push(r.name),
+          flush: Effect.void,
+          flushSync: () => {},
+          close: () => Effect.void,
+        },
+      });
+      for (const name of ["micro", "important", "failed", "logged", "normal"]) {
+        const span = yield* Effect.makeSpan(name).pipe(
+          Effect.provideService(Tracer.Tracer, tracer),
+        );
+        if (name === "important") {
+          for (const [key, value] of Object.entries(importantSpan)) span.attribute(key, value);
+        }
+        if (name === "logged") span.event("diagnostic", span.status.startTime);
+        span.end(
+          span.status.startTime + (name === "normal" ? 1_000_000n : 200_000n),
+          name === "failed" ? Exit.fail("boom") : Exit.void,
+        );
+      }
+      assert.deepEqual(names, ["important", "failed", "logged", "normal"]);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 

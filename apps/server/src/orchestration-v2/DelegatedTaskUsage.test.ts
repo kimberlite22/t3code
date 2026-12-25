@@ -310,4 +310,41 @@ describe("delegated usage", () => {
       assert.deepEqual(yield* cachedUsageLimits(registry, instanceId), after);
     }),
   );
+
+  it.effect("applies a 60s per-instance cooldown on rapid terminalUsageLimits calls", () =>
+    Effect.gen(function* () {
+      let refreshes = 0;
+      const provider: ServerProvider = {
+        instanceId,
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        installed: true,
+        version: "test",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: start.checkedAt,
+        models: [],
+        skills: [],
+        slashCommands: [],
+        usageLimits: start,
+      };
+      const registry = {
+        getProviders: Effect.succeed([provider]),
+        refreshUsageLimits: () =>
+          Effect.sync(() => {
+            refreshes += 1;
+          }),
+      };
+      const completedAt = DateTime.makeUnsafe(end.checkedAt);
+      yield* terminalUsageLimits(registry, instanceId, completedAt);
+      yield* terminalUsageLimits(registry, instanceId, completedAt);
+      yield* TestClock.adjust("30 seconds");
+      yield* terminalUsageLimits(registry, instanceId, completedAt);
+      assert.equal(refreshes, 1);
+
+      yield* TestClock.adjust("31 seconds");
+      yield* terminalUsageLimits(registry, instanceId, completedAt);
+      assert.equal(refreshes, 2);
+    }),
+  );
 });
