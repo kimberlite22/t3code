@@ -284,6 +284,7 @@ export function runOrchestratorV2Scenario(
       let releaseWatch:
         | { readonly threadId: ThreadId; readonly released: Deferred.Deferred<void> }
         | undefined;
+      let streamEnded = false;
       yield* orchestrator.streamStoredEvents.pipe(
         Stream.runForEach((stored) =>
           Ref.update(observedStoredEvents, (existing) => [...existing, stored]).pipe(
@@ -296,6 +297,11 @@ export function runOrchestratorV2Scenario(
                 : Effect.void,
             ),
           ),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            streamEnded = true;
+          }),
         ),
         Effect.forkScoped,
       );
@@ -787,9 +793,31 @@ export function runOrchestratorV2Scenario(
         projections.set(threadId, yield* orchestrator.getThreadProjection(threadId));
       }
 
+      const expectedMaxSequence = yield* Effect.forEach(projectionThreadIds, (threadId) =>
+        orchestrator.getThreadEventSequence(threadId).pipe(Effect.orElseSucceed(() => 0)),
+      ).pipe(Effect.map((sequences) => sequences.reduce((max, seq) => Math.max(max, seq), 0)));
+
       yield* Effect.yieldNow;
 
-      const observedEvents = yield* Ref.get(observedStoredEvents);
+      // Let the background streamStoredEvents subscriber drain every event already committed to
+      // SQLite before snapshotting (fast turn-end captures can otherwise outrun one yieldNow).
+      const waitForObservedEvents = (
+        attemptsRemaining = 200,
+      ): Effect.Effect<ReadonlyArray<OrchestrationV2StoredEvent>> =>
+        Effect.gen(function* () {
+          const observed = yield* Ref.get(observedStoredEvents);
+          if (
+            streamEnded ||
+            expectedMaxSequence === 0 ||
+            observed.some((stored) => stored.sequence >= expectedMaxSequence) ||
+            attemptsRemaining <= 0
+          ) {
+            return observed;
+          }
+          yield* yieldToRuntime;
+          return yield* waitForObservedEvents(attemptsRemaining - 1);
+        });
+      const observedEvents = yield* waitForObservedEvents();
       const storedEvents = (
         observedEvents.length > 0 ? observedEvents : storedEventGroups.flat()
       ).toSorted((left, right) => left.sequence - right.sequence);
