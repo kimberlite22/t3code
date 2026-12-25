@@ -133,12 +133,15 @@ export function useRefreshAssetUrl(
   environmentId: EnvironmentId | null,
   resource: AssetResource | null,
 ): () => Promise<string | null> {
-  const refresh = useRefreshAssetUrlSuccess(environmentId, resource);
-  return async () => (await refresh())?.url ?? null;
+  const refresh = useRefreshAssetUrlState(environmentId, resource);
+  return async () => {
+    const state = await refresh();
+    return state?._tag === "Success" ? state.url : null;
+  };
 }
 
-/** {@link useRefreshAssetUrl} that also returns the server's file revision. */
-export function useRefreshAssetUrlSuccess(
+/** {@link useRefreshAssetUrl} that also returns the server's file revision, or why it refused. */
+export function useRefreshAssetUrlState(
   environmentId: EnvironmentId | null,
   resource: AssetResource | null,
 ) {
@@ -150,11 +153,10 @@ export function useRefreshAssetUrlSuccess(
   });
   return async () => {
     if (environmentId === null || resource === null || httpBaseUrl === null) return null;
-    const state = assetUrlStateFromResult(
+    return assetUrlStateFromResult(
       await createUrl({ environmentId, input: { resource } }),
       httpBaseUrl,
     );
-    return state._tag === "Success" ? state : null;
   };
 }
 

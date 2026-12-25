@@ -510,6 +510,8 @@ function WorkspaceVideoPreview(props: {
       <MediaVideoPlayer
         src={latestUrl}
         sourceFailed={assetUrl._tag === "Failure"}
+        failureReason={assetUrl._tag === "Failure" ? assetUrl.reason : undefined}
+        checkedPath={assetUrl._tag === "Failure" ? assetUrl.checkedPath : undefined}
         label={props.name}
         revision={revision}
         preload="metadata"

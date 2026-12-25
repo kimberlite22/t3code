@@ -176,13 +176,13 @@ export function FileMarkdownPreview(props: {
       );
     }
     if (props.captured || media === null || media.access === "unavailable") {
-      return <ThreadMarkdownImageUnavailable alt={image.alt} />;
+      return <ThreadMarkdownImageUnavailable alt={image.alt} href={image.href} />;
     }
     if (media.kind === "video") {
       return preview?.kind === "video" ? (
         <ThreadMarkdownVideo source={preview.source} thumbnailVisible />
       ) : (
-        <ThreadMarkdownImageUnavailable alt={image.alt} />
+        <ThreadMarkdownImageUnavailable alt={image.alt} href={image.href} />
       );
     }
     return (

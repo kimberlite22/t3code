@@ -232,6 +232,10 @@
       "types": "./src/markdownImages.ts",
       "default": "./src/markdownImages.ts"
     },
+    "./media-failure": {
+      "types": "./src/mediaFailure.ts",
+      "default": "./src/mediaFailure.ts"
+    },
     "./media-reference": {
       "types": "./src/mediaReference.ts",
       "default": "./src/mediaReference.ts"

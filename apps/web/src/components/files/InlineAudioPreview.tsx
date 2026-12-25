@@ -1,9 +1,18 @@
+import {
+  canRetryMediaFailure,
+  mediaFailureLocation,
+  mediaFailureMessage,
+  mediaViewFailureReason,
+} from "@t3tools/client-runtime/media-failure";
+import { mediaFileReference, mediaUrlReference } from "@t3tools/client-runtime/media-reference";
 import type { AssetResource, EnvironmentId } from "@t3tools/contracts";
+import { useMessages } from "gt-react";
 import { use, useEffect, useRef, useState } from "react";
 
-import { useAssetUrlState } from "~/assets/assetUrls";
+import { useAssetUrlRefresh, useAssetUrlState } from "~/assets/assetUrls";
 
 import { WorkspaceMutationIdContext } from "../chat/ChatMarkdownMedia";
+import { MediaLoadFailure } from "../media/MediaLoadFailure";
 
 import { AudioPreview } from "./AudioPreview";
 import { useVoiceSource } from "./voiceWaveform";
@@ -20,7 +29,10 @@ export function InlineAudioPreview(props: {
   readonly onOpen?: (() => void) | undefined;
   readonly variant?: "chip" | "bubble";
   readonly workspaceMutationId?: string | null | undefined;
+  /** Say what failed and why in place of the player. Editors keep the chip, which fits a line. */
+  readonly showFailure?: boolean;
 }) {
+  const m = useMessages();
   const container = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
@@ -39,6 +51,7 @@ export function InlineAudioPreview(props: {
       ? JSON.stringify(["inline-audio", workspaceMutationId])
       : undefined,
   );
+  const refreshAssetUrl = useAssetUrlRefresh(props.environmentId ?? null, resource ?? null);
   const fileRevision = asset._tag === "Success" ? asset.fileRevision : undefined;
   // A replaced file gets a new revision; it goes in the URL since two mints in the same
   // millisecond sign identical URLs.
@@ -66,32 +79,65 @@ export function InlineAudioPreview(props: {
     return () => observer.disconnect();
   }, []);
 
+  let failure = null;
+  if (failed && props.showFailure) {
+    const reason =
+      asset._tag === "Failure"
+        ? asset.reason
+        : mediaViewFailureReason(source.url, resource !== undefined);
+    failure = (
+      <MediaLoadFailure
+        kind="audio"
+        location={mediaFailureLocation({
+          checkedPath: asset._tag === "Failure" ? asset.checkedPath : undefined,
+          reference:
+            resource && "path" in resource && typeof resource.path === "string"
+              ? mediaFileReference(resource.path)
+              : mediaUrlReference(props.src ?? ""),
+          name: props.name,
+        })}
+        detail={mediaFailureMessage(reason, m)}
+        onRetry={
+          canRetryMediaFailure(reason)
+            ? async () => {
+                await refreshAssetUrl();
+                setFailedSrc(null);
+              }
+            : undefined
+        }
+        onOpenFile={asset._tag === "Failure" ? undefined : props.onOpen}
+      />
+    );
+  }
+
   return (
     <span
       ref={container}
       data-markdown-copy={props.copyMarkdown}
       className={props.voiceDuration ? "inline-flex max-w-full" : undefined}
     >
-      <AudioPreview
-        compact
-        voice={
-          props.voiceDuration
-            ? { duration: props.voiceDuration, peaks: source.peaks, remove: props.onRemove }
-            : undefined
-        }
-        variant={props.variant ?? "chip"}
-        name={props.name}
-        src={source.url ?? ""}
-        revision={
-          props.resource
-            ? JSON.stringify([props.environmentId, props.resource, fileRevision ?? null])
-            : (props.src ?? null)
-        }
-        failed={failed}
-        onOpen={props.onOpen}
-        onRetry={() => setFailedSrc(null)}
-        onError={() => setFailedSrc(source.url ?? null)}
-      />
+      {failure ?? (
+        <AudioPreview
+          compact
+          voice={
+            props.voiceDuration
+              ? { duration: props.voiceDuration, peaks: source.peaks, remove: props.onRemove }
+              : undefined
+          }
+          variant={props.variant ?? "chip"}
+          name={props.name}
+          src={source.url ?? ""}
+          revision={
+            props.resource
+              ? JSON.stringify([props.environmentId, props.resource, fileRevision ?? null])
+              : (props.src ?? null)
+          }
+          failed={failed}
+          onOpen={props.onOpen}
+          onRetry={() => setFailedSrc(null)}
+          onError={() => setFailedSrc(source.url ?? null)}
+        />
+      )}
     </span>
   );
 }

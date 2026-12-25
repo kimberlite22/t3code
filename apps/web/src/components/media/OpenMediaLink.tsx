@@ -10,6 +10,7 @@ export function OpenMediaLink(props: {
   readonly src?: string | null | undefined;
   readonly fileName?: string | undefined;
   readonly className?: string | undefined;
+  readonly size?: "xs" | "sm" | undefined;
 }) {
   const gt = useGT();
   const originalUrl =
@@ -27,7 +28,7 @@ export function OpenMediaLink(props: {
   }
   return (
     <Button
-      size="sm"
+      size={props.size ?? "sm"}
       variant="secondary"
       className={props.className}
       render={

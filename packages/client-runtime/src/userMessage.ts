@@ -35,6 +35,9 @@ export const IDLE_COMPACTION_TITLES = {
   onReturn: msg("Context compacted before sending"),
 } satisfies Record<OrchestrationV2IdleCompaction, string>;
 
+/** A failed compaction T3 Code started itself; one the user or the agent started keeps its title. */
+export const IDLE_COMPACTION_FAILED_TITLE = msg("Automatic compaction failed");
+
 const LEGACY_AUTOMATION_PREFIX = /^\[Triggered by schedule task: [^\r\n]+\]\r?\n\r?\n/;
 const LEGACY_AUTOMATION_MESSAGE_ID = /^scheduled-task-message:(.+):\d+:(?:scheduled|manual)$/;
 

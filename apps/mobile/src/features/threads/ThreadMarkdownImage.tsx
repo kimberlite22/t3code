@@ -1,10 +1,17 @@
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
+import {
+  canRetryMediaFailure,
+  mediaFailureLocation,
+  mediaFailureMessage,
+  mediaViewFailureReason,
+  type MediaFailureReason,
+} from "@t3tools/client-runtime/media-failure";
 import type { AssetResource, EnvironmentId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { Image } from "expo-image";
-import { T, useGT } from "gt-react-native";
+import { T, useGT, useMessages } from "gt-react-native";
 import { createContext, useContext, useId, useState, type ReactElement } from "react";
 import { fetch } from "expo/fetch";
 import { parse, SvgAst, type JsxAST } from "react-native-svg";
@@ -15,10 +22,11 @@ import { useFilePreviewGallery } from "../../components/ui/FilePreviewGallery";
 import { AppText as Text } from "../../components/ui/AppText";
 import type { FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { MediaActionsMenu } from "../../components/MediaActionsMenu";
+import { MediaLoadFailure } from "../../components/MediaLoadFailure";
 import { PresentationSource } from "../../components/ui/NativePresentation";
 import { useMediaActions } from "../../state/mediaActions";
 import type { MediaActionsSource } from "../../lib/mediaActionsSource";
-import { useImageAssetUrlState } from "../../state/assets";
+import { useImageAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
 import { WorkspaceMutationIdContext } from "./workspaceMutationIdContext";
 import { ZoomableImagePressable } from "./ZoomableImagePressable";
 import { assetImageCacheKey } from "../../lib/assetImageSource";
@@ -100,7 +108,11 @@ export function ThreadMarkdownImageView(props: {
   readonly galleryIdentifier?: string;
   readonly cacheKey?: string | undefined;
   readonly unavailable: boolean;
-  readonly unavailableDetail?: string | undefined;
+  readonly unavailableReason?: MediaFailureReason | undefined;
+  /** The path the server looked at, when it reported one. */
+  readonly checkedPath?: string | undefined;
+  /** Asks the server for the file again; without it, Retry loads the same address again. */
+  readonly onRetry?: (() => Promise<unknown>) | undefined;
   readonly alt: string | null;
   readonly knownSize?: { readonly width: number; readonly height: number } | undefined;
   readonly format?: "svg";
@@ -108,6 +120,7 @@ export function ThreadMarkdownImageView(props: {
   readonly onPressPreview: (source: FilePreviewSource) => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const withGallery = useFilePreviewGallery();
   const sourceIdentifier = useId();
   const mediaActions = useMediaActions(props.actionsSource);
@@ -117,9 +130,10 @@ export function ThreadMarkdownImageView(props: {
     measuredWidth > 0 && contextWidth > 0
       ? Math.min(contextWidth, measuredWidth)
       : contextWidth || measuredWidth;
-  const svg = useAtomValue(
-    props.format === "svg" && props.uri !== null ? svgDocumentAtom(props.uri) : noSvgDocumentAtom,
-  );
+  const svgAtom =
+    props.format === "svg" && props.uri !== null ? svgDocumentAtom(props.uri) : noSvgDocumentAtom;
+  const svg = useAtomValue(svgAtom);
+  const refreshSvg = useAtomRefresh(svgAtom);
   const svgDocument = AsyncResult.isSuccess(svg) ? svg.value : null;
   // Keyed by source so a new source drops the previous image's decoded dimensions.
   const [decoded, setDecoded] = useState<{ sourceKey: string; size: ImageSize } | null>(null);
@@ -142,6 +156,9 @@ export function ThreadMarkdownImageView(props: {
     props.unavailable ||
     (props.uri !== null && failure.uri === props.uri && failure.failed) ||
     AsyncResult.isFailure(svg);
+  const failureReason = props.unavailable
+    ? props.unavailableReason
+    : mediaViewFailureReason(props.uri, props.onRetry !== undefined);
   const placeholderWidth: ViewStyle["width"] =
     availableWidth > 0 ? Math.min(availableWidth, MARKDOWN_IMAGE_MAX_WIDTH) : "100%";
   const frameStyle: ViewStyle = displaySize ?? { width: placeholderWidth, aspectRatio: 16 / 9 };
@@ -151,7 +168,28 @@ export function ThreadMarkdownImageView(props: {
       onLayout={(event) => setMeasuredWidth(event.nativeEvent.layout.width)}
       style={{ alignSelf: "stretch", gap: 6 }}
     >
-      {props.uri === null || failed ? (
+      {failed ? (
+        <MediaActionsMenu media={mediaActions}>
+          <MediaLoadFailure
+            kind="image"
+            location={mediaFailureLocation({
+              checkedPath: props.checkedPath,
+              reference: props.actionsSource?.reference,
+              name: props.alt,
+            })}
+            detail={mediaFailureMessage(failureReason, m)}
+            onRetry={
+              canRetryMediaFailure(failureReason) && (props.uri !== null || props.onRetry)
+                ? async () => {
+                    await props.onRetry?.();
+                    if (AsyncResult.isFailure(svg)) refreshSvg();
+                    setFailure({ uri: props.uri, failed: false });
+                  }
+                : undefined
+            }
+          />
+        </MediaActionsMenu>
+      ) : props.uri === null ? (
         <MediaActionsMenu media={mediaActions}>
           <Pressable
             accessibilityRole="imagebutton"
@@ -162,15 +200,7 @@ export function ThreadMarkdownImageView(props: {
             className="items-center justify-center rounded-[10px] bg-md-code-bg"
             style={frameStyle}
           >
-            {failed ? (
-              <Text className="px-3 text-center text-xs text-foreground-muted">
-                {props.unavailableDetail
-                  ? gt`Image unavailable. ${{ detail: props.unavailableDetail }}`
-                  : gt`Image unavailable`}
-              </Text>
-            ) : (
-              <AppActivityIndicator />
-            )}
+            <AppActivityIndicator />
           </Pressable>
         </MediaActionsMenu>
       ) : (
@@ -307,8 +337,8 @@ export function ThreadMarkdownImage(props: {
   readonly actionsSource?: MediaActionsSource;
   readonly onPressPreview: (source: FilePreviewSource) => void;
 }) {
-  const gt = useGT();
   const withGallery = useFilePreviewGallery();
+  const refreshAssetUrl = useRefreshAssetUrl(props.environmentId, props.resource);
   const workspaceMutationId = useContext(WorkspaceMutationIdContext);
   const assetUrl = useImageAssetUrlState(
     props.environmentId,
@@ -343,11 +373,13 @@ export function ThreadMarkdownImage(props: {
         resource: props.resource,
       })}
       unavailable={assetUrl._tag === "Failure"}
-      unavailableDetail={
-        assetUrl._tag === "Failure" && assetUrl.reason === "missing-file-access"
-          ? gt`This connection cannot read host files. Pair again with a new link to view it.`
+      unavailableReason={assetUrl._tag === "Failure" ? assetUrl.reason : undefined}
+      checkedPath={
+        assetUrl._tag === "Failure"
+          ? (assetUrl.checkedPath ?? ("path" in props.resource ? props.resource.path : undefined))
           : undefined
       }
+      onRetry={refreshAssetUrl}
       knownSize={
         (assetUrl._tag === "Success" ? assetUrl.imageDimensions : undefined) ?? props.storedSize
       }
@@ -375,12 +407,16 @@ export function ThreadMarkdownImage(props: {
   );
 }
 
-export function ThreadMarkdownImageUnavailable(props: { readonly alt: string | null }) {
+export function ThreadMarkdownImageUnavailable(props: {
+  readonly alt: string | null;
+  readonly href: string;
+}) {
   return (
     <ThreadMarkdownImageView
       uri={null}
       sourceKey="unavailable"
       unavailable
+      checkedPath={props.href}
       alt={props.alt}
       onPressPreview={() => undefined}
     />

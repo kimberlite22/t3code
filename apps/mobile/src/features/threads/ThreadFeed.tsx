@@ -49,6 +49,7 @@ import {
   ThreadContextDivider,
   ThreadStatusLine,
   type ThreadStatusLineModel,
+  ThreadCompactionFailure,
 } from "./thread-context-divider";
 import {
   ThreadHandoffDivider,
@@ -287,6 +288,8 @@ import {
   createThreadFeedCache,
   createWorkRowCopyCoordinator,
   feedEntryHistoryEndOrdinal,
+  type ThreadFeedCompactionFailure,
+  threadFeedCompactionFailures,
   threadFeedCompactionLabels,
   failedFeedRunIds,
   deriveThreadFeedPresentation,
@@ -346,7 +349,9 @@ import { resolveThreadFeedFixedItemSize } from "./thread-feed-item-size";
 import { htmlRenderFrameHeight } from "@t3tools/shared/htmlRender";
 import { htmlRenderRowHeight, ThreadHtmlRender } from "./HtmlRenderWebView";
 import { ThreadMcpApp } from "./McpAppWebView";
-import { assetEnvironment, useAssetUrl, useRefreshAssetUrl } from "../../state/assets";
+import { mediaFailureMessage } from "@t3tools/client-runtime/media-failure";
+import { MediaLoadFailure } from "../../components/MediaLoadFailure";
+import { assetEnvironment, useAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import {
   environmentSession,
@@ -520,6 +525,8 @@ export interface ThreadFeedProps {
   readonly onUseArtifactTemplate?: (template: CodexArtifactTemplate) => void;
   readonly onCiteAssistantText?: (citation: AssistantCitation) => void;
   readonly onAttachPreviewFile?: AttachPreviewFile | undefined;
+  /** Absent while the thread cannot compact, such as during a run. */
+  readonly onRetryCompaction?: (() => void) | undefined;
 }
 
 const USER_MESSAGE_COPY_MENU_ACTIONS = [
@@ -737,9 +744,12 @@ function MessageAttachmentImage(props: {
   const previewSource = remoteAttachmentImageSource(props.environmentId, props.attachmentId, props);
   const { resource } = previewSource;
   const sourceIdentifier = filePreviewSourceIdentifier(previewSource);
-  const uri = useAssetUrl(props.environmentId, resource);
+  const m = useMessages();
+  const assetUrl = useAssetUrlState(props.environmentId, resource);
+  const uri = assetUrl._tag === "Success" ? assetUrl.url : null;
   const refreshAssetUrl = useRefreshAssetUrl(props.environmentId, resource);
   const retriedImage = useRef(false);
+  const [undecodableUri, setUndecodableUri] = useState<string | null>(null);
   const { handoff } = props;
   const source =
     uri !== null
@@ -747,6 +757,25 @@ function MessageAttachmentImage(props: {
       : handoff !== undefined
         ? { uri: handoff.uri }
         : null;
+
+  const undecodable = uri !== null && undecodableUri === uri;
+  if (undecodable || (source === null && assetUrl._tag === "Failure")) {
+    return (
+      <MediaLoadFailure
+        kind="image"
+        location={props.name}
+        detail={mediaFailureMessage(
+          undecodable || assetUrl._tag !== "Failure" ? "undecodable" : assetUrl.reason,
+          m,
+        )}
+        onRetry={async () => {
+          await refreshAssetUrl();
+          retriedImage.current = false;
+          setUndecodableUri(null);
+        }}
+      />
+    );
+  }
 
   if (source === null) {
     return (
@@ -782,9 +811,15 @@ function MessageAttachmentImage(props: {
             props.onImageLoad?.({ uri: handoff.uri, aspectRatio: size.width / size.height });
         }}
         onError={() => {
-          if (retriedImage.current) return;
+          if (retriedImage.current) {
+            setUndecodableUri(uri);
+            return;
+          }
           retriedImage.current = true;
-          void refreshAssetUrl();
+          void refreshAssetUrl().then((renewed) => {
+            // The same address will not load a second time by itself.
+            if (renewed === null || renewed === uri) setUndecodableUri(uri);
+          });
         }}
       />
     </PresentationSource>
@@ -2289,6 +2324,7 @@ function renderFeedEntry(
     | "onOpenAgents"
     | "onUseArtifactTemplate"
     | "onCiteAssistantText"
+    | "onRetryCompaction"
     | "skills"
     | "dispatchingMessageId"
     | "onEditPendingMessage"
@@ -2308,6 +2344,7 @@ function renderFeedEntry(
     readonly workGroupScrollPositions: Map<string, ThreadWorkGroupScrollPosition>;
     readonly unsettledTurnId: RunId | null;
     readonly compactionLabelsByEntryId: ReadonlyMap<string, { title: string; compacting: string }>;
+    readonly compactionFailuresByEntryId: ReadonlyMap<string, ThreadFeedCompactionFailure>;
     readonly locale: string;
     readonly onCancelPendingWorkRowCopy: () => void;
     readonly onCopyWorkRow: (request: WorkRowCopyRequest) => void;
@@ -2618,6 +2655,21 @@ function renderFeedEntry(
     );
   }
 
+  const compactionFailure = props.compactionFailuresByEntryId.get(entry.id);
+  if (
+    compactionFailure &&
+    (isCompactionCommandFeedEntry(entry) ||
+      (entry.type === "activity-group" && isContextCompactionActivityGroup(entry)))
+  ) {
+    return (
+      <ThreadCompactionFailure
+        failure={compactionFailure}
+        iconColor={iconSubtleColor}
+        onRetry={compactionFailure.retryable ? props.onRetryCompaction : undefined}
+      />
+    );
+  }
+
   if (entry.type === "activity-group" && isContextCompactionActivityGroup(entry)) {
     const label = entry.activities[0]!.summary;
     const item = entry.activities[0]!.projectedItem.item;
@@ -2626,23 +2678,16 @@ function renderFeedEntry(
       entry.runId === props.unsettledTurnId &&
       item.status === "running";
     const labels = props.compactionLabelsByEntryId.get(entry.id);
-    const failure =
-      item.type === "compaction" && item.status === "failed" ? item.summary?.trim() : undefined;
     return (
       <ThreadContextDivider
         label={
-          failure
-            ? `${label} · ${failure}`
-            : active && labels
-              ? labels.compacting
-              : compactionLabel(label, labels?.title, item, m, props.locale)
+          active && labels
+            ? labels.compacting
+            : compactionLabel(label, labels?.title, item, m, props.locale)
         }
-        icon={
-          item.status === "failed" ? "exclamationmark.circle" : "arrow.down.right.and.arrow.up.left"
-        }
+        icon="arrow.down.right.and.arrow.up.left"
         iconColor={iconSubtleColor}
         active={active}
-        failed={item.status === "failed"}
       />
     );
   }
@@ -4330,7 +4375,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       !("resource" in media.source) ||
       media.source.resource._tag !== "media-file"
     ) {
-      return <ThreadMarkdownImageUnavailable alt={image.alt} />;
+      return <ThreadMarkdownImageUnavailable alt={image.alt} href={image.href} />;
     }
     return (
       <ThreadMarkdownImage
@@ -4397,6 +4442,11 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     () => threadFeedCompactionLabels(props.feed, m),
     [props.feed, m],
   );
+  const compactionFailuresByEntryId = useMemo(
+    () =>
+      threadFeedCompactionFailures(props.feed, failedFeedRunIds(props.feed, props.latestRun), m),
+    [props.feed, props.latestRun, m],
+  );
   // One sheet for the setup's card, chip, and summary row, so it stays open as setup moves between them.
   const [setupDetailsThreadId, setSetupDetailsThreadId] = useState<string | null>(null);
   const setupDetailsOpen = setupDetailsThreadId === props.threadId && !!props.worktreeSetup;
@@ -4410,6 +4460,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     setupDetailsOpen,
     disclosureLayout,
     onCiteAssistantText: props.onCiteAssistantText,
+    canRetryCompaction: props.onRetryCompaction !== undefined,
     formatMessageTime,
     worktreeSetup: props.worktreeSetup,
     preparingWorktree: props.preparingWorktree,
@@ -5321,6 +5372,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             onOpenAgents: props.onOpenAgents,
             onUseArtifactTemplate: props.onUseArtifactTemplate,
             onCiteAssistantText: props.onCiteAssistantText,
+            onRetryCompaction: props.onRetryCompaction,
             threadId: props.threadId,
             copiedRowId,
             expandedWorkRows,
@@ -5328,6 +5380,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             workGroupScrollPositions,
             unsettledTurnId,
             compactionLabelsByEntryId,
+            compactionFailuresByEntryId,
             locale,
             onCancelPendingWorkRowCopy: cancelPendingWorkRowCopy,
             onCopyWorkRow,

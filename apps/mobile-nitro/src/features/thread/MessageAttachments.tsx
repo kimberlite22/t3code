@@ -11,9 +11,10 @@ import type { View as NativeView } from "nitro-ui-renderer/hybrids";
 
 import { useFormattingLocale, useMessages } from "../../i18n/messages.ts";
 import type { DetailRoutes } from "../../routes.ts";
-import { useAssetUrlState } from "../../state/assets.ts";
+import { refreshAssetUrl, useAssetUrlState } from "../../state/assets.ts";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
 import { fileIconName, Icon } from "../../ui/Icon.tsx";
+import { MediaLoadFailure } from "../../ui/MediaLoadFailure.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { imageLoaderFor } from "../../ui/RemoteImage.tsx";
 import { useTheme } from "../../ui/theme.ts";
@@ -93,10 +94,12 @@ export function AttachmentImage(props: {
   const [measured, setMeasured] = useState<{ width: number; height: number } | undefined>();
   const dimensions = serverDimensions ?? measured ?? cachedImageDimensions(cacheKey);
   const fit = props.fitWidth;
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const measuredByServer = serverDimensions !== undefined;
 
-  // Older servers send no dimensions; the decoded image gives them.
+  // The view reports no decode error, so ask its loader. Older servers send no dimensions either.
   useEffect(() => {
-    if (fit === undefined || url === null || dimensions !== undefined) return;
+    if (url === null || failedUrl === url) return;
     let live = true;
     imageLoaderFor(url)
       .loadImage()
@@ -104,14 +107,16 @@ export function AttachmentImage(props: {
         (loaded) => {
           const next = { width: loaded.width, height: loaded.height };
           rememberImageDimensions(cacheKey, next);
-          if (live) setMeasured(next);
+          if (live && fit !== undefined && !measuredByServer) setMeasured(next);
         },
-        () => undefined,
+        () => {
+          if (live) setFailedUrl(url);
+        },
       );
     return () => {
       live = false;
     };
-  }, [cacheKey, dimensions, fit, url]);
+  }, [cacheKey, failedUrl, fit, measuredByServer, url]);
 
   const layout =
     fit === undefined
@@ -120,10 +125,24 @@ export function AttachmentImage(props: {
         ? { width: Math.min(fit, 480), height: Math.round(Math.min(fit, 480) / 1.3) }
         : displaySize(fit, dimensions);
   const style = { background: props.background, cornerRadius: props.cornerRadius };
+  if (state._tag === "Failure" || (url !== null && failedUrl === url)) {
+    return (
+      <MediaLoadFailure
+        kind="image"
+        location={attachment.name}
+        reason={state._tag === "Failure" ? state.reason : "undecodable"}
+        surface
+        onRetry={async () => {
+          await refreshAssetUrl(props.threadRef.environmentId, attachmentResource(attachment));
+          setFailedUrl(null);
+        }}
+      />
+    );
+  }
   if (url === null) {
     return (
       <View layout={{ ...layout, alignItems: "center", justifyContent: "center" }} style={style}>
-        {state._tag === "Failure" ? null : <ActivityIndicator />}
+        <ActivityIndicator />
       </View>
     );
   }
@@ -156,12 +175,22 @@ function AttachmentVideo(props: {
   const state = useAssetUrlState(props.environmentId, attachmentResource(props.attachment));
   return (
     <View layout={{ width: props.width }}>
-      <VideoFilePreview
-        url={state._tag === "Success" ? state.url : null}
-        inline
-        media={{ name: props.attachment.name, mimeType: props.attachment.mimeType }}
-        cornerRadius={MEDIA_RADIUS}
-      />
+      {state._tag === "Failure" ? (
+        <MediaLoadFailure
+          kind="video"
+          location={props.attachment.name}
+          reason={state.reason}
+          surface
+          onRetry={() => refreshAssetUrl(props.environmentId, attachmentResource(props.attachment))}
+        />
+      ) : (
+        <VideoFilePreview
+          url={state._tag === "Success" ? state.url : null}
+          inline
+          media={{ name: props.attachment.name, mimeType: props.attachment.mimeType }}
+          cornerRadius={MEDIA_RADIUS}
+        />
+      )}
     </View>
   );
 }

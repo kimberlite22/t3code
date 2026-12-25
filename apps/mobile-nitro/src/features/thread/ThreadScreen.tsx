@@ -44,6 +44,7 @@ import {
   type ThreadFeedCache,
   deriveThreadFeedPresentation,
   failedFeedRunIds,
+  threadFeedCompactionFailures,
   isContextCompactionActivityGroup,
   type ThreadFeedEntry,
   type ThreadFeedLatestRun,
@@ -108,6 +109,7 @@ import {
   environmentThreadDetails,
   environmentThreadShells,
   projectAtomOrNone,
+  sendMessage,
   threadEnvironment,
   threadStateAtom,
   unconfirmedEnvironmentAtom,
@@ -256,6 +258,9 @@ const sameEntryRow = (
   left.data.entry === right.data.entry &&
   left.data.showAssistantMeta === right.data.showAssistantMeta &&
   left.data.compactionActive === right.data.compactionActive &&
+  left.data.compactionFailure?.title === right.data.compactionFailure?.title &&
+  left.data.compactionFailure?.reason === right.data.compactionFailure?.reason &&
+  left.data.compactionFailure?.retryable === right.data.compactionFailure?.retryable &&
   left.data.foldLoadFailed === right.data.foldLoadFailed &&
   left.data.worktreeSetupFold?.snapshot === right.data.worktreeSetupFold?.snapshot &&
   left.data.worktreeSetupFold?.turnStarted === right.data.worktreeSetupFold?.turnStarted &&
@@ -1693,6 +1698,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     foldExpansion.syncPresentedFolds(presented);
     const unsettledRunId = threadFeedRunIsUnsettled(latestRun) ? latestRun.runId : null;
     const failedRunIds = failedFeedRunIds(feed, latestRun, feedCache);
+    const compactionFailures = threadFeedCompactionFailures(feed, failedRunIds, m);
     const lastAnswerByRun = new Map<RunId, string>();
     for (const entry of feed) {
       if (entry.type === "message" && entry.message.role === "assistant" && entry.message.runId)
@@ -1736,6 +1742,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
           expandedRowIds: expandedIdsForEntry(entry, expandedRows),
           showAssistantMeta,
           compactionActive,
+          compactionFailure: compactionFailures.get(entry.id),
           foldLoadFailed: isRunFoldLoadFailed(entry, failedAnchorsByRun),
           dimmed: syncingMessages,
           ...(entry.id === setupFoldRowId ? { worktreeSetupFold: worktreeSetupProps } : {}),
@@ -2007,8 +2014,22 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
           environmentId,
           input: { threadId },
         }),
+      retryCompaction:
+        canQuoteBase && activeWorkStartedAt === null
+          ? () => void sendMessage({ environmentId, threadId, text: "/compact" })
+          : null,
     }),
-    [canQuote, cwd, environmentId, foldExpansion, openAgents, threadId, threadRef],
+    [
+      activeWorkStartedAt,
+      canQuote,
+      canQuoteBase,
+      cwd,
+      environmentId,
+      foldExpansion,
+      openAgents,
+      threadId,
+      threadRef,
+    ],
   );
 
   const timeline = useMemo(

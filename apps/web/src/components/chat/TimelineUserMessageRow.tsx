@@ -35,6 +35,7 @@ import {
 } from "../../session-logic";
 import {
   type ChatFileAttachment,
+  type ChatImageAttachment,
   isFileAttachment,
   isImageAttachment,
   isVideoAttachment,
@@ -60,6 +61,8 @@ import { TimelineSystemDivider } from "./TimelineSystemDivider";
 import { FreshSessionRow, useModelSwitchNote } from "./V2LifecycleRow";
 import { useAssetUrlRefresh, useAssetUrls, useAssetUrlState } from "../../assets/assetUrls";
 import { AttachmentImage } from "../media/AttachmentImage";
+import { mediaFailureMessage } from "@t3tools/client-runtime/media-failure";
+import { MediaLoadFailure } from "../media/MediaLoadFailure";
 import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
 import {
   buildAttachmentVideoAsset,
@@ -125,10 +128,12 @@ function LoneMessageImage({
   name,
   mimeType,
   src,
+  onError,
 }: {
   readonly name: string;
   readonly mimeType: string;
   readonly src: string;
+  readonly onError: () => void;
 }) {
   const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
   const measure = (image: HTMLImageElement | null) => {
@@ -147,6 +152,7 @@ function LoneMessageImage({
       decoding="async"
       loading="lazy"
       onLoad={(event) => measure(event.currentTarget)}
+      onError={onError}
       className={cn(
         "block max-w-full transform-gpu object-contain",
         frame ? "h-auto" : "h-48 w-auto min-w-24",
@@ -162,6 +168,60 @@ function LoneMessageImage({
           : undefined
       }
     />
+  );
+}
+
+/** One sent image: opens on press, or says why it is missing. */
+function UserImagePreview({
+  image,
+  loadingClassName,
+  onOpen,
+  children,
+}: {
+  readonly image: ChatImageAttachment;
+  readonly loadingClassName: string;
+  readonly onOpen: () => void;
+  readonly children: (src: string, onError: () => void) => ReactNode;
+}) {
+  const ctx = use(TimelineRowCtx);
+  const gt = useGT();
+  const m = useMessages();
+  const resource = selectMessageImageResources([image])[0] ?? null;
+  const assetUrl = useAssetUrlState(ctx.activeThreadEnvironmentId, resource);
+  const refreshAssetUrl = useAssetUrlRefresh(ctx.activeThreadEnvironmentId, resource);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const src = image.previewUrl;
+  const undecodable = src !== undefined && failedSrc === src;
+  if (undecodable || (src === undefined && assetUrl._tag === "Failure")) {
+    const reason = undecodable
+      ? ("undecodable" as const)
+      : assetUrl._tag === "Failure"
+        ? assetUrl.reason
+        : undefined;
+    return (
+      <MediaLoadFailure
+        kind="image"
+        className="p-3"
+        location={image.name}
+        detail={mediaFailureMessage(reason, m)}
+        onRetry={async () => {
+          await refreshAssetUrl();
+          setFailedSrc(null);
+        }}
+      />
+    );
+  }
+  return src ? (
+    <button
+      type="button"
+      className="block h-full w-full cursor-zoom-in"
+      aria-label={gt`Preview ${{ label: image.name }}`}
+      onClick={onOpen}
+    >
+      {children(src, () => setFailedSrc(src))}
+    </button>
+  ) : (
+    <div className={loadingClassName}>{image.name}</div>
   );
 }
 
@@ -361,6 +421,8 @@ function UserVideoAttachment({
       sourceFailed={
         file.previewUrl === undefined && resource !== null && assetUrl._tag === "Failure"
       }
+      failureReason={assetUrl._tag === "Failure" ? assetUrl.reason : undefined}
+      failureClassName="bg-background/70 p-3"
       label={file.name}
       preload="visible"
       onOpen={() => {
@@ -381,11 +443,17 @@ function UserVideoAttachment({
     />
   );
   return standalone ? (
-    <div className={cn(MEDIA_EDGE_CLASS_NAME, "overflow-hidden rounded-2xl", cornerClassName)}>
+    <div
+      className={cn(
+        MEDIA_EDGE_CLASS_NAME,
+        "overflow-hidden rounded-2xl has-[[data-media-load-failure]]:col-span-full",
+        cornerClassName,
+      )}
+    >
       {player}
     </div>
   ) : (
-    player
+    <div className="has-[[data-media-load-failure]]:col-span-full">{player}</div>
   );
 }
 
@@ -965,6 +1033,8 @@ function UserTimelineRow({
       <div
         className={cn(
           "grid",
+          // A failed tile needs room for its path and buttons.
+          "has-[[data-media-load-failure]]:auto-rows-auto has-[[data-media-load-failure]]:max-w-full",
           !standaloneMedia
             ? "mb-2 max-w-[210px] grid-cols-2 gap-2"
             : loneImage
@@ -989,7 +1059,7 @@ function UserTimelineRow({
           <div
             key={image.id}
             className={cn(
-              "bg-background/70",
+              "bg-background/70 has-[[data-media-load-failure]]:col-span-full has-[[data-media-load-failure]]:aspect-auto",
               image.source?.kind === "snap-shot" && image.previewUrl
                 ? cn(
                     "col-span-2",
@@ -1017,29 +1087,34 @@ function UserTimelineRow({
                       : "aspect-[4/3] overflow-hidden rounded-lg border border-border/80",
             )}
           >
-            {image.previewUrl ? (
-              <button
-                type="button"
-                className="block h-full w-full cursor-zoom-in"
-                aria-label={gt`Preview ${{ label: image.name }}`}
-                onClick={() => {
-                  const preview = buildExpandedImagePreview(regularImages, image.id, copySnapshot);
-                  if (!preview) return;
-                  ctx.onImageExpand(preview);
-                }}
-              >
-                {/* Isolate the thumbnail raster from nearby activity repaints in Chromium. */}
-                {loneImage && image.source?.kind !== "snap-shot" ? (
+            <UserImagePreview
+              image={image}
+              loadingClassName={cn(
+                "flex min-h-[72px] items-center justify-center px-2 py-3 text-center text-2xs text-muted-foreground/70",
+                loneImage && "h-48 w-64 max-w-full",
+                collage && "h-full",
+              )}
+              onOpen={() => {
+                const preview = buildExpandedImagePreview(regularImages, image.id, copySnapshot);
+                if (!preview) return;
+                ctx.onImageExpand(preview);
+              }}
+            >
+              {/* Isolate the thumbnail raster from nearby activity repaints in Chromium. */}
+              {(src, onError) =>
+                loneImage && image.source?.kind !== "snap-shot" ? (
                   <LoneMessageImage
                     name={image.name}
                     mimeType={image.mimeType}
-                    src={image.previewUrl}
+                    src={src}
+                    onError={onError}
                   />
                 ) : (
                   <AttachmentImage
                     name={image.name}
                     mimeType={image.mimeType}
-                    src={image.previewUrl}
+                    src={src}
+                    onError={onError}
                     alt={image.name}
                     decoding="async"
                     loading="lazy"
@@ -1050,19 +1125,9 @@ function UserTimelineRow({
                         : "size-full object-cover",
                     )}
                   />
-                )}
-              </button>
-            ) : (
-              <div
-                className={cn(
-                  "flex min-h-[72px] items-center justify-center px-2 py-3 text-center text-2xs text-muted-foreground/70",
-                  loneImage && "h-48 w-64 max-w-full",
-                  collage && "h-full",
-                )}
-              >
-                {image.name}
-              </div>
-            )}
+                )
+              }
+            </UserImagePreview>
             {image.previewUrl && image.source?.kind === "snap-shot" ? (
               <SnapShotAttachmentDetails
                 source={image.source}
@@ -1256,6 +1321,7 @@ function UserTimelineRow({
                   {userAudio.map((file) => (
                     <InlineAudioPreview
                       key={file.id}
+                      showFailure
                       name={file.name}
                       voiceDuration={voiceMessageDuration(file)}
                       variant={audioOnly ? "bubble" : "chip"}

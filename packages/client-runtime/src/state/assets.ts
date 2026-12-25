@@ -46,7 +46,9 @@ export type AssetUrlState =
   | { readonly _tag: "Loading" }
   | {
       readonly _tag: "Failure";
-      readonly reason?: "missing-file-access";
+      readonly reason?: "missing-file-access" | "not-found" | "unsupported-type";
+      /** The absolute path the server looked at, when it reported one. */
+      readonly checkedPath?: string;
     }
   | {
       readonly _tag: "Success";
@@ -82,11 +84,30 @@ export function blockedAssetUrlState(
     : { _tag: "Failure" };
 }
 
+function assetFailureFromError(error: unknown): AssetUrlState {
+  if (typeof error !== "object" || error === null || !("_tag" in error)) return { _tag: "Failure" };
+  switch (error._tag) {
+    case "AssetWorkspaceAssetNotFoundError":
+    case "AssetAttachmentNotFoundError":
+      return {
+        _tag: "Failure",
+        reason: "not-found",
+        ...("checkedPath" in error && typeof error.checkedPath === "string"
+          ? { checkedPath: error.checkedPath }
+          : {}),
+      };
+    case "AssetPreviewTypeValidationError":
+      return { _tag: "Failure", reason: "unsupported-type" };
+    default:
+      return { _tag: "Failure" };
+  }
+}
+
 export function assetUrlStateFromResult(
   result: AsyncResult.AsyncResult<AssetCreateUrlResult, unknown>,
   httpBaseUrl: string | null,
 ): AssetUrlState {
-  if (result._tag === "Failure") return { _tag: "Failure" };
+  if (result._tag === "Failure") return assetFailureFromError(Cause.squash(result.cause));
   if (httpBaseUrl === null || result._tag !== "Success") return { _tag: "Loading" };
   const url = resolveAssetUrl(httpBaseUrl, result.value.relativeUrl);
   if (url === null) return { _tag: "Failure" };

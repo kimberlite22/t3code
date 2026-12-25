@@ -1856,6 +1856,14 @@ function ThreadDetailBody(
         ? props.onAttachPreviewFile
         : undefined,
     onUseArtifactTemplate: handleUseArtifactTemplate,
+    onRetryCompaction:
+      canRunThreadCommand &&
+      hasCompactableConversation &&
+      props.activeWorkStartedAt === null &&
+      !props.isCompacting &&
+      !composerSlotHidden
+        ? () => void props.onSendCommand("/compact")
+        : undefined,
   } satisfies Omit<ComponentProps<typeof ThreadFeed>, "feed">;
 
   return (

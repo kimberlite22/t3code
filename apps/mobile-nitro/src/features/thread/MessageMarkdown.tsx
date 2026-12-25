@@ -10,6 +10,10 @@ import { markdownImageSizeKey } from "@t3tools/shared/markdownLinks";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import { resolveLinkedThreadOpen } from "@t3tools/client-runtime/linked-thread";
 import { formatFilePathForClipboard } from "@t3tools/client-runtime/media-actions";
+import {
+  mediaViewFailureReason,
+  type MediaFailureReason,
+} from "@t3tools/client-runtime/media-failure";
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import {
   agentDelegateWorktrees,
@@ -63,6 +67,7 @@ import {
   threadFamilies,
 } from "../../state/threads.ts";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
+import { MediaLoadFailure } from "../../ui/MediaLoadFailure.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { imageLoaderFor, svgImageLoaderFor } from "../../ui/RemoteImage.tsx";
 import { useTheme } from "../../ui/theme.ts";
@@ -1125,25 +1130,19 @@ function ImageCaption(props: { readonly alt: string }) {
 }
 
 function ImageUnavailableBox(props: {
-  readonly width: number;
-  readonly detail?: string;
+  readonly location: string;
+  readonly reason?: MediaFailureReason | undefined;
   readonly alt: string;
+  readonly onRetry?: (() => Promise<unknown> | void) | undefined;
 }) {
-  const theme = useTheme();
-  const m = useMessages();
-  const size = displaySize(props.width, undefined);
   return (
     <View layout={IMAGE_BLOCK_LAYOUT}>
-      <View
-        layout={{ ...size, alignItems: "center", justifyContent: "center", padding: 12 }}
-        style={{ background: theme.codeBackground, cornerRadius: 10 }}
-      >
-        <Text fontSize={12} color={theme.muted} textAlign="center" numberOfLines={0}>
-          {props.detail
-            ? m(msg`Image unavailable. ${{ detail: props.detail }}`)
-            : m(msg("Image unavailable"))}
-        </Text>
-      </View>
+      <MediaLoadFailure
+        kind="image"
+        location={props.location}
+        reason={props.reason}
+        onRetry={props.onRetry}
+      />
       <ImageCaption alt={props.alt} />
     </View>
   );
@@ -1178,7 +1177,7 @@ function MessageImage(props: {
   }
 
   if (resolved.kind === "unavailable") {
-    return <ImageUnavailableBox width={width} alt={resolved.alt} />;
+    return <ImageUnavailableBox location={image.url} alt={resolved.alt} />;
   }
 
   if (resolved.kind === "direct-video") {
@@ -1255,7 +1254,18 @@ function EnvironmentVideoEmbed(props: {
   const url = state._tag === "Success" ? state.url + props.srcFragment : null;
   return (
     <View layout={{ gap: IMAGE_BLOCK_LAYOUT.gap, width: props.width }}>
-      <VideoFilePreview url={url} inline media={{ name: props.name, mimeType: props.mimeType }} />
+      {state._tag === "Failure" ? (
+        <MediaLoadFailure
+          kind="video"
+          location={
+            state.checkedPath ?? ("path" in props.resource ? props.resource.path : props.name)
+          }
+          reason={state.reason}
+          onRetry={() => refreshAssetUrl(props.environmentId, props.resource)}
+        />
+      ) : (
+        <VideoFilePreview url={url} inline media={{ name: props.name, mimeType: props.mimeType }} />
+      )}
       <ImageCaption alt={props.alt} />
     </View>
   );
@@ -1279,7 +1289,6 @@ function EnvironmentMessageImage(props: {
 }) {
   const theme = useTheme();
   const thumbnail = useRef<NativeView | null>(null);
-  const m = useMessages();
   const state = useImageAssetUrlState(props.environmentId, props.resource);
   const cacheKey = `${props.environmentId}:${props.resource._tag}:${props.resource.path}`;
   if (state._tag === "Success" && state.imageDimensions !== undefined) {
@@ -1298,17 +1307,18 @@ function EnvironmentMessageImage(props: {
     (measured?.key === cacheKey ? measured.dimensions : undefined) ??
     cachedImageDimensions(cacheKey);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const measuredByServer = serverDimensions !== undefined;
 
-  // Only probe dimensions via loadImage() when the server didn't provide them (e.g. SVG or older server).
+  // The view reports no decode error, so ask its loader. It also measures files the server did not.
   useEffect(() => {
-    if (url === null || knownDimensions !== undefined) return;
+    if (url === null || failedUrl === url) return;
     let live = true;
     const loader = props.svg ? svgImageLoaderFor(url) : imageLoaderFor(url);
     loader.loadImage().then(
       (loaded) => {
         const dimensions = { width: loaded.width, height: loaded.height };
         rememberImageDimensions(cacheKey, dimensions);
-        if (live) setMeasured({ key: cacheKey, dimensions });
+        if (live && !measuredByServer) setMeasured({ key: cacheKey, dimensions });
       },
       () => {
         if (live) setFailedUrl(url);
@@ -1317,18 +1327,20 @@ function EnvironmentMessageImage(props: {
     return () => {
       live = false;
     };
-  }, [cacheKey, knownDimensions, props.svg, url]);
+  }, [cacheKey, failedUrl, measuredByServer, props.svg, url]);
 
-  if (state._tag === "Failure") {
-    const detail =
-      state.reason === "missing-file-access"
-        ? m(msg("This connection cannot read host files. Pair again with a new link to view it."))
-        : undefined;
-    return <ImageUnavailableBox width={props.width} detail={detail} alt={props.alt} />;
-  }
-
-  if (url !== null && failedUrl === url) {
-    return <ImageUnavailableBox width={props.width} alt={props.alt} />;
+  if (state._tag === "Failure" || (url !== null && failedUrl === url)) {
+    return (
+      <ImageUnavailableBox
+        location={(state._tag === "Failure" ? state.checkedPath : undefined) ?? props.resource.path}
+        reason={state._tag === "Failure" ? state.reason : "undecodable"}
+        alt={props.alt}
+        onRetry={async () => {
+          await refreshAssetUrl(props.environmentId, props.resource);
+          setFailedUrl(null);
+        }}
+      />
+    );
   }
 
   const size = displaySize(props.width, knownDimensions);
@@ -1410,16 +1422,17 @@ function DirectMessageImage(props: {
     (measured?.key === cacheKey ? measured.dimensions : undefined) ??
     cachedImageDimensions(cacheKey);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const measuredByServer = serverDimensions !== undefined;
 
   useEffect(() => {
-    if (effectiveUrl === null || knownDimensions !== undefined) return;
+    if (effectiveUrl === null || failedUrl === effectiveUrl) return;
     let live = true;
     const loader = props.svg ? svgImageLoaderFor(effectiveUrl) : imageLoaderFor(effectiveUrl);
     loader.loadImage().then(
       (loaded) => {
         const dimensions = { width: loaded.width, height: loaded.height };
         rememberImageDimensions(cacheKey, dimensions);
-        if (live) setMeasured({ key: cacheKey, dimensions });
+        if (live && !measuredByServer) setMeasured({ key: cacheKey, dimensions });
       },
       () => {
         if (live) setFailedUrl(effectiveUrl);
@@ -1428,10 +1441,20 @@ function DirectMessageImage(props: {
     return () => {
       live = false;
     };
-  }, [cacheKey, effectiveUrl, knownDimensions, props.svg]);
+  }, [cacheKey, effectiveUrl, failedUrl, measuredByServer, props.svg]);
 
   if (resolved.unavailable || (effectiveUrl !== null && failedUrl === effectiveUrl)) {
-    return <ImageUnavailableBox width={props.width} alt={props.alt} />;
+    return (
+      <ImageUnavailableBox
+        location={/^data:/i.test(props.uri) ? props.title : props.uri}
+        reason={mediaViewFailureReason(props.uri, false)}
+        alt={props.alt}
+        onRetry={async () => {
+          if (props.forgeResource) await refreshAssetUrl(props.environmentId, props.forgeResource);
+          setFailedUrl(null);
+        }}
+      />
+    );
   }
 
   const size = displaySize(props.width, knownDimensions);

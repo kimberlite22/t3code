@@ -117,12 +117,15 @@ function ExpandedVideo({ item }: { readonly item: ExpandedImageItem }) {
       src={src}
       label={item.name}
       sourceFailed={assetUrl._tag === "Failure"}
+      failureReason={assetUrl._tag === "Failure" ? assetUrl.reason : undefined}
+      checkedPath={assetUrl._tag === "Failure" ? assetUrl.checkedPath : undefined}
       originalUrl={item.originalUrl}
       preload="metadata"
       autoPlay={item.autoPlay ?? true}
       className="block max-h-[var(--media-height)] max-w-[var(--media-width)] text-center"
       videoClassName="aspect-auto max-h-[var(--media-height)] w-auto max-w-[var(--media-width)] rounded-lg border border-border/70 shadow-2xl"
       stateClassName={EXPANDED_MEDIA_STATE_CLASS_NAME}
+      failureClassName="rounded-lg bg-popover p-4"
       onRetry={asset ? refreshAssetUrl : undefined}
     />
   );
