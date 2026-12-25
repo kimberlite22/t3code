@@ -1,3 +1,10 @@
+import {
+  canRetryMediaFailure,
+  mediaFailureLocation,
+  mediaFailureMessage,
+  mediaViewFailureReason,
+  type MediaFailureReason,
+} from "@t3tools/client-runtime/media-failure";
 import { mediaFileReference, mediaUrlReference } from "@t3tools/client-runtime/media-reference";
 import type {
   AssetImageDimensions,
@@ -12,7 +19,6 @@ import {
   resolveWorkspaceFilePath,
 } from "@t3tools/shared/path";
 import { msg, useGT, useMessages } from "gt-react";
-import { TriangleAlertIcon } from "lucide-react";
 import {
   createContext,
   memo,
@@ -36,7 +42,9 @@ import { rightPanelHostRef, useRightPanelStore } from "../../rightPanelStore";
 import { readProject, readThreadShell } from "../../state/entities";
 import { cancelDetachedImage } from "../media/cancelDetachedImage";
 import { MediaActions, type MediaActionSource } from "../media/MediaActions";
+import { MediaLoadFailure } from "../media/MediaLoadFailure";
 import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
+import { resolveProtocolRelativeMediaUrl } from "../media/mediaContent";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { markdownImageGallery, markdownImageItems } from "./markdownImageGallery";
 
@@ -134,7 +142,7 @@ export function authoredImageSizeStyle(
 }
 
 /**
- * A loading or unavailable file has no dimensions, so its `aspect-video w-full`
+ * A loading file has no dimensions, so its `aspect-video w-full`
  * frame would fill the row and `max-height` would squash it. Bound the width so
  * the frame stays 16:9 at the height cap.
  */
@@ -178,48 +186,20 @@ function expandableMarkdownImageProps(
   };
 }
 
-function ChatMarkdownMediaUnavailableLabel(props: {
-  readonly alt: string;
-  readonly kind?: "image" | "video" | "audio" | undefined;
-  readonly detail?: string | undefined;
-}) {
-  const gt = useGT();
-  const label =
-    props.kind === "audio"
-      ? gt`Audio unavailable`
-      : props.kind === "video"
-        ? gt`Video unavailable`
-        : gt`Image unavailable`;
-  return (
-    <span data-thread-find-ignore className="inline-flex items-center gap-1.5">
-      <TriangleAlertIcon aria-hidden className="size-3.5 shrink-0" />
-      {[label, props.alt, props.detail].filter(Boolean).join(" · ")}
-    </span>
-  );
-}
-
-export function ChatMarkdownImageFallback(props: {
-  readonly alt: string;
+/** Media whose source cannot be read from here, so there is nothing to ask for again. */
+export function ChatMarkdownMediaUnavailable(props: {
+  readonly src: string;
   readonly copyMarkdown?: string | undefined;
-  readonly kind?: "image" | "video" | "audio";
-  readonly actionsSource?: MediaActionSource | undefined;
-  readonly detail?: string | undefined;
+  readonly kind: "image" | "video" | "audio";
 }) {
-  const content = (
-    <span
+  const m = useMessages();
+  return (
+    <MediaLoadFailure
+      kind={props.kind}
+      location={props.src}
+      detail={mediaFailureMessage(undefined, m)}
       data-markdown-copy={props.copyMarkdown}
-      className={cn(
-        CHAT_MARKDOWN_MEDIA_LAYOUT_CLASS_NAME,
-        "rounded-md border border-border/40 bg-muted/40 px-2 py-1 text-xs text-muted-foreground",
-      )}
-    >
-      <ChatMarkdownMediaUnavailableLabel alt={props.alt} kind={props.kind} detail={props.detail} />
-    </span>
-  );
-  return props.actionsSource ? (
-    <MediaActions source={props.actionsSource}>{content}</MediaActions>
-  ) : (
-    content
+    />
   );
 }
 
@@ -237,13 +217,17 @@ const CHAT_MARKDOWN_IMAGE_FRAME_CLASS_NAME = cn(
 export function ChatMarkdownImage(props: {
   readonly src: string | null;
   readonly sourceFailed?: boolean | undefined;
-  readonly unavailableDetail?: string | undefined;
+  readonly failureReason?: MediaFailureReason | undefined;
+  /** The path the server looked at, when it reported one. */
+  readonly checkedPath?: string | undefined;
+  /** Asks the server for the file again; without it, Retry loads the same address again. */
+  readonly onRetry?: (() => Promise<unknown>) | undefined;
   readonly alt: string;
   readonly copyMarkdown: string | undefined;
   readonly standalone: boolean;
   readonly className?: string | undefined;
   readonly style?: CSSProperties | undefined;
-  /** The loading or unavailable frame's size, when it differs from the image's. */
+  /** The loading frame's size, when it differs from the image's. */
   readonly frameStyle?: CSSProperties | undefined;
   readonly imageProps?:
     | Omit<ComponentProps<"img">, "src" | "alt" | "className" | "style">
@@ -305,15 +289,43 @@ export function ChatMarkdownImage(props: {
       </MediaActions>
     );
   }
+  if (failed) {
+    const reason = props.sourceFailed
+      ? props.failureReason
+      : mediaViewFailureReason(src, props.actionsSource.asset !== undefined);
+    const { reference } = props.actionsSource;
+    return (
+      <MediaActions source={props.actionsSource} showTooltip={false}>
+        <MediaLoadFailure
+          id={props.imageProps?.id}
+          data-markdown-copy={props.copyMarkdown}
+          kind="image"
+          inSentence={!props.standalone}
+          location={mediaFailureLocation({
+            checkedPath: props.checkedPath,
+            reference,
+            name: props.alt,
+          })}
+          detail={mediaFailureMessage(reason, m)}
+          onRetry={
+            canRetryMediaFailure(reason)
+              ? async () => {
+                  await props.onRetry?.();
+                  setFailedSrc(null);
+                }
+              : undefined
+          }
+          // There is nothing to open until the file itself can be read.
+          onOpenFile={props.sourceFailed ? undefined : props.actionsSource.onOpenFile}
+          openUrl={
+            reference?.kind === "url" ? resolveProtocolRelativeMediaUrl(reference.url) : undefined
+          }
+        />
+      </MediaActions>
+    );
+  }
   if (!props.standalone) {
-    return failed ? (
-      <ChatMarkdownImageFallback
-        alt={props.alt}
-        copyMarkdown={props.copyMarkdown}
-        actionsSource={props.actionsSource}
-        detail={props.unavailableDetail}
-      />
-    ) : (
+    return (
       <span
         id={props.imageProps?.id}
         data-markdown-copy={props.copyMarkdown}
@@ -334,15 +346,10 @@ export function ChatMarkdownImage(props: {
           "relative",
         )}
         style={props.frameStyle ?? props.style}
-        {...(failed
-          ? { role: "alert" as const }
-          : { role: "status" as const, "aria-label": gt`Loading image` })}
+        role="status"
+        aria-label={gt`Loading image`}
       >
-        {failed ? (
-          <span className="flex size-full items-center justify-center p-2 text-center text-xs text-muted-foreground">
-            <ChatMarkdownMediaUnavailableLabel alt={props.alt} detail={props.unavailableDetail} />
-          </span>
-        ) : src !== null ? (
+        {src !== null ? (
           <img
             ref={markLoadedIfComplete}
             src={src}
@@ -365,7 +372,8 @@ export function ChatMarkdownVideo(props: {
   readonly copyMarkdown: string | undefined;
   readonly originalUrl?: string | undefined;
   readonly sourceFailed?: boolean | undefined;
-  readonly unavailableDetail?: string | undefined;
+  readonly failureReason?: MediaFailureReason | undefined;
+  readonly checkedPath?: string | undefined;
   readonly style?: CSSProperties | undefined;
   readonly mediaIdentity?: string | undefined;
   readonly actionsSource?: MediaActionSource | undefined;
@@ -376,7 +384,8 @@ export function ChatMarkdownVideo(props: {
       key={props.mediaIdentity ?? props.copyMarkdown ?? props.src}
       src={props.src}
       sourceFailed={props.sourceFailed}
-      unavailableDetail={props.unavailableDetail}
+      failureReason={props.failureReason}
+      checkedPath={props.checkedPath}
       label={props.alt}
       originalUrl={props.originalUrl}
       style={props.style}
@@ -509,7 +518,6 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
   readonly workspaceMutationId?: string | null | undefined;
   readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
 }) {
-  const gt = useGT();
   const resource = props.resource;
   const threadWorkspaceMutationId = use(WorkspaceMutationIdContext);
   const workspaceMutationId = props.workspaceMutationId ?? threadWorkspaceMutationId;
@@ -529,13 +537,7 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
   const assetUrl = props.kind === "video" ? liveAssetUrl : shownAssetUrl;
   const refreshAssetUrl = useAssetUrlRefresh(props.environmentId, resource);
   const fallbackSrc = assetUrl._tag === "Failure" ? props.fallbackSrc : undefined;
-  const missingFileAccess =
-    assetUrl._tag === "Failure" &&
-    assetUrl.reason === "missing-file-access" &&
-    fallbackSrc === undefined;
-  const unavailableDetail = missingFileAccess
-    ? gt`This connection cannot read host files. Pair again with a new link to view it.`
-    : undefined;
+  const failure = assetUrl._tag === "Failure" && fallbackSrc === undefined ? assetUrl : undefined;
   const src =
     assetUrl._tag === "Success"
       ? assetUrl.url + (props.srcFragment ?? "")
@@ -545,7 +547,6 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
   const knownSize =
     (assetUrl._tag === "Success" ? assetUrl.imageDimensions : undefined) ?? props.knownSize;
   const maxHeightRem = props.maxHeightRem ?? 30;
-  const unavailable = assetUrl._tag === "Failure" && fallbackSrc === undefined;
   const style =
     props.style ??
     (knownSize
@@ -571,15 +572,15 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
     return (
       <ChatMarkdownVideo
         src={src}
-        sourceFailed={unavailable}
-        unavailableDetail={unavailableDetail}
+        sourceFailed={failure !== undefined}
+        failureReason={failure?.reason}
+        checkedPath={failure?.checkedPath}
         alt={props.alt}
         copyMarkdown={props.copyMarkdown}
         originalUrl={props.originalUrl}
         style={props.style}
         mediaIdentity={JSON.stringify([props.environmentId, props.resource, props.srcFragment])}
-        // Re-signing cannot grant the file access this connection lacks.
-        onRetry={missingFileAccess ? undefined : refreshAssetUrl}
+        onRetry={refreshAssetUrl}
         actionsSource={actionsSource}
       />
     );
@@ -589,8 +590,10 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
     <ChatMarkdownImage
       key={JSON.stringify([props.environmentId, props.resource, props.srcFragment])}
       src={src}
-      sourceFailed={unavailable}
-      unavailableDetail={unavailableDetail}
+      sourceFailed={failure !== undefined}
+      failureReason={failure?.reason}
+      checkedPath={failure?.checkedPath}
+      onRetry={refreshAssetUrl}
       alt={props.alt}
       copyMarkdown={props.copyMarkdown}
       standalone={props.standalone ?? true}

@@ -2,13 +2,12 @@ import { useAtomValue } from "@effect/atom-react";
 import { resolveViewedImageAsset } from "@t3tools/client-runtime/work-log/presentation";
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { fileBasename } from "@t3tools/shared/path";
-import { msg } from "gt-i18n";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
-import { Image, Text, View } from "nitro-ui-renderer";
+import { Image, View } from "nitro-ui-renderer";
 
-import { useMessages } from "../../i18n/messages.ts";
 import type { DetailRoutes } from "../../routes.ts";
-import { useAssetUrlState } from "../../state/assets.ts";
+import { refreshAssetUrl, useAssetUrlState } from "../../state/assets.ts";
+import { MediaLoadFailure } from "../../ui/MediaLoadFailure.tsx";
 import { environmentThreadDetails, projectAtomOrNone } from "../../state/threads.ts";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
@@ -76,7 +75,6 @@ export function ViewedImage(props: {
   readonly width: number;
 }) {
   const theme = useTheme();
-  const m = useMessages();
   const state = useAssetUrlState(props.environmentId, props.asset.resource);
   const cacheKey = `${props.environmentId}:${props.asset.resource.path}`;
   if (state._tag === "Success" && state.imageDimensions !== undefined) {
@@ -88,16 +86,20 @@ export function ViewedImage(props: {
       cachedImageDimensions(cacheKey),
   );
   const frame = { layout: size, style: { background: theme.codeBackground, cornerRadius: 10 } };
+  if (state._tag === "Failure") {
+    return (
+      <MediaLoadFailure
+        kind="image"
+        location={state.checkedPath ?? props.asset.resource.path}
+        reason={state.reason}
+        onRetry={() => refreshAssetUrl(props.environmentId, props.asset.resource)}
+      />
+    );
+  }
   if (state._tag !== "Success") {
     return (
       <View {...frame} layout={{ ...size, alignItems: "center", justifyContent: "center" }}>
-        {state._tag === "Failure" ? (
-          <Text fontSize={12} color={theme.muted} textAlign="center" layout={{ padding: 12 }}>
-            {m(msg("Image unavailable"))}
-          </Text>
-        ) : (
-          <ActivityIndicator />
-        )}
+        <ActivityIndicator />
       </View>
     );
   }

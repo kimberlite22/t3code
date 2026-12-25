@@ -100,7 +100,11 @@ import {
 import * as DateTime from "effect/DateTime";
 import { mSource, msg, plural, part, type M, type Msg } from "gt-i18n";
 import { runStopReasonLabel } from "../contractLabels.ts";
-import { IDLE_COMPACTION_TITLES, IDLE_COMPACTING_LABELS } from "../userMessage.ts";
+import {
+  IDLE_COMPACTION_FAILED_TITLE,
+  IDLE_COMPACTION_TITLES,
+  IDLE_COMPACTING_LABELS,
+} from "../userMessage.ts";
 
 export type PendingApproval = ThreadPendingApproval;
 export type PendingUserInput = ThreadPendingUserInput;
@@ -490,6 +494,66 @@ export function threadFeedCompactionLabels(
     }
   }
   return labelsByEntryId;
+}
+
+export interface ThreadFeedCompactionFailure {
+  readonly title: string;
+  /** The provider's reason; absent when the run's own error row carries it. */
+  readonly reason?: string;
+  /** Nothing compacted since this failure, so running it again still helps. */
+  readonly retryable: boolean;
+}
+
+/** The failed compactions of a feed, keyed by the entry that shows each one. */
+export function threadFeedCompactionFailures(
+  feed: ReadonlyArray<ThreadFeedEntry>,
+  failedRunIds: ReadonlySet<RunId>,
+  resolve: M = mSource,
+): ReadonlyMap<string, ThreadFeedCompactionFailure> {
+  const automaticRunIds = new Set<RunId>();
+  const reportedRunIds = new Set<RunId>();
+  const compactions: Array<{
+    readonly entryId: string;
+    readonly runId: RunId | null;
+    readonly item: Extract<OrchestrationV2TurnItem, { type: "compaction" }> | null;
+  }> = [];
+  for (const entry of feed) {
+    if (entry.type === "message" && isCompactionCommandMessage(entry.message)) {
+      const { runId } = entry.message;
+      if (runId !== null && idleCompactionOf(entry.message)) automaticRunIds.add(runId);
+      compactions.push({ entryId: entry.id, runId, item: null });
+    } else if (entry.type === "activity-group" && entry.runId !== null) {
+      for (const { projectedItem } of entry.activities) {
+        const { item } = projectedItem;
+        if (item.type === "compaction") {
+          reportedRunIds.add(entry.runId);
+          compactions.push({ entryId: entry.id, runId: entry.runId, item });
+        }
+      }
+    }
+  }
+  // A command that has a compaction item is drawn by that item instead.
+  const drawn = compactions.filter(
+    ({ item, runId }) => item !== null || runId === null || !reportedRunIds.has(runId),
+  );
+  return new Map(
+    drawn.flatMap(({ entryId, item, runId }, index) => {
+      const failed =
+        item === null ? runId !== null && failedRunIds.has(runId) : item.status === "failed";
+      if (!failed) return [];
+      const reason = item?.summary?.trim();
+      const failure: ThreadFeedCompactionFailure = {
+        title: resolve(
+          runId !== null && automaticRunIds.has(runId)
+            ? IDLE_COMPACTION_FAILED_TITLE
+            : msg("Context compaction failed"),
+        ),
+        ...(reason ? { reason } : {}),
+        retryable: index === drawn.length - 1,
+      };
+      return [[entryId, failure] as const];
+    }),
+  );
 }
 
 function isResumeCompactionAnswerGroup(entry: ThreadFeedActivityGroup): boolean {

@@ -238,7 +238,7 @@ import {
   authoredImageSizeStyle,
   ChatMarkdownAssetImage,
   ChatMarkdownImage,
-  ChatMarkdownImageFallback,
+  ChatMarkdownMediaUnavailable,
   ChatMarkdownVideo,
   MarkdownLinkContext,
   markdownDestination,
@@ -2045,11 +2045,14 @@ const CHAT_MARKDOWN_COMPONENTS = {
         altText ||
         "Audio";
       if (imageSource._tag !== "Direct" && !(filePath && threadRef)) {
-        return <ChatMarkdownImageFallback alt={altText} copyMarkdown={copyMarkdown} kind="audio" />;
+        return (
+          <ChatMarkdownMediaUnavailable src={srcString} copyMarkdown={copyMarkdown} kind="audio" />
+        );
       }
       return (
         <InlineAudioPreview
           key={classifiedSrc}
+          showFailure
           name={name}
           copyMarkdown={copyMarkdown}
           {...(filePath && threadRef
@@ -2200,7 +2203,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
         />
       );
     }
-    return <ChatMarkdownImageFallback alt={altText} copyMarkdown={copyMarkdown} kind={kind} />;
+    return <ChatMarkdownMediaUnavailable src={srcString} copyMarkdown={copyMarkdown} kind={kind} />;
   },
   table: function MarkdownTableRenderer({ node: _node, ...props }) {
     return <MarkdownTable {...props} />;

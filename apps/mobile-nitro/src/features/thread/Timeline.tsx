@@ -32,6 +32,7 @@ import {
   isContextCompactionActivityGroup,
   isContextHandoffActivityGroup,
   type ThreadFeedActivity,
+  type ThreadFeedCompactionFailure,
   type ThreadFeedEntry,
   type WorkRowCopyRequest,
   workEntryRowLabel,
@@ -148,6 +149,8 @@ export interface TimelineActions {
   readonly openAgents: () => void;
   readonly toggleFold: (runId: RunId, deferredWorkItemIds?: ReadonlyArray<string>) => void;
   readonly loadEarlier: () => void;
+  /** Null while the thread cannot compact, such as during a run. */
+  readonly retryCompaction: (() => void) | null;
 }
 
 export const TimelineContext = createContext<TimelineActions | null>(null);
@@ -181,6 +184,7 @@ export interface TimelineRow {
   readonly expandedRowIds: ReadonlyArray<string>;
   readonly showAssistantMeta: boolean;
   readonly compactionActive: boolean;
+  readonly compactionFailure?: ThreadFeedCompactionFailure | undefined;
   readonly foldLoadFailed?: boolean;
   readonly worktreeSetupFold?: WorktreeSetupCardProps | null;
   /** The cached entry can be out of date while the thread checks in. */
@@ -1889,13 +1893,41 @@ function Subagents({
   );
 }
 
-function ContextDivider(props: {
-  readonly label: string;
-  readonly failed: boolean;
-  readonly active: boolean;
-}) {
+/** A compaction that did not happen, with its reason and a way to run it again. */
+function CompactionFailure(props: { readonly failure: ThreadFeedCompactionFailure }) {
   const theme = useTheme();
-  const color = props.failed ? theme.danger : theme.muted;
+  const m = useMessages();
+  const { retryCompaction } = useActions();
+  const { failure } = props;
+  return (
+    <View layout={{ gap: 8, paddingLeft: 16, paddingRight: 16, paddingTop: 8, paddingBottom: 8 }}>
+      <View layout={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
+        <Icon name="exclamationmark.circle" size={14} color={theme.danger} />
+        <View layout={{ flex: 1, minWidth: 0 }}>
+          <Text fontSize={14} fontWeight="medium" color={theme.danger} numberOfLines={0}>
+            {failure.title}
+          </Text>
+          {failure.reason === undefined ? null : (
+            <Text fontSize={14} color={theme.foreground} numberOfLines={0}>
+              {failure.reason}
+            </Text>
+          )}
+        </View>
+      </View>
+      {failure.retryable && retryCompaction !== null ? (
+        <Button
+          label={m(msg("Compact again"))}
+          tone="secondary"
+          compact
+          onPress={retryCompaction}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+function ContextDivider(props: { readonly label: string; readonly active: boolean }) {
+  const theme = useTheme();
   return (
     <View
       layout={{
@@ -1909,12 +1941,8 @@ function ContextDivider(props: {
       }}
     >
       <View layout={{ flex: 1, height: 1 }} style={{ background: theme.separator }} />
-      <Icon
-        name={props.failed ? "exclamationmark.circle" : "arrow.down.right.and.arrow.up.left"}
-        size={12}
-        color={theme.iconSubtle}
-      />
-      <ContextDividerLabel label={props.label} color={color} active={props.active} />
+      <Icon name="arrow.down.right.and.arrow.up.left" size={12} color={theme.iconSubtle} />
+      <ContextDividerLabel label={props.label} color={theme.muted} active={props.active} />
       <View layout={{ flex: 1, height: 1 }} style={{ background: theme.separator }} />
     </View>
   );
@@ -1953,18 +1981,9 @@ const ActivityGroup = memo(function ActivityGroup(props: {
     return <Subagents entry={entry} />;
   }
   if (isContextCompactionActivityGroup(entry)) {
-    const failure =
-      item.type === "compaction" && item.status === "failed" ? item.summary?.trim() : undefined;
     return (
       <ContextDivider
-        label={
-          failure
-            ? `${first.summary} · ${failure}`
-            : props.row.compactionActive
-              ? m(msg("Compacting context"))
-              : first.summary
-        }
-        failed={item.status === "failed"}
+        label={props.row.compactionActive ? m(msg("Compacting context")) : first.summary}
         active={props.row.compactionActive}
       />
     );
@@ -1992,7 +2011,8 @@ export const TimelineEntry = memo(function TimelineEntry(props: { readonly row: 
 });
 
 function TimelineEntryContent(props: { readonly row: TimelineRow }) {
-  const { entry } = props.row;
+  const { entry, compactionFailure } = props.row;
+  if (compactionFailure) return <CompactionFailure failure={compactionFailure} />;
   switch (entry.type) {
     case "message":
       if (entry.message.role !== "user") {

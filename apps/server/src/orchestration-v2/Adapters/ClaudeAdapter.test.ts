@@ -6573,6 +6573,27 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("reports a /compact Claude refused before starting as a failed compaction", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("/compact");
+      yield* h.claude.emitAll([
+        F.result({
+          result: "Not enough messages to compact.",
+          numTurns: 0,
+          terminalReason: null,
+          localCommand: "compact",
+        }),
+      ]);
+      assert.equal((yield* h.awaitTerminal(1)).status, "completed");
+      const compaction = h.harness.turnItems().find((i) => i.type === "compaction");
+      assert.deepInclude(compaction, {
+        status: "failed",
+        summary: "Not enough messages to compact.",
+      });
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect(
     "shows automatic compaction before its boundary, completes the same item, and handles retries",
     () =>

@@ -15,7 +15,13 @@ import { PierreEntryIcon } from "../../components/PierreEntryIcon";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useFullscreenVideoOpen, useMediaAudioSessionHold } from "../../lib/videoAudioSession";
-import { useRefreshAssetUrlSuccess } from "../../state/assets";
+import {
+  mediaFailureLocation,
+  mediaFailureMessage,
+  mediaViewFailureReason,
+  type MediaFailureReason,
+} from "@t3tools/client-runtime/media-failure";
+import { useRefreshAssetUrlState } from "../../state/assets";
 import { ThreadMediaRetainContext, ThreadMediaVisibleContext } from "./ThreadMarkdownVideo";
 import {
   acquireAudioSession,
@@ -148,23 +154,25 @@ function VoiceMessage(props: {
   );
 }
 
+type ResolvedAudio =
+  | { readonly url: string; readonly fileRevision?: string }
+  | { readonly reason: MediaFailureReason | undefined; readonly checkedPath?: string | undefined };
+
 function InlineAudio(
   props: PreviewProps & {
-    readonly resolveUri: () => Promise<{
-      readonly url: string;
-      readonly fileRevision?: string;
-    } | null>;
+    readonly resolveUri: () => Promise<ResolvedAudio>;
     readonly revisioned: boolean;
     readonly onPlaybackActivityChange?: (active: boolean) => void;
   },
 ) {
   const gt = useGT();
+  const m = useMessages();
   const { onPlaybackActivityChange } = props;
   // An empty source keeps native buffering off until the user explicitly plays.
   const player = usePlaybackAudioPlayer(null);
   const status = useAudioPlayerStatus(player);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<Exclude<ResolvedAudio, { readonly url: string }> | null>(null);
   const active = useRef(true);
   const requestGeneration = useRef(0);
   const playRequested = useRef(false);
@@ -250,17 +258,17 @@ function InlineAudio(
       requestGeneration.current === generation &&
       isAudioSessionOwner(token);
     setLoading(true);
-    setError(false);
+    setError(null);
     void Promise.resolve()
       .then(async () => {
         if (!isCurrentRequest()) return;
         if (!status.isLoaded || status.error) {
           const resolved = await props.resolveUri();
           if (!isCurrentRequest() || AppState.currentState !== "active") return;
-          if (!resolved) {
+          if (!("url" in resolved)) {
             requestPlayback(false);
             onPlaybackActivityChange?.(false);
-            setError(true);
+            setError(resolved);
             return;
           }
           loadedRevision.current = resolved.fileRevision;
@@ -270,7 +278,9 @@ function InlineAudio(
           const resolved = props.revisioned ? await props.resolveUri() : null;
           if (!isCurrentRequest() || AppState.currentState !== "active") return;
           if (
-            resolved?.fileRevision !== undefined &&
+            resolved !== null &&
+            "url" in resolved &&
+            resolved.fileRevision !== undefined &&
             resolved.fileRevision !== loadedRevision.current
           ) {
             loadedRevision.current = resolved.fileRevision;
@@ -287,7 +297,7 @@ function InlineAudio(
         if (isCurrentRequest()) {
           requestPlayback(false);
           onPlaybackActivityChange?.(false);
-          setError(true);
+          setError({ reason: undefined });
         }
       })
       .finally(() => {
@@ -303,6 +313,14 @@ function InlineAudio(
     pauseAudioPlayer(player);
     props.onOpen?.();
   };
+  const { source } = props;
+  const failure =
+    error ??
+    (status.error
+      ? {
+          reason: mediaViewFailureReason("uri" in source ? source.uri : null, !("uri" in source)),
+        }
+      : null);
   if (props.voiceDuration != null) {
     return (
       <VoiceMessage
@@ -311,7 +329,7 @@ function InlineAudio(
         progress={progress}
         playing={playing}
         busy={busy}
-        failed={error || Boolean(status.error)}
+        failed={failure !== null}
         onToggle={toggle}
         onOpen={props.onOpen ? open : undefined}
         onLongPress={props.onLongPress}
@@ -321,38 +339,52 @@ function InlineAudio(
   return (
     <>
       <FileCardHeader {...props} onOpen={open} />
-      <View className="h-14 flex-row items-center gap-3 px-3 pb-2">
+      <View className="min-h-14 flex-row items-center gap-3 px-3 pb-2">
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={
-            playing ? gt`Pause audio` : error || status.error ? gt`Retry audio` : gt`Play audio`
+            playing ? gt`Pause audio` : failure ? gt`Retry audio` : gt`Play audio`
           }
           accessibilityState={{ busy }}
           onPress={toggle}
           className="h-11 w-11 items-center justify-center rounded-lg bg-subtle"
         >
           <SymbolView
-            name={playing ? "pause" : "play"}
+            name={playing ? "pause" : failure ? "arrow.clockwise" : "play"}
             size={18}
             tintColorClassName="accent-foreground"
           />
         </Pressable>
-        <View className="min-w-0 flex-1 gap-2">
-          <View
-            accessibilityRole="progressbar"
-            accessibilityValue={{ min: 0, max: status.duration || 0, now: status.currentTime }}
-            className="h-1 overflow-hidden rounded-full bg-subtle"
-          >
-            <View className="h-1 bg-foreground-muted" style={{ width: `${progress * 100}%` }} />
+        {failure ? (
+          <View accessibilityRole="alert" className="min-w-0 flex-1">
+            <Text className="font-t3-medium text-xs text-foreground">{gt`Audio unavailable`}</Text>
+            <Text className="text-xs text-foreground">
+              {mediaFailureMessage(failure.reason, m)}
+            </Text>
+            <Text selectable className="text-xs text-foreground-muted">
+              {mediaFailureLocation({
+                checkedPath: "checkedPath" in failure ? failure.checkedPath : undefined,
+                reference: source.actionsSource?.reference,
+                name: source.name,
+              })}
+            </Text>
           </View>
-          <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-            {error || status.error
-              ? gt`Unavailable · tap play to retry`
-              : busy
+        ) : (
+          <View className="min-w-0 flex-1 gap-2">
+            <View
+              accessibilityRole="progressbar"
+              accessibilityValue={{ min: 0, max: status.duration || 0, now: status.currentTime }}
+              className="h-1 overflow-hidden rounded-full bg-subtle"
+            >
+              <View className="h-1 bg-foreground-muted" style={{ width: `${progress * 100}%` }} />
+            </View>
+            <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+              {busy
                 ? gt`Loading…`
                 : `${timestamp(status.currentTime)} / ${status.isLoaded ? timestamp(status.duration) : "--:--"}`}
-          </Text>
-        </View>
+            </Text>
+          </View>
+        )}
       </View>
     </>
   );
@@ -364,20 +396,25 @@ function VisibleFilePreview(
   // Each mounted preview owns its source; feed streaming must not restart a fetch or player.
   const [source] = useState(props.source);
   const resource = "resource" in source ? source.resource : null;
-  const refresh = useRefreshAssetUrlSuccess(
+  const refresh = useRefreshAssetUrlState(
     "environmentId" in source ? source.environmentId : null,
     resource,
   );
   const registry = useContext(RegistryContext);
   const local = localAttachmentPreviewAtom("attachment" in source ? source.attachment : null);
   useAtomMount(local);
-  const resolveUri = () => {
+  const resolveUri = async (): Promise<ResolvedAudio> => {
     if ("attachment" in source) {
       return Effect.runPromise(
         AtomRegistry.getResult(registry, local, { suspendOnWaiting: true }),
       ).then(({ uri }) => ({ url: uri }));
     }
-    return "uri" in source ? Promise.resolve({ url: source.uri }) : refresh();
+    if ("uri" in source) return { url: source.uri };
+    const state = await refresh();
+    if (state?._tag === "Success") return state;
+    return state?._tag === "Failure"
+      ? { reason: state.reason, checkedPath: state.checkedPath }
+      : { reason: "disconnected" };
   };
   const revisioned =
     resource?._tag === "media-file" ||

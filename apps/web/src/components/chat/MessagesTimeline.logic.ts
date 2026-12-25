@@ -21,6 +21,7 @@ import { shallow } from "zustand/vanilla/shallow";
 import { claudeResumeCompactionAge } from "@t3tools/shared/claudeCompaction";
 import {
   IDLE_COMPACTING_LABELS,
+  IDLE_COMPACTION_FAILED_TITLE,
   IDLE_COMPACTION_TITLES,
 } from "@t3tools/client-runtime/user-message";
 import type { HandoffTimelineRun } from "@t3tools/client-runtime/handoff";
@@ -699,6 +700,8 @@ type MessagesTimelineRowContent =
       failed?: true;
       /** The provider's reason, when a failed compaction gave one. */
       failure?: string;
+      /** Nothing compacted since this failure, so running it again still helps. */
+      retryable?: true;
     }
   | {
       kind: "message";
@@ -2515,7 +2518,11 @@ export function deriveMessagesTimelineRows(
         ...(failure ? { failure } : {}),
         createdAt: timelineEntry.createdAt,
         label:
-          active && reason ? resolve(IDLE_COMPACTING_LABELS[reason]) : timelineEntry.entry.label,
+          active && reason
+            ? resolve(IDLE_COMPACTING_LABELS[reason])
+            : failed && reason
+              ? resolve(IDLE_COMPACTION_FAILED_TITLE)
+              : timelineEntry.entry.label,
         tokenCounts:
           compaction?.type === "compaction"
             ? contextCompactionTokenCounts(compaction, input.locale)
@@ -2797,6 +2804,8 @@ export function deriveMessagesTimelineRows(
       if (!compactedRunIds.has(compactionRunId) && compactionRunId !== activeCompactionRunId) {
         const pending = compactionRunId === runningCompactionRunId;
         const reason = compactionRuns.get(compactionRunId);
+        // The run's own error row carries the reason.
+        const failed = !pending && failedRunIds.has(compactionRunId);
         nextRows.push({
           kind: "context-compaction",
           id: `compaction:${compactionRunId}`,
@@ -2806,7 +2815,10 @@ export function deriveMessagesTimelineRows(
             ? reason
               ? resolve(IDLE_COMPACTING_LABELS[reason])
               : resolve(msg("Compacting context"))
-            : resolve(msg("Context compaction")),
+            : failed
+              ? resolve(reason ? IDLE_COMPACTION_FAILED_TITLE : msg("Context compaction failed"))
+              : resolve(msg("Context compaction")),
+          ...(failed ? { failed: true } : {}),
           tokenCounts: null,
           active: pending,
         });
@@ -2905,6 +2917,12 @@ export function deriveMessagesTimelineRows(
           : [setupRow]),
       );
     }
+  }
+
+  const latestCompactionIndex = nextRows.findLastIndex((row) => row.kind === "context-compaction");
+  const latestCompaction = nextRows[latestCompactionIndex];
+  if (latestCompaction?.kind === "context-compaction" && latestCompaction.failed) {
+    nextRows[latestCompactionIndex] = { ...latestCompaction, retryable: true };
   }
 
   const latestTimelineEntry = timelineEntries.at(-1);
@@ -3384,7 +3402,8 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.active === bc.active &&
         a.title === bc.title &&
         a.failed === bc.failed &&
-        a.failure === bc.failure
+        a.failure === bc.failure &&
+        a.retryable === bc.retryable
       );
     }
 

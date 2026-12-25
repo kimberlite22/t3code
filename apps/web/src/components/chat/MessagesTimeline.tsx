@@ -3,6 +3,7 @@ import { readAloudController } from "../../speech/readAloud";
 import { setReadAloudRevealer } from "../../speech/readAloudHighlight";
 import { readAloudSourceAt } from "../../speech/readAloudHighlight";
 import { toastReadAloudError } from "./ReadAloudButton";
+import { Button } from "../ui/button";
 import { T, useGT, useMessages, Var } from "gt-react";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import type { ThreadRunSummary } from "@t3tools/client-runtime/state/models";
@@ -81,6 +82,7 @@ import {
   ArrowRightIcon,
   BotIcon,
   CircleAlertIcon,
+  RotateCwIcon,
   MessageSquareIcon,
   MessagesSquareIcon,
   Minimize2Icon,
@@ -291,6 +293,7 @@ interface MessagesTimelineProps {
   onCancelWorktreeSetup?: () => void;
   retryableWorkspacePreparationRunIds?: ReadonlySet<RunId>;
   onRetryWorkspacePreparation?: (runId: RunId) => void;
+  onRetryCompaction?: (() => void) | undefined;
   onWorktreeSetupWorkLocally?: () => void;
   onOpenWorktreeSetupTerminal?: (terminalId: string) => void;
   isPreparingWorktree?: boolean;
@@ -443,6 +446,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   onCancelWorktreeSetup,
   retryableWorkspacePreparationRunIds = EMPTY_RUN_IDS,
   onRetryWorkspacePreparation,
+  onRetryCompaction,
   onWorktreeSetupWorkLocally,
   onOpenWorktreeSetupTerminal,
   isPreparingWorktree = false,
@@ -1576,6 +1580,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onCancelWorktreeSetup: onCancelWorktreeSetup ?? null,
     retryableWorkspacePreparationRunIds,
     onRetryWorkspacePreparation: onRetryWorkspacePreparation ?? null,
+    onRetryCompaction: onRetryCompaction ?? null,
     onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocally ?? null,
     onOpenWorktreeSetupTerminal: onOpenWorktreeSetupTerminal ?? null,
     workGroupViewState,
@@ -2294,6 +2299,7 @@ function ContextCompactionTimelineRow({
   row: Extract<TimelineRow, { kind: "context-compaction" }>;
 }) {
   const gt = useGT();
+  const { onRetryCompaction } = use(TimelineRowCtx);
   const label =
     row.title && row.compacted
       ? row.tokenCounts
@@ -2321,10 +2327,7 @@ function ContextCompactionTimelineRow({
         label
       )}
       {row.failure ? (
-        <span className="opacity-80">
-          {" · "}
-          <span className="select-text!">{row.failure}</span>
-        </span>
+        <span className="block text-foreground select-text!">{row.failure}</span>
       ) : null}
     </>
   );
@@ -2348,18 +2351,24 @@ function ContextCompactionTimelineRow({
     />
   );
   return (
-    <div
-      role="separator"
-      aria-label={row.failure ? `${label}: ${row.failure}` : label}
-      className="py-1"
-    >
-      <div
-        ref={row.active ? observeVisibleAnimation : undefined}
-        className="relative w-fit max-w-full overflow-hidden"
-      >
-        {renderRow(false)}
-        {row.active ? <ActivityShimmerOverlay>{renderRow(true)}</ActivityShimmerOverlay> : null}
+    <div className="py-1">
+      <div role="separator" aria-label={row.failure ? `${label}: ${row.failure}` : label}>
+        <div
+          ref={row.active ? observeVisibleAnimation : undefined}
+          className="relative w-fit max-w-full overflow-hidden"
+        >
+          {renderRow(false)}
+          {row.active ? <ActivityShimmerOverlay>{renderRow(true)}</ActivityShimmerOverlay> : null}
+        </div>
       </div>
+      {row.retryable && onRetryCompaction ? (
+        <div className="ms-8 pt-1">
+          <Button size="xs" variant="outline" onClick={onRetryCompaction}>
+            <RotateCwIcon aria-hidden />
+            <T>Compact again</T>
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -1,21 +1,30 @@
-import { settlePromise } from "@t3tools/client-runtime/state/runtime";
-import { AsyncResult } from "effect/reactivity";
-import { PlayIcon, RotateCwIcon, TriangleAlertIcon } from "lucide-react";
-import { useGT } from "gt-react";
+import {
+  canRetryMediaFailure,
+  mediaFailureLocation,
+  mediaFailureMessage,
+  mediaViewFailureReason,
+  type MediaFailureReason,
+} from "@t3tools/client-runtime/media-failure";
+import { mediaUrlReference } from "@t3tools/client-runtime/media-reference";
+import { PlayIcon } from "lucide-react";
+import { useGT, useMessages } from "gt-react";
 import { useState, type CSSProperties } from "react";
 
 import { observeIntersection } from "../../lib/observeIntersection";
 import { cn } from "../../lib/utils";
 import { prepareVideoFirstFrame } from "../../lib/videoFirstFrame";
-import { Button } from "../ui/button";
 import { OpenMediaLink } from "./OpenMediaLink";
 import { MediaActions, type MediaActionSource } from "./MediaActions";
+import { MediaLoadFailure } from "./MediaLoadFailure";
+import { resolveProtocolRelativeMediaUrl } from "./mediaContent";
 
 interface MediaVideoPlayerProps {
   readonly src: string | null;
   readonly label: string;
   readonly sourceFailed?: boolean | undefined;
-  readonly unavailableDetail?: string | undefined;
+  readonly failureReason?: MediaFailureReason | undefined;
+  /** The path the server looked at, when it reported one. */
+  readonly checkedPath?: string | undefined;
   readonly originalUrl?: string | undefined;
   readonly revision?: string | null | undefined;
   readonly preload?: "visible" | "metadata" | undefined;
@@ -24,6 +33,7 @@ interface MediaVideoPlayerProps {
   readonly className?: string | undefined;
   readonly videoClassName?: string | undefined;
   readonly stateClassName?: string | undefined;
+  readonly failureClassName?: string | undefined;
   readonly style?: CSSProperties | undefined;
   readonly copyMarkdown?: string | undefined;
   readonly onRetry?: (() => Promise<unknown>) | undefined;
@@ -34,7 +44,8 @@ export function MediaVideoPlayer({
   src: latestSrc,
   label,
   sourceFailed = false,
-  unavailableDetail,
+  failureReason,
+  checkedPath,
   originalUrl,
   revision = null,
   preload = "visible",
@@ -43,19 +54,20 @@ export function MediaVideoPlayer({
   className,
   videoClassName,
   stateClassName,
+  failureClassName,
   style,
   copyMarkdown,
   onRetry,
   actionsSource,
 }: MediaVideoPlayerProps) {
   const gt = useGT();
+  const m = useMessages();
   const [playbackSource, setPlaybackSource] = useState<{
     src: string;
     revision: string | null;
   } | null>(null);
   const [playing, setPlaying] = useState(false);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const [retrying, setRetrying] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [preloadedSrc, setPreloadedSrc] = useState<string | null>(null);
   const src = playbackSource?.src ?? latestSrc;
@@ -105,7 +117,7 @@ export function MediaVideoPlayer({
 
   // On the wrapper, not the video: re-running the video's ref callback would pause playback.
   const observePreload = (player: HTMLSpanElement) => {
-    if (src === null || failed || preload === "metadata" || preloaded) return;
+    if (src === null || preload === "metadata" || preloaded) return;
     return observeIntersection(
       player,
       (entry) => {
@@ -115,21 +127,49 @@ export function MediaVideoPlayer({
     );
   };
 
-  const retry = async () => {
-    if (retrying) return;
-    setRetrying(true);
-    const result = await settlePromise(async () => {
-      await onRetry?.();
-    });
-    if (AsyncResult.isSuccess(result)) {
-      setPlaybackSource(null);
-      setFailedSrc(null);
-      setLoadAttempt((current) => current + 1);
-    } else {
-      setFailedSrc(src);
-    }
-    setRetrying(false);
-  };
+  if (failed) {
+    const reference = actionsSource?.reference;
+    const webUrl = originalUrl ?? (reference?.kind === "url" ? reference.url : undefined);
+    const reason =
+      src === null ? failureReason : mediaViewFailureReason(src, onRetry !== undefined);
+    const failure = (
+      <MediaLoadFailure
+        kind="video"
+        className={failureClassName}
+        data-markdown-copy={copyMarkdown}
+        location={mediaFailureLocation({
+          checkedPath,
+          reference: reference ?? mediaUrlReference(webUrl ?? ""),
+          name: label,
+        })}
+        detail={mediaFailureMessage(reason, m)}
+        onRetry={
+          canRetryMediaFailure(reason) && (latestSrc !== null || onRetry)
+            ? async () => {
+                await onRetry?.();
+                setPlaybackSource(null);
+                setFailedSrc(null);
+                setLoadAttempt((current) => current + 1);
+              }
+            : undefined
+        }
+        onOpenFile={src === null ? undefined : actionsSource?.onOpenFile}
+        openUrl={webUrl === undefined ? undefined : resolveProtocolRelativeMediaUrl(webUrl)}
+        download={
+          (latestSrc ?? src)?.startsWith("blob:") ? (
+            <OpenMediaLink size="xs" src={latestSrc ?? src} fileName={label} />
+          ) : null
+        }
+      />
+    );
+    return actionsSource ? (
+      <MediaActions source={actionsSource} showTooltip={false}>
+        {failure}
+      </MediaActions>
+    ) : (
+      failure
+    );
+  }
 
   const player = (
     <span
@@ -138,34 +178,7 @@ export function MediaVideoPlayer({
       style={style}
       data-markdown-copy={copyMarkdown}
     >
-      {failed && !onOpen ? (
-        <span
-          role="alert"
-          className={cn(
-            "flex aspect-video max-h-full w-full flex-col items-center justify-center gap-3 rounded-lg border border-border/40 bg-muted/40 p-4 text-center text-sm text-muted-foreground",
-            stateClassName,
-          )}
-        >
-          <span data-thread-find-ignore className="inline-flex items-center gap-1.5">
-            <TriangleAlertIcon aria-hidden className="size-3.5 shrink-0" />
-            {[gt`Video unavailable`, label, unavailableDetail].filter(Boolean).join(" · ")}
-          </span>
-          <span className="flex flex-wrap items-center justify-center gap-2">
-            {latestSrc !== null || onRetry ? (
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={retrying}
-                onClick={() => void retry()}
-              >
-                <RotateCwIcon />
-                {retrying ? gt`Retrying…` : gt`Retry video`}
-              </Button>
-            ) : null}
-            <OpenMediaLink originalUrl={originalUrl} src={latestSrc ?? src} fileName={label} />
-          </span>
-        </span>
-      ) : src !== null && !failed ? (
+      {src !== null ? (
         <video
           key={loadAttempt}
           ref={attachVideo}
@@ -202,7 +215,7 @@ export function MediaVideoPlayer({
       ) : (
         <span
           role="status"
-          aria-label={failed ? gt`Video preview unavailable` : gt`Loading video`}
+          aria-label={gt`Loading video`}
           className={cn("block aspect-video w-full rounded-lg bg-muted/60", stateClassName)}
           style={style}
         />

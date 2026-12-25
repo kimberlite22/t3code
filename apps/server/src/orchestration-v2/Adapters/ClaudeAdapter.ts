@@ -5878,6 +5878,8 @@ interface ActiveClaudeTurnContext {
   // Set while this turn's latest compaction status reports a failure, with
   // Claude's error text when it sent one.
   compactionFailure: { readonly message: string | undefined } | null;
+  // Claude can refuse a /compact without ever reporting that one started.
+  compactionReported: boolean;
   // The title a `session_title_changed` frame reported; a `/rename` result applies it to the thread.
   nativeSessionTitle: string | null;
   // Steers end segments whose usage is excluded from the final result; bill them too, oldest first.
@@ -13230,6 +13232,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             if (message.subtype === "status" && context.compaction?.status === "running") return;
             // Native compaction owns this turn, even if it finishes before the watcher catches up.
             yield* Deferred.succeed(context.canPrepareCompaction, false);
+            context.compactionReported = true;
             const now = yield* DateTime.now;
             const nativeItemId = message.uuid;
             const compaction =
@@ -14364,6 +14367,45 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 });
               }
               return;
+            }
+            if (
+              status === "completed" &&
+              message.subtype === "success" &&
+              message.local_command === "compact" &&
+              !context.compactionReported
+            ) {
+              const nativeItemId = `compact-refused:${message.uuid}`;
+              const reason = context.compactionFailure?.message ?? message.result.trim();
+              yield* emitProviderEvent({
+                type: "turn_item.updated",
+                driver: CLAUDE_PROVIDER,
+                turnItem: {
+                  id: idAllocator.derive.turnItemFromProviderItem({
+                    driver: CLAUDE_PROVIDER,
+                    nativeItemId,
+                  }),
+                  threadId: context.input.threadId,
+                  runId: context.input.runId,
+                  nodeId: context.input.rootNodeId,
+                  providerThreadId: context.input.providerThread.id,
+                  providerTurnId: context.providerTurnId,
+                  nativeItemRef: {
+                    driver: CLAUDE_PROVIDER,
+                    nativeId: nativeItemId,
+                    strength: "weak",
+                  },
+                  parentItemId: null,
+                  ordinal: yield* resolveItemOrdinal(context, nativeItemId),
+                  type: "compaction",
+                  driver: CLAUDE_PROVIDER,
+                  status: "failed",
+                  title: "Context compaction failed",
+                  ...(reason === "" ? {} : { summary: reason }),
+                  startedAt: completedAt,
+                  completedAt,
+                  updatedAt: completedAt,
+                },
+              });
             }
             const preInitFailure =
               status === "failed" && message.num_turns === 0 && claudeQueryLeftNoSession(liveQuery);
@@ -16232,6 +16274,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               rateLimitResetTimes: new Map(),
               latestAssistantRateLimit: null,
               compactionFailure: null,
+              compactionReported: false,
               nativeSessionTitle: null,
               steeredSegmentUsage: [],
               steersClosed: false,

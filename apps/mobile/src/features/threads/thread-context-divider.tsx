@@ -1,3 +1,4 @@
+import type { ThreadFeedCompactionFailure } from "@t3tools/client-runtime/work-log/thread-feed";
 import { useGT } from "gt-react-native";
 import type { ReactNode } from "react";
 import { Pressable, View, type ColorValue } from "react-native";
@@ -47,6 +48,48 @@ export function ThreadContextDivider(props: {
         {props.children}
       </View>
       <View className="h-px min-w-4 flex-1 bg-separator" />
+    </View>
+  );
+}
+
+/** A compaction that did not happen, with its reason and a way to run it again. */
+export function ThreadCompactionFailure(props: {
+  failure: ThreadFeedCompactionFailure;
+  iconColor: ColorValue;
+  onRetry?: (() => void) | undefined;
+}) {
+  const gt = useGT();
+  return (
+    <View className="mb-3 gap-1 px-1 py-1">
+      <View className="flex-row items-start gap-1.5">
+        <SymbolView
+          name="exclamationmark.circle"
+          size={14}
+          tintColor={props.iconColor}
+          type="monochrome"
+        />
+        <View className="min-w-0 shrink">
+          <Text className="font-t3-medium text-sm text-danger-foreground">
+            {props.failure.title}
+          </Text>
+          {props.failure.reason ? (
+            <Text selectable className="text-sm text-foreground">
+              {props.failure.reason}
+            </Text>
+          ) : null}
+        </View>
+      </View>
+      {props.onRetry ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={props.onRetry}
+          className="min-h-11 justify-center self-start pl-5 pr-4 active:opacity-70"
+        >
+          <Text className="font-t3-medium text-sm text-foreground underline">
+            {gt`Compact again`}
+          </Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }

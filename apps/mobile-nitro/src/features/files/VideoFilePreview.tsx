@@ -9,6 +9,7 @@ import type { DetailRoutes } from "../../routes.ts";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
+import { MediaLoadFailure } from "../../ui/MediaLoadFailure.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useFloatingBottom } from "../../ui/bottomInsets.ts";
@@ -331,29 +332,16 @@ export function VideoFilePreview(props: {
       <MaybeMediaMenu url={props.url} media={props.media}>
         <View layout={{ width: "100%" }}>
           {error !== null ? (
-            <View
-              layout={{
-                minHeight: 140,
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 10,
-                padding: 16,
+            <MediaLoadFailure
+              kind="video"
+              location={props.media?.name}
+              reason="undecodable"
+              detail={error}
+              onRetry={() => {
+                setError(null);
+                setAttempt((value) => value + 1);
               }}
-              style={{ background: theme.subtle, cornerRadius: radius }}
-            >
-              <Text fontSize={14} color={theme.muted} textAlign="center" numberOfLines={0}>
-                {error}
-              </Text>
-              <Button
-                label={m(msg("Try again"))}
-                tone="secondary"
-                compact
-                onPress={() => {
-                  setError(null);
-                  setAttempt((value) => value + 1);
-                }}
-              />
-            </View>
+            />
           ) : (
             <View
               layout={{ width: "100%", height, overflow: "hidden" }}

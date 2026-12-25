@@ -1,4 +1,9 @@
-import { useGT } from "gt-react-native";
+import {
+  canRetryMediaFailure,
+  mediaFailureLocation,
+  mediaFailureMessage,
+} from "@t3tools/client-runtime/media-failure";
+import { useMessages } from "gt-react-native";
 import { createContext, useContext } from "react";
 import { MediaVideoPlayer } from "../../components/MediaVideoPlayer";
 import { useAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
@@ -20,7 +25,7 @@ export function ThreadMarkdownVideo(props: {
   readonly onPlaybackStart?: () => void;
   readonly borderRadius?: number;
 }) {
-  const gt = useGT();
+  const m = useMessages();
   const { source } = props;
   const feedVisible = useContext(ThreadMediaVisibleContext);
   const visible = props.thumbnailVisible ?? feedVisible;
@@ -33,6 +38,7 @@ export function ThreadMarkdownVideo(props: {
     "environmentId" in source ? source.environmentId : null,
     "resource" in source ? source.resource : null,
   );
+  const failure = asset._tag === "Failure" ? asset : undefined;
   const uri = mediaVideoPreviewUri(source, asset._tag === "Success" ? asset.url : null);
   return (
     <MediaVideoPlayer
@@ -49,11 +55,13 @@ export function ThreadMarkdownVideo(props: {
       visible={visible}
       onPlaybackStart={props.onPlaybackStart}
       unavailable={"resource" in source && asset._tag === "Failure"}
-      unavailableDetail={
-        asset._tag === "Failure" && asset.reason === "missing-file-access"
-          ? gt`This connection cannot read host files. Pair again with a new link to view it.`
-          : undefined
-      }
+      unavailableDetail={failure ? mediaFailureMessage(failure.reason, m) : undefined}
+      location={mediaFailureLocation({
+        checkedPath: failure?.checkedPath,
+        reference: source.actionsSource?.reference,
+        name: source.name,
+      })}
+      onRetryUnavailable={canRetryMediaFailure(failure?.reason) ? refreshAssetUrl : undefined}
       actionsSource={source.actionsSource}
       borderRadius={props.borderRadius}
     />

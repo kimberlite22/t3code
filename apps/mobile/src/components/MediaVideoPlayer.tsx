@@ -1,7 +1,8 @@
 import { useEvent } from "expo";
 import { useVideoPlayer, VideoView } from "expo-video";
 import { useIsFocused } from "@react-navigation/native";
-import { T, useGT } from "gt-react-native";
+import { mediaFailureMessage, mediaViewFailureReason } from "@t3tools/client-runtime/media-failure";
+import { T, useGT, useMessages } from "gt-react-native";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { Platform, Pressable, View } from "react-native";
 
@@ -15,10 +16,12 @@ import { loadVideoThumbnail } from "../lib/videoThumbnails";
 import { type MediaActionsSource } from "../lib/mediaActionsSource";
 import { useMediaVideoPlayback } from "../lib/useMediaVideoPlayback";
 import { MediaActionsMenu } from "./MediaActionsMenu";
+import { MediaLoadFailure } from "./MediaLoadFailure";
 import { createAudioPlaybackSession } from "../lib/audioSession";
 
 function LoadedMediaVideo(props: {
   readonly uri: string;
+  readonly location: string;
   readonly resolvePlaybackUri?: () => Promise<string | null>;
   readonly playRequested: boolean;
   readonly paused: boolean;
@@ -26,6 +29,7 @@ function LoadedMediaVideo(props: {
   readonly onPlaybackStart?: () => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const [attempt, setAttempt] = useState(0);
   // Expo's Android player also reports completed playback as idle.
   const [loadState, setLoadState] = useState<"pending" | "complete" | "error">("pending");
@@ -117,6 +121,15 @@ function LoadedMediaVideo(props: {
           <AppText className="text-center text-sm text-white/80">
             <T>Video unavailable</T>
           </AppText>
+          <AppText className="text-center text-sm text-white/80">
+            {mediaFailureMessage(
+              mediaViewFailureReason(props.uri, props.resolvePlaybackUri !== undefined),
+              m,
+            )}
+          </AppText>
+          <AppText selectable className="text-center text-sm text-white/80">
+            {props.location}
+          </AppText>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={gt`Retry video`}
@@ -146,6 +159,9 @@ interface MediaVideoPlayerProps {
   readonly visible?: boolean;
   readonly unavailable?: boolean;
   readonly unavailableDetail?: string | undefined;
+  /** The path or address a failure names; the video's name when absent. */
+  readonly location?: string | undefined;
+  readonly onRetryUnavailable?: (() => Promise<unknown>) | undefined;
   readonly expanded?: boolean;
   /** Fill the parent and size the frame to the video's shape instead of a fixed 16:9 slot. */
   readonly fitToVideo?: boolean;
@@ -306,6 +322,7 @@ function VideoActionBar(props: {
 
 function MediaVideoPlayerContent(props: MediaVideoPlayerProps) {
   const gt = useGT();
+  const m = useMessages();
   const mediaActions = useMediaActions(props.actionsSource);
   const isFocused = useIsFocused();
   const [playbackUri, setPlaybackUri] = useState<string | null>(props.expanded ? props.uri : null);
@@ -334,6 +351,18 @@ function MediaVideoPlayerContent(props: MediaVideoPlayerProps) {
     });
     return () => controller.abort();
   }, [props.thumbnailKey, sizeSource]);
+  if (props.unavailable && !props.expanded && playbackUri === null) {
+    return (
+      <MediaActionsMenu media={mediaActions}>
+        <MediaLoadFailure
+          kind="video"
+          location={props.location ?? props.name}
+          detail={props.unavailableDetail ?? mediaFailureMessage(undefined, m)}
+          onRetry={props.onRetryUnavailable}
+        />
+      </MediaActionsMenu>
+    );
+  }
   const fittedFrame =
     props.fitToVideo && videoSize && bounds ? fitVideoFrame(videoSize, bounds, 480) : null;
 
@@ -351,6 +380,7 @@ function MediaVideoPlayerContent(props: MediaVideoPlayerProps) {
       {playbackUri ? (
         <LoadedMediaVideo
           uri={props.uri ?? playbackUri}
+          location={props.location ?? props.name}
           resolvePlaybackUri={props.resolvePlaybackUri}
           playRequested={!props.expanded || props.autoPlay === true}
           paused={(props.paused ?? false) || mediaActions.sharing}
