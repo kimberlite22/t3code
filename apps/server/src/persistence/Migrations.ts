@@ -644,9 +644,7 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
   `;
   const forkState =
-    throughId === undefined
-      ? yield* checkForkMigrations()
-      : { latest: FORK_BUILD_MIGRATION_HEAD };
+    throughId === undefined ? yield* checkForkMigrations() : { latest: FORK_BUILD_MIGRATION_HEAD };
   if (tables.length === 0) {
     return { latest: 0, preview: false, legacyFork: false, latestFork: forkState.latest };
   }
