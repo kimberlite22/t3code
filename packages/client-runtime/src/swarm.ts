@@ -223,6 +223,48 @@ export function swarmSnippet(text: string): string {
   return line(withoutBlocks(opening)) || line(opening);
 }
 
+/** SwarmEngine's pending sequence identifies the post that woke this thread, even when
+ * SwarmBoard.wakeText includes older context or later posts addressed to someone else. */
+export function swarmWakePreview(message: {
+  readonly id: string;
+  readonly createdBy?: string;
+  readonly creationSource?: string;
+  readonly text: string;
+}) {
+  if (
+    message.createdBy !== "agent" ||
+    message.creationSource !== "mcp" ||
+    !message.id.startsWith("swarm:")
+  )
+    return null;
+  const key = /^swarm:(.+):([a-z0-9_-]+):(\d+):\d+:(\d+)$/.exec(message.id);
+  if (!key) return null;
+  const [, id, recipient, pending, offset] = key;
+  const header = `Swarm ${id} for @${recipient}\n`;
+  if (!message.text.startsWith(header)) return null;
+  const body = message.text
+    .slice(header.length)
+    .replace(/\nRead the remaining messages with swarm_read afterSeq=\d+\.$/, "");
+  const posts = Array.from(body.matchAll(/^#(\d+) ([a-z0-9_-]+) \((message|system|error)\) /gm));
+  const post = posts.find((row) => row[1] === pending) ?? posts.at(-1);
+  if (!post && offset === "0") return null;
+  const end = post && posts[posts.indexOf(post) + 1]?.index;
+  const text = post ? body.slice(post.index + post[0].length, end) : body;
+  const content = text.replace(/ \[\{"(?:commit|pr|image)":.*\}\]\s*$/, "").trim();
+  const mention = `@${recipient} `;
+  const summary =
+    swarmSnippet(content.startsWith(mention) ? content.slice(mention.length) : content) ||
+    swarmSnippet(text);
+  if (!summary) return null;
+  const author = post?.[2];
+  const label = author && author !== recipient ? `@${author} → @${recipient}` : `@${recipient}`;
+  return {
+    label: posts.length > 1 ? `${label} +${posts.length - 1}` : label,
+    summary,
+    error: post?.[3] === "error",
+  };
+}
+
 /** What an agent is there for: the opening sentence of its brief, without "You are the". */
 export function swarmJob(brief: string): string {
   const opening = brief.split("\n").find((line) => line.trim() !== "") ?? "";

@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { swarmWakePreview } from "@t3tools/client-runtime/swarm";
 import {
   linkPastedSecretReferences,
   secretRequestPrivacyNote,
@@ -1754,6 +1755,7 @@ const selectShellTitle = (shell: { readonly title: string } | null) =>
 
 /** Messages from other agents fold to one line so the user's own messages stay easy to find. */
 function AgentMessageFoldHeader(props: {
+  readonly wake: ReturnType<typeof swarmWakePreview>;
   readonly environmentId: EnvironmentId;
   readonly senderThreadId?: ThreadId;
   /** A linked environment's sender title, for when this client cannot reach it. */
@@ -1768,38 +1770,60 @@ function AgentMessageFoldHeader(props: {
     selectShellTitle,
   );
   const gt = useGT();
-  const label = senderShellTitle || props.senderTitle?.trim() || gt`Agent`;
+  const label = props.wake?.label || senderShellTitle || props.senderTitle?.trim() || gt`Agent`;
+  const summary = props.wake?.summary ?? props.summary;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={gt`${{ label }}: ${{ summary: props.summary }}`}
+      accessibilityLabel={gt`${{ label }}: ${{ summary }}`}
       accessibilityHint={
         props.expanded ? gt`Double tap to hide the message.` : gt`Double tap to show the message.`
       }
       accessibilityState={{ expanded: props.expanded }}
       hitSlop={4}
-      className="min-h-10 flex-row items-center gap-1.5 px-3.5 py-2"
+      className={cn("min-h-10 flex-row items-center gap-1.5 py-2", !props.wake && "px-3.5")}
       onPress={() => {
         void Haptics.selectionAsync();
         props.onToggle();
       }}
     >
       <SymbolView
-        name="bubble.left.and.bubble.right"
+        name={
+          props.wake
+            ? props.wake.error
+              ? "exclamationmark.triangle"
+              : "person.2"
+            : "bubble.left.and.bubble.right"
+        }
         size={14}
         weight="medium"
-        tintColorClassName="accent-user-bubble-foreground-muted"
+        tintColorClassName={
+          props.wake ? "accent-foreground-muted" : "accent-user-bubble-foreground-muted"
+        }
         type="monochrome"
       />
-      <Text
-        numberOfLines={1}
-        className="max-w-[50%] shrink-0 font-t3-medium text-sm text-user-bubble-foreground-muted"
-      >
-        {label}
-      </Text>
-      <Text numberOfLines={1} className="min-w-0 shrink text-sm text-user-bubble-foreground">
-        {props.summary}
-      </Text>
+      {props.wake ? (
+        <View className="min-w-0 flex-1">
+          <Text numberOfLines={1} className="font-t3-medium text-sm text-foreground">
+            {label}
+          </Text>
+          <Text numberOfLines={1} className="text-sm text-foreground-muted">
+            {summary}
+          </Text>
+        </View>
+      ) : (
+        <>
+          <Text
+            numberOfLines={1}
+            className="max-w-[50%] shrink-0 font-t3-medium text-sm text-user-bubble-foreground-muted"
+          >
+            {label}
+          </Text>
+          <Text numberOfLines={1} className="min-w-0 shrink text-sm text-user-bubble-foreground">
+            {summary}
+          </Text>
+        </>
+      )}
       <ThreadDisclosureChevron
         expanded={props.expanded}
         collapsedDirection="down"
@@ -2708,6 +2732,7 @@ function renderFeedEntry(
       const enterAnimated = isFreshTimestamp(message.createdAt);
       const bubbleContentMaxWidth = props.userBubbleMaxWidth - USER_BUBBLE_HORIZONTAL_PADDING * 2;
       const foldRowId = presentation.attribution === "agent" ? `agent:${message.id}` : null;
+      const wake = foldRowId ? swarmWakePreview(message) : null;
       // A linked environment's agent sent it from a thread there.
       const senderRef =
         message.linkedSender ??
@@ -2825,11 +2850,11 @@ function renderFeedEntry(
           ) : null}
           {hasBubble ? (
             <View
-              className="min-w-0 rounded-[20px]"
+              className={wake ? "min-w-0 self-stretch" : "min-w-0 rounded-[20px]"}
               style={{
-                backgroundColor: voiceOnly ? undefined : userBubbleColor,
-                maxWidth: props.duoColumns ? "85%" : props.userBubbleMaxWidth,
-                ...(!bubbleBodyVisible
+                backgroundColor: voiceOnly || wake ? undefined : userBubbleColor,
+                maxWidth: wake ? undefined : props.duoColumns ? "85%" : props.userBubbleMaxWidth,
+                ...(!bubbleBodyVisible || wake
                   ? null
                   : hasReviewCommentContext
                     ? { width: props.reviewCommentBubbleWidth }
@@ -2841,6 +2866,7 @@ function renderFeedEntry(
               {presentation.attribution === "guest" ? <GuestBubbleTint /> : null}
               {foldRowId !== null ? (
                 <AgentMessageFoldHeader
+                  wake={wake}
                   environmentId={senderRef?.environmentId ?? props.environmentId}
                   senderThreadId={senderRef?.threadId}
                   {...(message.linkedSender ? { senderTitle: message.linkedSender.title } : {})}
@@ -2855,7 +2881,11 @@ function renderFeedEntry(
                   iconSubtleColor={iconSubtleColor}
                 />
               ) : null}
-              {bubbleBodyVisible ? (
+              {wake && foldExpanded ? (
+                <Text selectable className="pl-5 text-sm text-foreground">
+                  {message.text}
+                </Text>
+              ) : bubbleBodyVisible ? (
                 <View
                   className={
                     voiceOnly ? "gap-2" : cn("gap-2 px-3.5 pb-2.5", foldRowId === null && "pt-2.5")

@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { swarmWakePreview } from "@t3tools/client-runtime/swarm";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
@@ -314,7 +315,7 @@ const USER_BUBBLE_LAYOUT = {
 } as const;
 const AUTOMATION_BUBBLE_COLLAPSED_LAYOUT = { maxWidth: "100%" } as const;
 const AUTOMATION_BUBBLE_EXPANDED_LAYOUT = { alignSelf: "stretch" } as const;
-const AUTOMATION_HEADER_LAYOUT = {
+const FOLDED_MESSAGE_HEADER_LAYOUT = {
   minHeight: 40,
   flexDirection: "row",
   alignItems: "center",
@@ -324,7 +325,7 @@ const AUTOMATION_HEADER_LAYOUT = {
   paddingTop: 8,
   paddingBottom: 8,
 } as const;
-const AUTOMATION_BODY_LAYOUT = {
+const FOLDED_MESSAGE_BODY_LAYOUT = {
   gap: 8,
   paddingLeft: 14,
   paddingRight: 14,
@@ -467,8 +468,8 @@ export const CopyButton = memo(function CopyButton(props: {
   );
 });
 
-export function automationRowId(messageId: string): string {
-  return `automation:${messageId}`;
+export function foldedMessageRowId(messageId: string): string {
+  return `message:${messageId}`;
 }
 
 export function isAutomationMessage(
@@ -617,7 +618,7 @@ const AutomationMessage = memo(function AutomationMessage(props: {
   const summary = (taskTitle ?? text.split(/\r?\n/, 1)[0] ?? "").normalize("NFC");
   const hasBody =
     text.length > 0 || attachments.length > 0 || citations.length > 0 || body.quotes.length > 0;
-  const rowId = automationRowId(message.id);
+  const rowId = foldedMessageRowId(message.id);
   const scheduledTaskId = presentation.scheduledTaskId;
 
   return (
@@ -635,7 +636,7 @@ const AutomationMessage = memo(function AutomationMessage(props: {
           }
           style={styles.userBubble}
         >
-          <Pressable onPress={() => toggleRow(rowId)} layout={AUTOMATION_HEADER_LAYOUT}>
+          <Pressable onPress={() => toggleRow(rowId)} layout={FOLDED_MESSAGE_HEADER_LAYOUT}>
             <Icon name="calendar.badge.clock" size={14} color={theme.userBubbleForegroundMuted} />
             <Text
               fontSize={14}
@@ -663,7 +664,7 @@ const AutomationMessage = memo(function AutomationMessage(props: {
             <Chevron expanded={props.expanded} collapsed="down" size={11} />
           </Pressable>
           {props.expanded && hasBody ? (
-            <View layout={AUTOMATION_BODY_LAYOUT}>
+            <View layout={FOLDED_MESSAGE_BODY_LAYOUT}>
               <UserMessageBubbleContent
                 threadRef={threadRef}
                 citations={citations}
@@ -704,11 +705,12 @@ const AutomationMessage = memo(function AutomationMessage(props: {
 
 const UserMessage = memo(function UserMessage(props: {
   readonly entry: Extract<TimelineRow["entry"], { type: "message" }>;
+  readonly expanded: boolean;
 }) {
   const theme = useTheme();
   const styles = getTimelineThemeStyles(theme);
   const m = useMessages();
-  const { threadRef } = useActions();
+  const { threadRef, toggleRow } = useActions();
   const { message } = props.entry;
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   // The column right of USER_OUTER_LAYOUT's 56 pt inset.
@@ -727,6 +729,49 @@ const UserMessage = memo(function UserMessage(props: {
       ? message.projectedItem.item.modelSwitch
       : undefined;
   const presentation = resolveUserMessagePresentation(message);
+  const wake = presentation.attribution === "agent" ? swarmWakePreview(message) : null;
+  const switchNote = modelSwitch ? (
+    <ThreadModelSwitchDivider environmentId={threadRef.environmentId} modelSwitch={modelSwitch} />
+  ) : null;
+  if (wake) {
+    return (
+      <View>
+        {switchNote}
+        <Pressable
+          onPress={() => toggleRow(foldedMessageRowId(message.id))}
+          layout={FOLDED_MESSAGE_HEADER_LAYOUT}
+        >
+          <Icon
+            name={wake.error ? "exclamationmark.triangle" : "person.2"}
+            size={14}
+            color={theme.muted}
+          />
+          <View layout={FLEX_ONE_MIN_ZERO}>
+            <Text fontSize={14} fontWeight="medium" color={theme.foreground} numberOfLines={1}>
+              {wake.label}
+            </Text>
+            <Text fontSize={14} color={theme.secondary} numberOfLines={1}>
+              {wake.summary}
+            </Text>
+          </View>
+          <Chevron expanded={props.expanded} collapsed="down" size={11} />
+        </Pressable>
+        {props.expanded ? (
+          <View layout={FOLDED_MESSAGE_BODY_LAYOUT}>
+            <Text fontSize={14} color={theme.foreground}>
+              {message.text}
+            </Text>
+            <View layout={USER_META_LAYOUT}>
+              <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
+                {formatMessageTime(message.createdAt)}
+              </Text>
+              <CopyButton text={message.text} />
+            </View>
+          </View>
+        ) : null}
+      </View>
+    );
+  }
   const body = splitUserMessageFileQuotes(
     withSecretNames(
       withoutVoiceReferences(presentation.text, message.context, message.attachments ?? []),
@@ -772,12 +817,7 @@ const UserMessage = memo(function UserMessage(props: {
     bubbleAttachments.every((attachment) => voiceMessageDuration(attachment) !== null);
   return (
     <View>
-      {modelSwitch ? (
-        <ThreadModelSwitchDivider
-          environmentId={threadRef.environmentId}
-          modelSwitch={modelSwitch}
-        />
-      ) : null}
+      {switchNote}
       <View layout={USER_OUTER_LAYOUT}>
         {presentation.attribution === "t3code" ? (
           <Text
@@ -1994,19 +2034,17 @@ export const TimelineEntry = memo(function TimelineEntry(props: { readonly row: 
 function TimelineEntryContent(props: { readonly row: TimelineRow }) {
   const { entry } = props.row;
   switch (entry.type) {
-    case "message":
+    case "message": {
       if (entry.message.role !== "user") {
         return <AssistantMessage entry={entry} showMeta={props.row.showAssistantMeta} />;
       }
-      if (isAutomationMessage(entry.message)) {
-        return (
-          <AutomationMessage
-            entry={entry}
-            expanded={props.row.expandedRowIds.includes(automationRowId(entry.message.id))}
-          />
-        );
-      }
-      return <UserMessage entry={entry} />;
+      const expanded = props.row.expandedRowIds.includes(foldedMessageRowId(entry.message.id));
+      return isAutomationMessage(entry.message) ? (
+        <AutomationMessage entry={entry} expanded={expanded} />
+      ) : (
+        <UserMessage entry={entry} expanded={expanded} />
+      );
+    }
     case "run-fold":
       return (
         <RunFold
