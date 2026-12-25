@@ -323,8 +323,6 @@ export interface EffectOutboxV2Shape {
   readonly clearCancellation: (effectId: string) => Effect.Effect<void>;
   /** Resolves once the effect is neither pending nor running, or right away when it does not exist. */
   readonly awaitSettled: (effectId: string) => Effect.Effect<void, EffectOutboxError>;
-  /** Subscribes to effect ids transitioning to `failed`; returns an unsubscribe function. */
-  readonly onFailed?: (listener: (effectId: string) => void) => () => void;
   readonly reconcileAfterProcessLoss: Effect.Effect<
     { readonly requeued: number; readonly cancelled: number },
     EffectOutboxError
@@ -544,7 +542,6 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       cancellationSignals.set(effectId, created);
       return created;
     };
-    const failedListeners = new Set<(effectId: string) => void>();
 
     const decodeRows = (operation: string, rows: ReadonlyArray<EffectRow>) =>
       Effect.forEach(rows, rowToEffect).pipe(
@@ -745,12 +742,6 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         }
         yield* signalSettled([effectId]);
       }),
-      onFailed: (listener) => {
-        failedListeners.add(listener);
-        return () => {
-          failedListeners.delete(listener);
-        };
-      },
       reconcileAfterProcessLoss: Effect.gen(function* () {
         const now = DateTime.formatIso(yield* DateTime.now);
         const cancelledRows = yield* sql<{ readonly effect_id: string }>`
@@ -994,7 +985,6 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           if (rows.length === 1) {
             cancellationSignals.delete(effectId);
             yield* signalSettled([effectId]);
-            for (const listener of failedListeners) listener(effectId);
             yield* notifyAvailable();
           }
           return rows.length === 1;

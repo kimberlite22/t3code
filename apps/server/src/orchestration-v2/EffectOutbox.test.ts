@@ -1286,38 +1286,4 @@ it.layer(layerTest)("EffectOutboxV2 and EffectWorkerV2", (it) => {
         yield* outbox.succeed({ effectId: reclaimed.id, workerId: "recovery-worker" });
       }),
   );
-
-  it.effect("notifies onFailed listeners only on fail and never on succeed", () =>
-    Effect.gen(function* () {
-      const outbox = yield* EffectOutbox.EffectOutboxV2;
-      const failedIds: Array<string> = [];
-      const unsubscribe = outbox.onFailed?.((id) => {
-        failedIds.push(id);
-      });
-      assert.isDefined(unsubscribe);
-      try {
-        yield* outbox.enqueue([
-          {
-            id: "effect:on-failed-succeed",
-            commandId: CommandId.make("command:on-failed-succeed"),
-            threadId: ThreadId.make("thread:on-failed-succeed"),
-            request: { type: "terminal.cleanup" },
-          },
-          {
-            id: "effect:on-failed-fail",
-            commandId: CommandId.make("command:on-failed-fail"),
-            threadId: ThreadId.make("thread:on-failed-fail"),
-            request: { type: "terminal.cleanup" },
-          },
-        ]);
-        const first = Option.getOrThrow(yield* outbox.claimNext({ workerId: "w1" }));
-        yield* outbox.succeed({ effectId: first.id, workerId: "w1" });
-        const second = Option.getOrThrow(yield* outbox.claimNext({ workerId: "w1" }));
-        yield* outbox.fail({ effectId: second.id, workerId: "w1", error: "boom" });
-        assert.deepEqual(failedIds, [second.id]);
-      } finally {
-        unsubscribe?.();
-      }
-    }),
-  );
 });
