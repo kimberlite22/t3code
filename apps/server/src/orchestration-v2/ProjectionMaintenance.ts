@@ -1,10 +1,13 @@
 import type { ThreadId } from "@t3tools/contracts";
+import { MCP_APP_OUTPUT_KEY, readMcpAppReference } from "@t3tools/shared/mcpApp";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { commandIndicatesFailure, compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
@@ -36,6 +39,7 @@ export interface ProjectionMaintenanceV2Shape {
       readonly deletedEventCount: number;
       readonly deletedReceiptCount: number;
       readonly purgedRowCount: number;
+      readonly trimmedTurnItemCount: number;
       readonly reclaimableBytes: number;
     },
     ProjectionMaintenanceError
@@ -56,6 +60,12 @@ export class ProjectionMaintenanceV2 extends Context.Service<
 
 // Reconnect replay and command-id retries read this tail; older cursors resync from a snapshot.
 const RETAINED_EVENT_HISTORY = Duration.days(1);
+// Trim oversized command and tool outputs on archived or settled threads after this window.
+const OVERSIZED_OUTPUT_RETENTION = Duration.days(14);
+const OVERSIZED_OUTPUT_TRIM_THRESHOLD_BYTES = 16 * 1024;
+const OVERSIZED_OUTPUT_TRIM_PREVIEW_BYTES = 4 * 1024;
+const MAINTENANCE_TRIM_MARKER = "\n[output trimmed during maintenance]";
+const MAINTENANCE_TRIM_MARKER_BYTES = Buffer.byteLength(MAINTENANCE_TRIM_MARKER, "utf8");
 // Small pages bound work on the reader worker and synchronous fallback.
 const PAGE_SIZE = 50;
 const REFERENCE_SCAN_WINDOW = 1000;
@@ -93,6 +103,100 @@ type MetadataRow = {
   readonly last_sequence: number;
   readonly updated_at: string;
 };
+
+function trimUtf8Preview(value: string, maxBytes: number): string {
+  if (value.length <= maxBytes && Buffer.byteLength(value, "utf8") <= maxBytes) return value;
+  const budget = Math.max(0, maxBytes - MAINTENANCE_TRIM_MARKER_BYTES);
+  const prefix = new TextDecoder("utf-8", { ignoreBOM: true }).decode(
+    Buffer.from(value.slice(0, budget), "utf8").subarray(0, budget),
+    { stream: true },
+  );
+  return `${prefix}${MAINTENANCE_TRIM_MARKER}`;
+}
+
+function trimOversizedTurnItemPayload(payloadJson: string): string | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(payloadJson);
+  } catch {
+    return undefined;
+  }
+  if (!Predicate.isObject(parsed) || typeof parsed.type !== "string") return undefined;
+  if (parsed.type === "command_execution") {
+    const output = parsed.output;
+    if (
+      typeof output !== "string" ||
+      Buffer.byteLength(output, "utf8") <= OVERSIZED_OUTPUT_TRIM_THRESHOLD_BYTES
+    ) {
+      return undefined;
+    }
+    const exitCode = typeof parsed.exitCode === "number" ? parsed.exitCode : undefined;
+    const failed =
+      parsed.outputIndicatesFailure === true || commandIndicatesFailure({ output, exitCode });
+    const next = {
+      ...parsed,
+      output: trimUtf8Preview(output, OVERSIZED_OUTPUT_TRIM_PREVIEW_BYTES),
+      ...(failed ? { outputIndicatesFailure: true } : {}),
+    };
+    const nextJson = JSON.stringify(next);
+    return Buffer.byteLength(nextJson, "utf8") < Buffer.byteLength(payloadJson, "utf8")
+      ? nextJson
+      : undefined;
+  }
+  if (parsed.type === "dynamic_tool") {
+    const output = parsed.output;
+    if (output === undefined) return undefined;
+    let serialized: string;
+    try {
+      serialized = typeof output === "string" ? output : (JSON.stringify(output) ?? String(output));
+    } catch {
+      return undefined;
+    }
+    if (Buffer.byteLength(serialized, "utf8") <= OVERSIZED_OUTPUT_TRIM_THRESHOLD_BYTES) {
+      return undefined;
+    }
+    let nextOutput: unknown;
+    if (typeof output === "string") {
+      nextOutput = trimUtf8Preview(output, OVERSIZED_OUTPUT_TRIM_PREVIEW_BYTES);
+    } else if (Predicate.isObject(output) && "result" in output) {
+      const app =
+        MCP_APP_OUTPUT_KEY in output ? readMcpAppReference(output[MCP_APP_OUTPUT_KEY]) : undefined;
+      if (app !== undefined) {
+        const isError =
+          Predicate.isObject(output.result) && typeof output.result.isError === "boolean"
+            ? output.result.isError
+            : undefined;
+        nextOutput = {
+          [MCP_APP_OUTPUT_KEY]: app,
+          result: {
+            content: [
+              {
+                type: "text",
+                text: trimUtf8Preview(serialized, OVERSIZED_OUTPUT_TRIM_PREVIEW_BYTES),
+              },
+            ],
+            ...(isError === undefined ? {} : { isError }),
+          },
+        };
+      }
+    }
+    if (nextOutput === undefined) {
+      const toolName = typeof parsed.toolName === "string" ? parsed.toolName : "";
+      const compact = compactDynamicToolOutput(output, toolName);
+      nextOutput =
+        compact !== undefined &&
+        Buffer.byteLength(JSON.stringify(compact) ?? "", "utf8") <=
+          OVERSIZED_OUTPUT_TRIM_PREVIEW_BYTES
+          ? compact
+          : trimUtf8Preview(serialized, OVERSIZED_OUTPUT_TRIM_PREVIEW_BYTES);
+    }
+    const nextJson = JSON.stringify({ ...parsed, output: nextOutput });
+    return Buffer.byteLength(nextJson, "utf8") < Buffer.byteLength(payloadJson, "utf8")
+      ? nextJson
+      : undefined;
+  }
+  return undefined;
+}
 
 export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlClient> = Layer.effect(
   ProjectionMaintenanceV2,
@@ -809,6 +913,89 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       );
     });
 
+    const trimOversizedTurnItemOutputs = Effect.fnUntraced(function* (
+      cutoffIso: string,
+      betweenPages: Effect.Effect<void>,
+    ) {
+      const threads = yield* sql<{ readonly thread_id: string }>`
+        SELECT thread_id
+        FROM orchestration_v2_projection_threads
+        WHERE deleted_at IS NULL
+          AND updated_at < ${cutoffIso}
+          AND (
+            archived_at IS NOT NULL
+            OR json_extract(payload_json, '$.settledOverride') = 'settled'
+            OR json_extract(payload_json, '$.settledAt') IS NOT NULL
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runs AS run
+            WHERE run.thread_id = orchestration_v2_projection_threads.thread_id
+              AND run.status IN ('queued', 'starting', 'running', 'waiting')
+          )
+        ORDER BY thread_id ASC
+      `.pipe(NodeSqliteClient.readOnly);
+      let trimmedCount = 0;
+      for (const { thread_id: threadId } of threads) {
+        let cursor = 0;
+        for (;;) {
+          const rows = yield* sql<{
+            readonly row_id: number;
+            readonly turn_item_id: string;
+            readonly payload_json: string;
+          }>`
+            SELECT rowid AS row_id, turn_item_id, payload_json
+            FROM orchestration_v2_projection_turn_items
+            WHERE thread_id = ${threadId}
+              AND type IN ('command_execution', 'dynamic_tool')
+              AND status IN ('completed', 'failed', 'cancelled', 'interrupted')
+              AND length(payload_json) > ${OVERSIZED_OUTPUT_TRIM_THRESHOLD_BYTES}
+              AND rowid > ${cursor}
+            ORDER BY rowid ASC
+            LIMIT ${PURGE_BATCH_SIZE}
+          `.pipe(NodeSqliteClient.readOnly);
+          if (rows.length === 0) break;
+          const updates: Array<{
+            readonly turnItemId: string;
+            readonly previousJson: string;
+            readonly nextJson: string;
+          }> = [];
+          for (const row of rows) {
+            const nextJson = trimOversizedTurnItemPayload(row.payload_json);
+            if (nextJson !== undefined) {
+              updates.push({
+                turnItemId: row.turn_item_id,
+                previousJson: row.payload_json,
+                nextJson,
+              });
+            }
+          }
+          yield* Effect.yieldNow;
+          if (updates.length > 0) {
+            trimmedCount += yield* sql.withTransaction(
+              Effect.gen(function* () {
+                let updated = 0;
+                for (const entry of updates) {
+                  yield* sql`
+                    UPDATE orchestration_v2_projection_turn_items
+                    SET payload_json = ${entry.nextJson}
+                    WHERE turn_item_id = ${entry.turnItemId}
+                      AND payload_json = ${entry.previousJson}
+                  `;
+                  updated += yield* readChanges();
+                }
+                return updated;
+              }),
+            );
+            yield* Effect.yieldNow;
+          }
+          yield* betweenPages;
+          if (rows.length < PURGE_BATCH_SIZE) break;
+          cursor = rows.at(-1)?.row_id ?? cursor;
+        }
+      }
+      return trimmedCount;
+    });
+
     const purgeDeletedThread: ProjectionMaintenanceV2Shape["purgeDeletedThread"] = (threadId) =>
       purgeThreads(threadId, Effect.void).pipe(
         Effect.withSpan("ProjectionMaintenance.purgeDeletedThread"),
@@ -880,6 +1067,11 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           yield* writeMetadata(LEGACY_RECEIPTS_THROUGH, legacy.legacyReceiptsThrough, now);
         }
 
+        const trimmedTurnItemCount = yield* trimOversizedTurnItemOutputs(
+          DateTime.formatIso(DateTime.subtractDuration(now, OVERSIZED_OUTPUT_RETENTION)),
+          offline ? Effect.void : betweenPages,
+        );
+
         const freelistRows = yield* sql<{ readonly freelist_count: number }>`PRAGMA freelist_count`;
         const pageSizeRows = yield* sql<{ readonly page_size: number }>`PRAGMA page_size`;
         const reclaimableBytes =
@@ -889,6 +1081,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           deletedEventCount,
           deletedReceiptCount: legacy.deletedReceiptCount,
           purgedRowCount,
+          trimmedTurnItemCount,
           reclaimableBytes,
         };
       },

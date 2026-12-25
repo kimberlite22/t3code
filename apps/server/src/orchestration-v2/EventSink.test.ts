@@ -746,6 +746,80 @@ describe("EventSinkV2 batching and isolation", () => {
               WHERE projection_name = 'thread-projections'`,
             [{ last_sequence: before + 1 }],
           );
+
+          // Consecutive streaming turn-item progress updates for the same item coalesce before SQLite.
+          const itemId = TurnItemId.make("item:coalesce");
+          const commandEvent = (
+            suffix: string,
+            status: "running" | "completed",
+            output: string,
+          ): OrchestrationV2DomainEvent =>
+            turnItemUpdatedEvent(`cmd:${suffix}`, {
+              id: itemId,
+              threadId: threads[0]!.id,
+              runId: null,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status,
+              title: "build",
+              input: "npm test",
+              output,
+              startedAt: now,
+              completedAt: status === "completed" ? now : null,
+              updatedAt: now,
+              type: "command_execution",
+            });
+          const seqBeforeCoalesce = yield* sink.latestSequence();
+          const lock2Acquired = yield* Deferred.make<void>();
+          const lock2Release = yield* Deferred.make<void>();
+          const lock2 = yield* sql
+            .withTransaction(
+              Deferred.succeed(lock2Acquired, undefined).pipe(
+                Effect.andThen(Deferred.await(lock2Release)),
+              ),
+            )
+            .pipe(Effect.forkScoped({ startImmediately: true }));
+          yield* Deferred.await(lock2Acquired);
+
+          atomicBatches.length = 0;
+          const cmdWrites = yield* Effect.forEach(
+            [
+              commandEvent("1", "running", "line 1"),
+              commandEvent("2", "running", "line 1\nline 2"),
+              commandEvent("3", "completed", "line 1\nline 2\ndone"),
+            ],
+            (event) =>
+              sink.write({ events: [event] }).pipe(Effect.forkScoped({ startImmediately: true })),
+          );
+          yield* TestClock.adjust(0);
+          yield* Deferred.succeed(lock2Release, undefined);
+          yield* Fiber.join(lock2);
+          const [res1, res2, res3] = yield* Effect.forEach(cmdWrites, Fiber.join);
+
+          assert.deepEqual(res1, []);
+          assert.deepEqual(res2, []);
+          assert.lengthOf(res3!, 1);
+          assert.equal(res3![0]!.event.id, EventId.make("cmd:3"));
+          assert.equal(yield* sink.latestSequence(), seqBeforeCoalesce + 1);
+          assert.deepEqual(
+            atomicBatches.map((params) =>
+              ["cmd:1", "cmd:2", "cmd:3"].filter((id) => params.has(id)),
+            ),
+            [["cmd:3"]],
+          );
+          const storedItem = yield* projections.getTurnItem({
+            threadId: threads[0]!.id,
+            itemId,
+          });
+          assert.equal(storedItem?.type, "command_execution");
+          if (storedItem?.type === "command_execution") {
+            assert.equal(storedItem.status, "completed");
+            assert.equal(storedItem.output, "line 1\nline 2\ndone");
+          }
         }).pipe(Effect.provide(EventSink.layer.pipe(Layer.provideMerge(stores))));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
@@ -2003,6 +2077,10 @@ describe("EventSinkV2 commit ordering and interruption consistency", () => {
               Effect.forkScoped,
             );
           yield* Effect.yieldNow;
+          // While firstWrite pauses in publish and secondWrite waits for publishLane,
+          // neither holds the SQLite write lock, so an independent DB transaction proceeds.
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql.withTransaction(sql`SELECT 1`);
           const interrupted =
             mode === "cancel-provider-batch"
               ? yield* Fiber.interrupt(firstWrite).pipe(

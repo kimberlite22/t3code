@@ -169,12 +169,32 @@ it.effect.each([false, true])("batches worker results without losing rows (reade
           assert.deepEqual(empty, []);
           assert.deepEqual(last, narrowRows);
           const large = "x".repeat(70_000);
-          const lengths = yield* sql.batch([
-            sql`SELECT length(${large}) AS size`,
-            sql`SELECT 1 WHERE 0`,
-            sql`SELECT length(${large + "!"}) AS size`,
-          ]);
-          assert.deepEqual(lengths, [[{ size: 70_000 }], [], [{ size: 70_001 }]]);
+          const writerPost = vi.spyOn(worker, "postMessage");
+          try {
+            const lengths = yield* sql.batch([
+              sql`SELECT length(${large}) AS size`,
+              sql`SELECT 1 WHERE 0`,
+              sql`SELECT length(${large + "!"}) AS size`,
+            ]);
+            assert.deepEqual(lengths, [[{ size: 70_000 }], [], [{ size: 70_001 }]]);
+            // Total binding bytes are well under 4 MiB, so both >64 KiB statements share one worker round-trip and stay cached.
+            assert.equal(writerPost.mock.calls.length, 1);
+            const sentBatch = writerPost.mock.calls[0]?.[0]?.batch as
+              | ReadonlyArray<{ readonly cached: boolean }>
+              | undefined;
+            assert.deepEqual(
+              sentBatch?.map((entry) => entry.cached),
+              [true, true, true],
+            );
+          } finally {
+            writerPost.mockRestore();
+          }
+          const writerCache = yield* sql<{ readonly cache_size: number }>`PRAGMA cache_size`;
+          assert.equal(writerCache[0]?.cache_size, -65_536);
+          const readerCache = yield* sql<{ readonly cache_size: number }>`PRAGMA cache_size`.pipe(
+            SqliteClient.readOnly,
+          );
+          assert.equal(readerCache[0]?.cache_size, -16_384);
         }
       }).pipe(Effect.ensuring(Effect.sync(() => worker.off("message", record))));
     }).pipe(
