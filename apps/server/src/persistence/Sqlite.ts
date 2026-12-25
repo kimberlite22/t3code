@@ -7,6 +7,7 @@ import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 import { FORK_BUILD_MIGRATION_HEAD } from "./ForkMigrations.ts";
@@ -23,6 +24,8 @@ import * as ServerConfig from "../config.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 
 const WAL_SIZE_LIMIT_BYTES = 128 * 1024 * 1024;
+const WRITER_CACHE_SIZE_KIB = -65_536;
+const MMAP_SIZE_BYTES = 268_435_456;
 
 export const SqliteClientLayer = Context.Reference<typeof NodeSqliteClient.layer>(
   "t3/persistence/Sqlite/SqliteClientLayer",
@@ -93,8 +96,15 @@ const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
       // FULL fsyncs every event commit; NORMAL syncs only at WAL checkpoints.
       // App crashes lose nothing; OS crashes or power loss can roll back post-checkpoint commits without corruption.
       yield* sql`PRAGMA synchronous = NORMAL;`;
-      // macOS fsync misses drive caches; F_FULLFSYNC flushes them at checkpoints and is ignored elsewhere.
-      yield* sql`PRAGMA checkpoint_fullfsync = ON;`;
+      const platform = yield* HostProcess.Platform;
+      if (platform === "darwin") {
+        // macOS fsync misses drive caches; F_FULLFSYNC flushes them at checkpoints.
+        yield* sql`PRAGMA checkpoint_fullfsync = ON;`;
+      } else {
+        yield* sql`PRAGMA checkpoint_fullfsync = OFF;`;
+      }
+      yield* sql.unsafe(`PRAGMA cache_size = ${WRITER_CACHE_SIZE_KIB};`);
+      yield* sql.unsafe(`PRAGMA mmap_size = ${MMAP_SIZE_BYTES};`).pipe(Effect.ignore);
       // PASSIVE checkpoints retain peak WAL size until the last connection closes.
       yield* sql.unsafe(`PRAGMA journal_size_limit = ${WAL_SIZE_LIMIT_BYTES};`);
       if (

@@ -26,6 +26,7 @@ import * as Client from "effect/sql/SqlClient";
 import type { Borrower, Connection } from "effect/sql/SqlConnection";
 import { SqlError, classifySqliteError } from "effect/sql/SqlError";
 import * as Statement from "effect/sql/Statement";
+import * as HostProcess from "./HostProcess.ts";
 
 const ATTR_DB_SYSTEM_NAME = "db.system.name";
 
@@ -155,8 +156,13 @@ const classifyError = (cause: unknown, message: string, operation: string) => {
   return classifySqliteError(cause, { message, operation });
 };
 
-// SQLite retains text/blob bindings until rebind or finalization; node:sqlite cannot clear them.
-const LARGE_BINDING_SIZE = 64 * 1024;
+const WRITER_CACHE_SIZE_KIB = -65_536;
+const READER_CACHE_SIZE_KIB = -16_384;
+const MMAP_SIZE_BYTES = 268_435_456;
+// Split non-atomic worker batches only when cumulative binding bytes exceed 4 MiB.
+const MAX_BATCH_POST_MESSAGE_BYTES = 4 * 1024 * 1024;
+
+type ResettableStatement = NodeSqlite.StatementSync & { readonly reset?: () => void };
 
 const isBlob = (value: unknown): value is ArrayBufferView | ArrayBufferLike =>
   ArrayBuffer.isView(value) || NodeUtil.types.isAnyArrayBuffer(value);
@@ -168,7 +174,7 @@ const bindingSize = (value: unknown): number => {
   return isBlob(value) ? value.byteLength : 0;
 };
 
-const hasLargeBinding = (params: ReadonlyArray<unknown>): boolean => {
+const paramsByteSize = (params: ReadonlyArray<unknown>): number => {
   try {
     let size = 0;
     for (const param of params) {
@@ -180,16 +186,16 @@ const hasLargeBinding = (params: ReadonlyArray<unknown>): boolean => {
         // Named parameters may be callable objects; read data properties only to avoid invoking getters twice.
         for (const property of Object.values(Object.getOwnPropertyDescriptors(param))) {
           if (!property.enumerable) continue;
-          if (!("value" in property)) return true;
+          if (!("value" in property)) return MAX_BATCH_POST_MESSAGE_BYTES;
           size += bindingSize(property.value);
         }
       } else {
         size += bindingSize(param);
       }
     }
-    return size > LARGE_BINDING_SIZE;
+    return size;
   } catch {
-    return true;
+    return MAX_BATCH_POST_MESSAGE_BYTES;
   }
 };
 
@@ -218,6 +224,10 @@ try {
     allowExtension: workerData.allowExtension,
   });
   next.exec("PRAGMA busy_timeout = 5000;");
+  next.exec("PRAGMA cache_size = " + workerData.cacheSizeKib + ";");
+  try {
+    next.exec("PRAGMA mmap_size = " + workerData.mmapSizeBytes + ";");
+  } catch {}
   // Reads the header, so a file that is not a database fails here rather than on first use.
   const mode = String(next.prepare("PRAGMA journal_mode").get().journal_mode).toLowerCase();
   // Without WAL a reader's shared lock blocks the writer's commits, so refuse.
@@ -276,6 +286,7 @@ parentPort.on("message", (request) => {
         // A discarded result is read as BigInt: see the same line in the in-process client.
         statement.setReadBigInts(!raw || safeIntegers);
         const result = statement.run(...query.params);
+        if (typeof statement.reset === "function") statement.reset();
         if (raw) rows = result;
         counts?.push(0);
         continue;
@@ -308,6 +319,7 @@ parentPort.on("message", (request) => {
         count++;
         bytes += rowBytes;
       }
+      if (typeof statement.reset === "function") statement.reset();
       counts?.push(count);
     }
     if (pendingBatch) Atomics.wait(received, 0, 0);
@@ -490,6 +502,8 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
         requireWal: options.role === "reader",
         allowExtension: false,
         prepareCacheSize: 200,
+        cacheSizeKib: options.role === "reader" ? READER_CACHE_SIZE_KIB : WRITER_CACHE_SIZE_KIB,
+        mmapSizeBytes: MMAP_SIZE_BYTES,
       },
     });
     let announce: (startup: WorkerStartup) => void = () => {};
@@ -584,7 +598,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
             },
           });
           if (pending.size === 1) worker.ref();
-          const cached = "sql" in input && input.cached && !hasLargeBinding(input.params);
+          const cached = "sql" in input && input.cached;
           const message = {
             id,
             safeIntegers,
@@ -625,22 +639,22 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
             const batch = statements.map(([sql, params]) => ({
               sql,
               params,
-              cached: !hasLargeBinding(params),
+              cached: true,
             }));
             return yield* request({ batch, atomic: true });
           }
           let batch: WorkerStatement[] = [];
           const groups = [batch];
-          let hasLarge = false;
+          let batchBytes = 0;
           for (const [sql, params] of statements) {
-            const large = hasLargeBinding(params);
-            // Avoid cloning multiple large snapshots in one synchronous postMessage.
-            if (large && hasLarge) {
+            const size = paramsByteSize(params);
+            if (batch.length > 0 && batchBytes + size > MAX_BATCH_POST_MESSAGE_BYTES) {
               batch = [];
               groups.push(batch);
+              batchBytes = 0;
             }
-            batch.push({ sql, params, cached: !large });
-            hasLarge ||= large;
+            batch.push({ sql, params, cached: true });
+            batchBytes += size;
           }
           if (groups.length === 1) return yield* request({ batch });
           const results = yield* Effect.forEach(groups, (group) => request({ batch: group }));
@@ -846,7 +860,11 @@ const check = (force) => {
     db = new DatabaseSync(workerData.filename);
     db.exec("PRAGMA busy_timeout = 5000;");
     // macOS requires F_FULLFSYNC to flush the drive cache.
-    db.exec("PRAGMA checkpoint_fullfsync = ON;");
+    db.exec(
+      workerData.checkpointFullfsync
+        ? "PRAGMA checkpoint_fullfsync = ON;"
+        : "PRAGMA checkpoint_fullfsync = OFF;",
+    );
     frames = db.prepare("PRAGMA wal_checkpoint(NOOP)");
     passive = db.prepare("PRAGMA wal_checkpoint(PASSIVE)");
   }
@@ -903,6 +921,7 @@ const startCheckpointWorker = Effect.fnUntraced(function* (filename: string) {
     yield* warn(`SQLite ${version} has no NOOP checkpoint`);
     return undefined;
   }
+  const platform = yield* HostProcess.Platform;
   const started = Result.try(
     () =>
       new NodeWorkerThreads.Worker(checkpointWorkerSource, {
@@ -911,6 +930,7 @@ const startCheckpointWorker = Effect.fnUntraced(function* (filename: string) {
           filename,
           frames: CHECKPOINT_FRAMES,
           maxAgeMs: CHECKPOINT_MAX_AGE_MS,
+          checkpointFullfsync: platform === "darwin",
         },
       }),
   );
@@ -965,11 +985,21 @@ const make = Effect.fn("makeWithDatabase")(function* (
   const makeConnection = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const db = yield* Effect.try({
-      try: () =>
-        new NodeSqlite.DatabaseSync(options.filename, {
+      try: () => {
+        const database = new NodeSqlite.DatabaseSync(options.filename, {
           readOnly: options.readonly ?? false,
           allowExtension: false,
-        }),
+        });
+        database.exec(
+          `PRAGMA cache_size = ${options.readonly ? READER_CACHE_SIZE_KIB : WRITER_CACHE_SIZE_KIB};`,
+        );
+        if (isFileDatabase) {
+          try {
+            database.exec(`PRAGMA mmap_size = ${MMAP_SIZE_BYTES};`);
+          } catch {}
+        }
+        return database;
+      },
       catch: (cause) =>
         new SqlError({
           reason: classifyError(cause, "Failed to open database", "open"),
@@ -1011,8 +1041,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
       timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.minutes(10) : Duration.zero),
     });
 
-    const statementFor = (sql: string, params: ReadonlyArray<unknown>) =>
-      hasLargeBinding(params) ? prepare(sql) : Cache.get(prepareCache, sql);
+    const statementFor = (sql: string) => Cache.get(prepareCache, sql);
 
     const runStatement = (
       statement: NodeSqlite.StatementSync,
@@ -1038,6 +1067,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
               mode === "raw" ? (value as unknown as ReadonlyArray<unknown>) : [],
             );
           }
+          (statement as ResettableStatement).reset?.();
         } catch (cause) {
           result = Exit.fail(
             new SqlError({
@@ -1064,13 +1094,11 @@ const make = Effect.fn("makeWithDatabase")(function* (
       });
 
     const run = (sql: string, params: ReadonlyArray<unknown>, raw = false) =>
-      Effect.flatMap(statementFor(sql, params), (statement) =>
+      Effect.flatMap(statementFor(sql), (statement) =>
         runStatement(statement, params, raw ? "raw" : "rows"),
       );
     const runValues = (sql: string, params: ReadonlyArray<unknown>) =>
-      Effect.flatMap(statementFor(sql, params), (statement) =>
-        runStatement(statement, params, "values"),
-      );
+      Effect.flatMap(statementFor(sql), (statement) => runStatement(statement, params, "values"));
 
     return identity<Connection>({
       execute(sql, params, rowTransform) {

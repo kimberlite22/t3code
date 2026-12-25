@@ -1172,3 +1172,132 @@ it.effect.each(["events", "receipts"] as const)(
       }).pipe(Effect.provide(maintenanceLayer));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "trims oversized command and tool outputs on old archived or settled threads while keeping messages and recent threads",
+  () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+      const now = yield* DateTime.now;
+      const hugeOutput = `error: ENOENT\n${"x".repeat(40_000)}`;
+
+      const oldArchivedId = ThreadId.make("thread:trim-old-archived");
+      const oldSettledId = ThreadId.make("thread:trim-old-settled");
+      const activeOldId = ThreadId.make("thread:trim-active-old");
+      const recentArchivedId = ThreadId.make("thread:trim-recent-archived");
+
+      const oldArchived: OrchestrationV2AppThread = {
+        ...makeThread(oldArchivedId, now),
+        archivedAt: now,
+      };
+      const oldSettled: OrchestrationV2AppThread = {
+        ...makeThread(oldSettledId, now),
+        settledOverride: "settled",
+        settledAt: now,
+      };
+      const activeOld = makeThread(activeOldId, now);
+
+      const makeCmd = (
+        threadId: ThreadId,
+        id: string,
+        at: DateTime.Utc = now,
+      ): OrchestrationV2DomainEvent =>
+        turnItemUpdatedEvent(`event:${id}`, {
+          id: TurnItemId.make(id),
+          threadId,
+          runId: null,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "completed",
+          title: "run tests",
+          input: "npm test",
+          output: hugeOutput,
+          startedAt: at,
+          completedAt: at,
+          updatedAt: at,
+          type: "command_execution",
+        });
+
+      const makeTool = (threadId: ThreadId, id: string): OrchestrationV2DomainEvent =>
+        turnItemUpdatedEvent(
+          `event:${id}`,
+          makeDynamicToolItem(threadId, TurnItemId.make(id), now, {
+            toolName: "mcp__search",
+            input: { query: "keep-input" },
+            output: { content: [{ type: "text", text: hugeOutput }] },
+          }),
+        );
+
+      yield* sink.write({
+        events: [
+          { ...threadCreated(oldArchived, now), id: EventId.make("e:trim:arch") },
+          messageUpdated(oldArchivedId, now, "user message must stay intact"),
+          makeCmd(oldArchivedId, "item:arch-cmd"),
+          makeTool(oldArchivedId, "item:arch-tool"),
+          { ...threadCreated(oldSettled, now), id: EventId.make("e:trim:settled") },
+          makeCmd(oldSettledId, "item:settled-cmd"),
+          { ...threadCreated(activeOld, now), id: EventId.make("e:trim:active") },
+          makeCmd(activeOldId, "item:active-cmd"),
+        ],
+      });
+
+      // Advance 15 days so the three threads above exceed the 14-day window; add a recent archived thread.
+      yield* TestClock.adjust("15 days");
+      const later = yield* DateTime.now;
+      const recentArchived: OrchestrationV2AppThread = {
+        ...makeThread(recentArchivedId, later),
+        archivedAt: later,
+      };
+      yield* sink.write({
+        events: [
+          { ...threadCreated(recentArchived, later), id: EventId.make("e:trim:recent") },
+          makeCmd(recentArchivedId, "item:recent-cmd", later),
+        ],
+      });
+
+      const firstPass = yield* maintenance.pruneEventStore();
+      assert.equal(firstPass.trimmedTurnItemCount, 3);
+
+      // Idempotent on second pass.
+      const secondPass = yield* maintenance.pruneEventStore();
+      assert.equal(secondPass.trimmedTurnItemCount, 0);
+
+      const archProjection = yield* projections.getThreadProjection(oldArchivedId);
+      assert.equal(archProjection.messages[0]?.text, "user message must stay intact");
+      const archCmd = archProjection.turnItems.find(
+        (i) => i.id === TurnItemId.make("item:arch-cmd"),
+      );
+      assert.equal(archCmd?.type, "command_execution");
+      if (archCmd?.type === "command_execution") {
+        assert.equal(archCmd.input, "npm test");
+        assert.isTrue(archCmd.outputIndicatesFailure);
+        assert.isAtMost(Buffer.byteLength(archCmd.output ?? "", "utf8"), 4 * 1024);
+      }
+      const archTool = archProjection.turnItems.find(
+        (i) => i.id === TurnItemId.make("item:arch-tool"),
+      );
+      assert.equal(archTool?.type, "dynamic_tool");
+      if (archTool?.type === "dynamic_tool") {
+        assert.deepEqual(archTool.input, { query: "keep-input" });
+        assert.isAtMost(Buffer.byteLength(JSON.stringify(archTool.output), "utf8"), 4 * 1024 + 64);
+      }
+
+      // Active (unarchived, unsettled) old thread and recently archived thread remain untrimmed.
+      const activeItem = yield* projections.getTurnItem({
+        threadId: activeOldId,
+        itemId: TurnItemId.make("item:active-cmd"),
+      });
+      assert.equal(activeItem?.type === "command_execution" ? activeItem.output : null, hugeOutput);
+      const recentItem = yield* projections.getTurnItem({
+        threadId: recentArchivedId,
+        itemId: TurnItemId.make("item:recent-cmd"),
+      });
+      assert.equal(recentItem?.type === "command_execution" ? recentItem.output : null, hugeOutput);
+    }).pipe(Effect.provide(layerTest)),
+);

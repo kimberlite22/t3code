@@ -26,6 +26,7 @@ import * as Schema from "effect/Schema";
 import { restoreSubagentBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
 import { coalesceLiveUpdatedEvents } from "./ThreadLiveEventCoalescer.ts";
 import {
+  boundTurnItemForStorage,
   compactHistoryPageForWire,
   capProjectionCheckpointFilesForWire,
   compactThreadStreamItemForWire,
@@ -990,5 +991,119 @@ describe("compactItemBodies wire projection", () => {
     const clientItem = restoreSubagentBodies(third.event.payload, clientSettled);
     expect(clientItem.result).toBe(clientSettled.result);
     expect(clientItem.resultOmitted).toBe(true);
+  });
+});
+
+describe("boundTurnItemForStorage", () => {
+  it("caps streaming command output to a 32 KiB tail and terminal output to 256 KiB matching detail", () => {
+    const tailMarker = "FINAL_LINE_MARKER";
+    const largeOutput = `${"a".repeat(350_000)}${tailMarker}`;
+    const runningCmd: OrchestrationV2TurnItem = {
+      ...base,
+      type: "command_execution",
+      status: "running",
+      completedAt: null,
+      input: "build",
+      output: largeOutput,
+    };
+    const boundedRunning = boundTurnItemForStorage(runningCmd);
+    expect(boundedRunning.type).toBe("command_execution");
+    if (boundedRunning.type === "command_execution") {
+      expect(Buffer.byteLength(boundedRunning.output ?? "", "utf8")).toBeLessThanOrEqual(32 * 1024);
+      expect(boundedRunning.output?.endsWith(tailMarker)).toBe(true);
+    }
+
+    const completedCmd: OrchestrationV2TurnItem = {
+      ...runningCmd,
+      status: "completed",
+      completedAt: base.completedAt,
+    };
+    const boundedCompleted = boundTurnItemForStorage(completedCmd);
+    expect(boundedCompleted).toEqual(projectTurnItemForDetail(completedCmd));
+    if (boundedCompleted.type === "command_execution") {
+      expect(Buffer.byteLength(boundedCompleted.output ?? "", "utf8")).toBeLessThanOrEqual(
+        256 * 1024,
+      );
+    }
+  });
+
+  it("caps dynamic_tool, subagent, file_search, and web_search payloads while preserving served images", () => {
+    const huge = "z".repeat(400_000);
+    const runningTool = boundTurnItemForStorage({
+      ...base,
+      status: "running",
+      completedAt: null,
+      input: { query: huge },
+      output: huge,
+    });
+    if (runningTool.type === "dynamic_tool") {
+      expect(Buffer.byteLength(JSON.stringify(runningTool.input), "utf8")).toBeLessThanOrEqual(
+        256 * 1024 + 64,
+      );
+      expect(Buffer.byteLength(String(runningTool.output), "utf8")).toBeLessThanOrEqual(32 * 1024);
+    }
+
+    const pngData =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const toolWithImage = boundTurnItemForStorage({
+      ...base,
+      output: {
+        content: [
+          { type: "text", text: huge },
+          { type: "image", mimeType: "image/png", data: pngData },
+        ],
+      },
+    });
+    expect(toolWithImage).toMatchObject({
+      output: {
+        content: [{ type: "text" }, { type: "image", mimeType: "image/png", data: pngData }],
+      },
+    });
+
+    const subagent = boundTurnItemForStorage({
+      ...base,
+      type: "subagent",
+      subagentId: NodeId.make("sub-bound"),
+      origin: "app_owned",
+      driver: ProviderDriverKind.make("codex"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      childThreadId: null,
+      prompt: huge,
+      result: huge,
+    });
+    if (subagent.type === "subagent") {
+      expect(Buffer.byteLength(subagent.prompt, "utf8")).toBeLessThanOrEqual(256 * 1024);
+      expect(Buffer.byteLength(subagent.result ?? "", "utf8")).toBeLessThanOrEqual(256 * 1024);
+    }
+
+    const fileSearch = boundTurnItemForStorage({
+      ...base,
+      type: "file_search",
+      pattern: "foo",
+      results: Array.from({ length: 200 }, (_, i) => ({
+        fileName: `src/file-${i}.ts`,
+        line: i + 1,
+        preview: "x".repeat(3_000),
+      })),
+    });
+    if (fileSearch.type === "file_search") {
+      expect(Buffer.byteLength(JSON.stringify(fileSearch.results), "utf8")).toBeLessThanOrEqual(
+        256 * 1024,
+      );
+      expect(fileSearch.results?.length).toBeGreaterThan(0);
+    }
+
+    const webSearch = boundTurnItemForStorage({
+      ...base,
+      type: "web_search",
+      patterns: ["sqlite"],
+      results: [{ url: "https://example.com", snippet: huge }],
+    });
+    if (webSearch.type === "web_search") {
+      expect(Buffer.byteLength(JSON.stringify(webSearch.results), "utf8")).toBeLessThanOrEqual(
+        256 * 1024,
+      );
+      expect(webSearch.results?.[0]?.url).toBe("https://example.com");
+    }
   });
 });

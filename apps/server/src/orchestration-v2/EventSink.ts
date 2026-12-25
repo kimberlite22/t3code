@@ -415,43 +415,27 @@ const layerBase: Layer.Layer<
           Effect.andThen(publishLiveEvents(events)),
         );
 
-    // Serialize commit and publish; reordered publication makes clients drop earlier sequences.
+    // Serialize commit and publish without holding the SQLite write lock across publish waits.
     const publishLane = yield* Semaphore.make(1);
     const publishInOrder = <A, E, R>(
-      commit: (
-        takeLane: Effect.Effect<void>,
-        restore: typeof Effect.interruptible,
-      ) => Effect.Effect<A, E, R>,
+      commit: (restore: typeof Effect.interruptible) => Effect.Effect<A, E, R>,
       publish: (committed: A) => Effect.Effect<void>,
     ) =>
-      Effect.uninterruptibleMask((restore) => {
-        let holdsLane = false;
-        const takeLane = publishLane.take(1).pipe(
-          Effect.andThen(
-            Effect.sync(() => {
-              holdsLane = true;
-            }),
-          ),
-          Effect.uninterruptible,
-        );
-        // Cancellation may roll back the transaction's work. Once it commits,
+      Effect.uninterruptibleMask((restore) =>
+        // Cancellation may wait for or roll back the transaction. Once it commits,
         // every subscriber must hear about it before this writer can exit.
         // Otherwise a failed child run can leave its parent's task running.
-        return commit(takeLane, restore).pipe(
-          Effect.tap(publish),
-          Effect.ensuring(Effect.suspend(() => (holdsLane ? publishLane.release(1) : Effect.void))),
-        );
-      });
+        restore(publishLane.take(1)).pipe(
+          Effect.andThen(
+            commit(restore).pipe(Effect.tap(publish), Effect.ensuring(publishLane.release(1))),
+          ),
+        ),
+      );
 
     const commitThenPublishNow = <A, E, R>(
       transaction: Effect.Effect<A, E, R>,
       publish: (committed: A) => Effect.Effect<void>,
-    ) =>
-      publishInOrder(
-        (takeLane, restore) =>
-          sql.withTransaction(Effect.tap(restore(transaction), () => takeLane)),
-        publish,
-      );
+    ) => publishInOrder((restore) => sql.withTransaction(restore(transaction)), publish);
 
     // A user can answer after terminal normalization reads the pending request.
     // Recheck inside the write transaction so stale cleanup cannot erase answers.
@@ -653,6 +637,10 @@ const layerBase: Layer.Layer<
       );
     });
 
+    const isStreamingTurnItemProgress = (event: OrchestrationV2DomainEvent) =>
+      event.type === "turn-item.updated" &&
+      (event.payload.status === "pending" || event.payload.status === "running");
+
     interface ProgressWrite {
       readonly event: OrchestrationV2DomainEvent;
       readonly prefix: ReadonlyArray<Statement.Statement<unknown>>;
@@ -664,18 +652,49 @@ const layerBase: Layer.Layer<
       readonly payloadLength: number;
     }
     type ProgressResult = OrchestrationV2StoredEvent | undefined | SqlError.SqlError;
+    interface ProgressSlot {
+      readonly write: ProgressWrite;
+      supersededBy?: number;
+    }
     interface ProgressGroup {
-      readonly writes: ProgressWrite[];
-      length: number;
+      readonly slots: ProgressSlot[];
+      activeCount: number;
+      activeLength: number;
       readonly done: Deferred.Deferred<ReadonlyArray<ProgressResult>, SqlError.SqlError>;
     }
+    const findSupersededSlotIndex = (
+      slots: ReadonlyArray<ProgressSlot>,
+      nextEvent: OrchestrationV2DomainEvent,
+    ): number => {
+      if (nextEvent.type !== "turn-item.updated") return -1;
+      for (let index = slots.length - 1; index >= 0; index -= 1) {
+        const slot = slots[index]!;
+        if (slot.supersededBy !== undefined) continue;
+        if (slot.write.event.threadId !== nextEvent.threadId) continue;
+        return isStreamingTurnItemProgress(slot.write.event) &&
+          slot.write.event.type === "turn-item.updated" &&
+          slot.write.event.payload.id === nextEvent.payload.id
+          ? index
+          : -1;
+      }
+      return -1;
+    };
     let waiting: ProgressGroup | undefined;
     const commitProgress = (group: ProgressGroup) =>
       publishInOrder(
-        (takeLane) =>
+        () =>
           NodeSqliteClient.withAtomicBatches(sql, (batch) =>
             Effect.gen(function* () {
               if (waiting === group) waiting = undefined;
+              const activeIndices: number[] = [];
+              const activeWrites: ProgressWrite[] = [];
+              for (let index = 0; index < group.slots.length; index += 1) {
+                const slot = group.slots[index]!;
+                if (slot.supersededBy === undefined) {
+                  activeIndices.push(index);
+                  activeWrites.push(slot.write);
+                }
+              }
               const highWater = yield* ProjectionStore.finishProgress(sql);
               const execute = (writes: ProgressWrite[]) => {
                 const statements: Statement.Statement<unknown>[] = [];
@@ -703,17 +722,18 @@ const layerBase: Layer.Layer<
                   ),
                 );
               };
-              yield* takeLane;
               // Only a definite constraint rollback is safe to retry. Keep the writer
               // until every member settles so a newer snapshot cannot overtake it.
-              return yield* execute(group.writes).pipe(
+              const activeResults: ReadonlyArray<ProgressResult> = yield* execute(
+                activeWrites,
+              ).pipe(
                 Effect.catchIf(
                   (error) =>
-                    group.writes.length > 1 &&
+                    activeWrites.length > 1 &&
                     (error.reason._tag === "UniqueViolation" ||
                       error.reason._tag === "ConstraintError"),
                   () =>
-                    Effect.forEach(group.writes, (write) =>
+                    Effect.forEach(activeWrites, (write) =>
                       execute([write]).pipe(
                         Effect.match({
                           onFailure: (error) => error,
@@ -723,6 +743,23 @@ const layerBase: Layer.Layer<
                     ),
                 ),
               );
+              const results: Array<ProgressResult> = Array.from(
+                { length: group.slots.length },
+                () => undefined,
+              );
+              for (let activeIndex = 0; activeIndex < activeIndices.length; activeIndex += 1) {
+                results[activeIndices[activeIndex]!] = activeResults[activeIndex];
+              }
+              for (let index = 0; index < group.slots.length; index += 1) {
+                let target = group.slots[index]!.supersededBy;
+                if (target === undefined) continue;
+                while (group.slots[target]!.supersededBy !== undefined) {
+                  target = group.slots[target]!.supersededBy!;
+                }
+                const outcome = results[target];
+                results[index] = SqlError.isSqlError(outcome) ? outcome : undefined;
+              }
+              return results;
             }),
           ),
         (events: ReadonlyArray<ProgressResult>) => {
@@ -735,12 +772,25 @@ const layerBase: Layer.Layer<
     // producer in the same event loop turn, delaying interactive commands.
     const writeProgress = Effect.fnUntraced(function* (write: ProgressWrite) {
       let group = waiting;
-      if (!group || group.writes.length >= 16 || group.length + write.payloadLength > 256 * 1024) {
-        group = { writes: [], length: 0, done: Deferred.makeUnsafe() };
+      let supersededIndex = group ? findSupersededSlotIndex(group.slots, write.event) : -1;
+      if (
+        !group ||
+        (supersededIndex === -1 &&
+          (group.activeCount >= 16 || group.activeLength + write.payloadLength > 256 * 1024))
+      ) {
+        group = { slots: [], activeCount: 0, activeLength: 0, done: Deferred.makeUnsafe() };
         waiting = group;
+        supersededIndex = -1;
       }
-      const index = group.writes.push(write) - 1;
-      group.length += write.payloadLength;
+      const index = group.slots.push({ write }) - 1;
+      if (supersededIndex !== -1) {
+        const replaced = group.slots[supersededIndex]!;
+        replaced.supersededBy = index;
+        group.activeLength += write.payloadLength - replaced.write.payloadLength;
+      } else {
+        group.activeCount += 1;
+        group.activeLength += write.payloadLength;
+      }
       if (index === 0) {
         const exit = yield* Effect.exit(commitProgress(group));
         if (waiting === group) waiting = undefined;

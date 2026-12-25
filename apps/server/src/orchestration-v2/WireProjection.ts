@@ -25,6 +25,7 @@ import {
   commandIndicatesFailure,
   compactDynamicToolOutput,
   omitToolOutputImageData,
+  readToolOutputImage,
   toolOutputImages,
 } from "@t3tools/shared/toolOutput";
 
@@ -35,6 +36,7 @@ const MAX_WIRE_CHECKPOINT_FILES = 200;
 const MAX_DETAIL_STRING_BYTES = 32_768;
 const MAX_DYNAMIC_VALUE_BYTES = 16_384;
 const MAX_ON_DEMAND_BYTES = 256 * 1024;
+const MAX_STREAMING_STORAGE_BYTES = 32 * 1024;
 const COMPACT_REASONING_THRESHOLD_CHARS = 240;
 const COMPACT_REASONING_PREVIEW_CHARS = 200;
 const COMPACT_SUBAGENT_PROMPT_PREVIEW_CHARS = 280;
@@ -43,6 +45,8 @@ const COMPACT_SUBAGENT_RESULT_PREVIEW_CHARS = 320;
 const MARKDOWN_LINK = /!?\[([^\]]+)\]\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\)/g;
 const TRUNCATION_MARKER = "\n… output truncated for transport";
 const TRUNCATION_MARKER_BYTES = Buffer.byteLength(TRUNCATION_MARKER, "utf8");
+const STREAMING_TRUNCATION_PREFIX = "[output truncated]\n";
+const STREAMING_TRUNCATION_PREFIX_BYTES = Buffer.byteLength(STREAMING_TRUNCATION_PREFIX, "utf8");
 
 interface WireProjectionOptions {
   readonly compactItemBodies?: boolean;
@@ -355,19 +359,273 @@ function truncateDetail(
   return `${prefix}${TRUNCATION_MARKER}`;
 }
 
-/** Bound stored diffs to the client wire limit to avoid retaining invisible data in SQLite and heap. */
-export function boundFileChangeForStorage(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
-  if (item.type !== "file_change") return item;
-  const { diffStr, oldStr, newStr } = item;
-  const bounded = {
-    ...item,
-    ...(diffStr === undefined ? {} : { diffStr: truncateDetail(diffStr) }),
-    ...(oldStr === undefined ? {} : { oldStr: truncateDetail(oldStr) }),
-    ...(newStr === undefined ? {} : { newStr: truncateDetail(newStr) }),
+function truncateTail(value: string | undefined, maxBytes: number): string | undefined {
+  if (
+    value === undefined ||
+    (value.length <= maxBytes && Buffer.byteLength(value, "utf8") <= maxBytes)
+  ) {
+    return value;
+  }
+  const budget = Math.max(0, maxBytes - STREAMING_TRUNCATION_PREFIX_BYTES);
+  let sliceStart = value.length > budget ? value.length - budget : 0;
+  // Skip a leading unpaired low surrogate so UTF-8 encoding does not emit U+FFFD.
+  if (sliceStart > 0 && sliceStart < value.length) {
+    const code = value.charCodeAt(sliceStart);
+    if (code >= 0xdc00 && code <= 0xdfff) sliceStart += 1;
+  }
+  const encoded = Buffer.from(value.slice(sliceStart), "utf8");
+  let offset = encoded.byteLength > budget ? encoded.byteLength - budget : 0;
+  while (offset < encoded.byteLength && (encoded[offset]! & 0xc0) === 0x80) {
+    offset += 1;
+  }
+  return `${STREAMING_TRUNCATION_PREFIX}${encoded.subarray(offset).toString("utf8")}`;
+}
+
+function boundContentBlocksForStorage(
+  blocks: ReadonlyArray<unknown>,
+  maxBytes: number,
+  tail: boolean,
+  preserveServedImages: boolean,
+): ReadonlyArray<unknown> {
+  let remaining = maxBytes;
+  const bounded: unknown[] = [];
+  for (const block of blocks) {
+    if (preserveServedImages && readToolOutputImage(block) !== undefined) {
+      bounded.push(block);
+      continue;
+    }
+    if (bounded.length > 0) remaining -= 1;
+    if (remaining <= 0) break;
+    const bytes = jsonBytes(block);
+    if (bytes <= remaining) {
+      bounded.push(block);
+      remaining -= bytes;
+      continue;
+    }
+    if (Predicate.isObject(block) && block.type === "text" && typeof block.text === "string") {
+      const markerBytes = tail ? STREAMING_TRUNCATION_PREFIX_BYTES : TRUNCATION_MARKER_BYTES;
+      let low = markerBytes;
+      let high = Math.min(remaining, Buffer.byteLength(block.text, "utf8"));
+      let fitting: unknown;
+      while (low <= high) {
+        const middle = Math.floor((low + high) / 2);
+        const text = tail ? truncateTail(block.text, middle) : truncateDetail(block.text, middle);
+        const truncated = { ...block, text };
+        if (jsonBytes(truncated) <= remaining) {
+          fitting = truncated;
+          low = middle + 1;
+        } else {
+          high = middle - 1;
+        }
+      }
+      if (fitting !== undefined) {
+        bounded.push(fitting);
+        remaining -= jsonBytes(fitting);
+      }
+    }
+    if (!preserveServedImages) break;
+  }
+  return bounded;
+}
+
+function boundStorageMcpAppResult(result: unknown, maxBytes: number, tail: boolean): unknown {
+  const hasImages = toolOutputImages(result).length > 0;
+  if (!hasImages && boundDynamicValue(result, maxBytes, tail) === result) return result;
+  if (!Predicate.isObject(result) || !Array.isArray(result.content)) {
+    return hasImages ? result : boundDynamicValue(result, maxBytes, tail);
+  }
+  const { content, ...rest } = result;
+  const restBytes = jsonBytes({ ...rest, content: [] });
+  if (!hasImages && restBytes + jsonBytes(content) <= maxBytes) return result;
+  const remaining = maxBytes - restBytes;
+  if (remaining < 0) {
+    if (hasImages) {
+      return {
+        ...rest,
+        content: boundContentBlocksForStorage(content, maxBytes, tail, true),
+      };
+    }
+    return {
+      content: [
+        {
+          type: "text",
+          text: `Tool result is too large to show here (over ${maxBytes} bytes).`,
+        },
+      ],
+      isError: true,
+    };
+  }
+  return {
+    ...rest,
+    content: boundContentBlocksForStorage(content, remaining, tail, hasImages),
   };
-  return bounded.diffStr === diffStr && bounded.oldStr === oldStr && bounded.newStr === newStr
-    ? item
-    : bounded;
+}
+
+function boundStorageToolOutput(output: unknown, maxBytes: number, tail: boolean): unknown {
+  if (output === undefined) return undefined;
+  if (typeof output === "string") {
+    return tail ? truncateTail(output, maxBytes) : truncateDetail(output, maxBytes);
+  }
+  if (typeof output === "object" && output !== null && "result" in output) {
+    const app =
+      MCP_APP_OUTPUT_KEY in output ? readMcpAppReference(output[MCP_APP_OUTPUT_KEY]) : undefined;
+    if (app !== undefined) {
+      const nextResult = boundStorageMcpAppResult(output.result, maxBytes, tail);
+      return nextResult === output.result
+        ? output
+        : { [MCP_APP_OUTPUT_KEY]: app, result: nextResult };
+    }
+  }
+  const hasImages = toolOutputImages(output).length > 0;
+  if (hasImages) {
+    if (Predicate.isObject(output) && Array.isArray(output.content)) {
+      const { content, ...rest } = output;
+      let nonImageBytes = jsonBytes({ ...rest, content: [] });
+      for (const block of content) {
+        if (readToolOutputImage(block) === undefined) nonImageBytes += jsonBytes(block) + 1;
+      }
+      if (nonImageBytes <= maxBytes) return output;
+      const budget = Math.max(0, maxBytes - jsonBytes({ ...rest, content: [] }));
+      return {
+        ...rest,
+        content: boundContentBlocksForStorage(content, budget, tail, true),
+      };
+    }
+    if (Array.isArray(output)) {
+      let nonImageBytes = 2;
+      for (const block of output) {
+        if (readToolOutputImage(block) === undefined) nonImageBytes += jsonBytes(block) + 1;
+      }
+      if (nonImageBytes <= maxBytes) return output;
+      return boundContentBlocksForStorage(output, maxBytes, tail, true);
+    }
+    return output;
+  }
+  let json: string;
+  try {
+    json = JSON.stringify(output) ?? String(output);
+  } catch {
+    return "Unserializable tool value";
+  }
+  if (Buffer.byteLength(json, "utf8") <= maxBytes) return output;
+  if (Predicate.isObject(output) && Array.isArray(output.content)) {
+    const { content, ...rest } = output;
+    const budget = maxBytes - jsonBytes({ ...rest, content: [] });
+    if (budget > TRUNCATION_MARKER_BYTES) {
+      return {
+        ...rest,
+        content: boundContentBlocksForStorage(content, budget, tail, false),
+      };
+    }
+  }
+  return tail ? truncateTail(json, maxBytes) : truncateDetail(json, maxBytes);
+}
+
+function boundSearchResults<T extends Record<string, unknown>>(
+  results: ReadonlyArray<T> | undefined,
+  field: "preview" | "snippet",
+): ReadonlyArray<T> | undefined {
+  if (results === undefined || results.length === 0) return results;
+  if (jsonBytes(results) <= MAX_ON_DEMAND_BYTES) return results;
+  let remaining = MAX_ON_DEMAND_BYTES - 2;
+  const bounded: T[] = [];
+  for (const entry of results) {
+    if (bounded.length > 0) remaining -= 1;
+    if (remaining <= 0) break;
+    const bytes = jsonBytes(entry);
+    if (bytes <= remaining) {
+      bounded.push(entry);
+      remaining -= bytes;
+      continue;
+    }
+    const text = entry[field];
+    if (typeof text === "string") {
+      const overhead = jsonBytes({ ...entry, [field]: "" });
+      const available = remaining - overhead;
+      if (available >= TRUNCATION_MARKER_BYTES) {
+        let low = TRUNCATION_MARKER_BYTES;
+        let high = Math.min(available, Buffer.byteLength(text, "utf8"));
+        let fitting: T | undefined;
+        while (low <= high) {
+          const middle = Math.floor((low + high) / 2);
+          const candidate = { ...entry, [field]: truncateDetail(text, middle) };
+          if (jsonBytes(candidate) <= remaining) {
+            fitting = candidate;
+            low = middle + 1;
+          } else {
+            high = middle - 1;
+          }
+        }
+        if (fitting !== undefined) bounded.push(fitting);
+      }
+    }
+    break;
+  }
+  return bounded;
+}
+
+/** Bound stored turn-item payloads to client detail caps to avoid retaining invisible data in SQLite and heap. */
+export function boundTurnItemForStorage(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
+  switch (item.type) {
+    case "file_change": {
+      const { diffStr, oldStr, newStr } = item;
+      const bounded = {
+        ...item,
+        ...(diffStr === undefined ? {} : { diffStr: truncateDetail(diffStr) }),
+        ...(oldStr === undefined ? {} : { oldStr: truncateDetail(oldStr) }),
+        ...(newStr === undefined ? {} : { newStr: truncateDetail(newStr) }),
+      };
+      return bounded.diffStr === diffStr && bounded.oldStr === oldStr && bounded.newStr === newStr
+        ? item
+        : bounded;
+    }
+    case "command_execution": {
+      const input = truncateDetail(item.input, MAX_ON_DEMAND_BYTES) ?? "";
+      const output =
+        item.status === "running"
+          ? truncateTail(item.output, MAX_STREAMING_STORAGE_BYTES)
+          : truncateDetail(item.output, MAX_ON_DEMAND_BYTES);
+      return input === item.input && output === item.output ? item : { ...item, input, output };
+    }
+    case "dynamic_tool": {
+      const running = item.status === "running";
+      const input = boundDynamicValue(item.input, MAX_ON_DEMAND_BYTES);
+      const output = boundStorageToolOutput(
+        item.output,
+        running ? MAX_STREAMING_STORAGE_BYTES : MAX_ON_DEMAND_BYTES,
+        running,
+      );
+      return input === item.input && output === item.output ? item : { ...item, input, output };
+    }
+    case "subagent": {
+      const prompt = truncateDetail(item.prompt, MAX_ON_DEMAND_BYTES) ?? "";
+      const progress = truncateDetail(item.progress, MAX_ON_DEMAND_BYTES);
+      const result =
+        item.result === null ? null : (truncateDetail(item.result, MAX_ON_DEMAND_BYTES) ?? null);
+      return prompt === item.prompt && progress === item.progress && result === item.result
+        ? item
+        : { ...item, prompt, progress, result };
+    }
+    case "file_search": {
+      const results = boundSearchResults(item.results, "preview");
+      return results === item.results
+        ? item
+        : { ...item, ...(results === undefined ? {} : { results }) };
+    }
+    case "web_search": {
+      const results = boundSearchResults(item.results, "snippet");
+      return results === item.results
+        ? item
+        : { ...item, ...(results === undefined ? {} : { results }) };
+    }
+    case "notification": {
+      if (item.source.kind !== "command" || item.detail === undefined) return item;
+      const detail = truncateDetail(item.detail, MAX_ON_DEMAND_BYTES) ?? "";
+      return detail === item.detail ? item : { ...item, detail };
+    }
+    default:
+      return item;
+  }
 }
 
 function summarizeDynamicValue(value: unknown): unknown {
@@ -535,18 +793,22 @@ function hasDynamicValue(value: unknown): boolean {
   return typeof value !== "object" || Object.keys(value).length > 0;
 }
 
-function boundDynamicValue(value: unknown): unknown {
+function boundDynamicValue(value: unknown, maxBytes = MAX_ON_DEMAND_BYTES, tail = false): unknown {
   if (value === undefined) return value;
-  if (typeof value === "string") return truncateDetail(value, MAX_ON_DEMAND_BYTES);
+  if (typeof value === "string") {
+    return tail ? truncateTail(value, maxBytes) : truncateDetail(value, maxBytes);
+  }
   let json: string;
   try {
     json = JSON.stringify(value) ?? String(value);
   } catch {
     return "Unserializable tool value";
   }
-  return Buffer.byteLength(json, "utf8") <= MAX_ON_DEMAND_BYTES
+  return Buffer.byteLength(json, "utf8") <= maxBytes
     ? value
-    : truncateDetail(json, MAX_ON_DEMAND_BYTES);
+    : tail
+      ? truncateTail(json, maxBytes)
+      : truncateDetail(json, maxBytes);
 }
 
 /** Preserve ordered image markers in truncated output so clients can load images by index. */
