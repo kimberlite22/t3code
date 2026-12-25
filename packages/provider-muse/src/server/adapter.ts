@@ -679,20 +679,24 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           }
         }
       });
+      const currentPendingBackgroundTasks = (): NonNullable<
+        OrchestrationV2ProviderThread["pendingBackgroundTasks"]
+      > =>
+        [...observedChildren].flatMap(([itemId, owner]) => {
+          const item = owner.items.get(itemId);
+          const description = item?.objective ?? item?.entryId ?? item?.fallbackText;
+          return [
+            {
+              taskId: item ? backgroundTaskId(item) : itemId,
+              kind:
+                item?.kind === "subagent" ? ("subagent" as const) : ("background_task" as const),
+              ...(description ? { description } : {}),
+            },
+          ];
+        });
       const syncBackground = Effect.fnUntraced(function* () {
         yield* updateThread({
-          pendingBackgroundTasks: [...observedChildren].flatMap(([itemId, owner]) => {
-            const item = owner.items.get(itemId);
-            const description = item?.objective ?? item?.entryId ?? item?.fallbackText;
-            return [
-              {
-                taskId: item ? backgroundTaskId(item) : itemId,
-                kind:
-                  item?.kind === "subagent" ? ("subagent" as const) : ("background_task" as const),
-                ...(description ? { description } : {}),
-              },
-            ];
-          }),
+          pendingBackgroundTasks: currentPendingBackgroundTasks(),
         });
       });
       const publishItem = Effect.fnUntraced(function* (
@@ -2110,6 +2114,9 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
             status: "active",
             firstRunOrdinal: thread.firstRunOrdinal ?? turnInput.runOrdinal,
             lastRunOrdinal: turnInput.runOrdinal,
+            // Reconcile from live observed children so a continuation turn cannot resurrect a
+            // task cleared right before the projection snapshot was read.
+            pendingBackgroundTasks: currentPendingBackgroundTasks(),
           });
           yield* updateSession("running");
           // Compaction cannot join a running wake, so the wake stays held for its continuation.

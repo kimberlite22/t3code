@@ -20275,8 +20275,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return effectOutbox.get(captureId).pipe(
         Effect.flatMap((capture) => {
           if (Option.exists(capture, (effect) => effect.status === "failed")) {
-            pendingCaptureFallbacks.delete(captureId);
-            return triggerFailedCaptureReaction(stored);
+            return pendingCaptureFallbacks.delete(captureId)
+              ? triggerFailedCaptureReaction(stored)
+              : Effect.void;
           }
           if (
             !Option.exists(
