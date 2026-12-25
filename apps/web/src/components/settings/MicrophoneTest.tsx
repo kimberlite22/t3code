@@ -36,9 +36,11 @@ type Capture = {
  */
 export function MicrophoneTest({
   microphoneId,
+  unprocessed,
   onMicrophoneAccess,
 }: {
   microphoneId: string;
+  unprocessed: boolean;
   /** Labels and device ids become readable once the browser grants access. */
   onMicrophoneAccess: () => void;
 }) {
@@ -101,7 +103,7 @@ export function MicrophoneTest({
     const current: Capture = {};
     capture.current = current;
     try {
-      const stream = await requestMicrophone(microphoneId);
+      const stream = await requestMicrophone(microphoneId, { unprocessed });
       if (capture.current !== current) {
         stream.getTracks().forEach((track) => track.stop());
         return;

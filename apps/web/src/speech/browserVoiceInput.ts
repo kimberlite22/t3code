@@ -44,6 +44,7 @@ export function createBrowserVoiceInputPlatform(input: {
   /** False when the recording's editor shows no live transcript. */
   readonly getPartialText?: () => boolean;
   readonly getMicrophoneId: () => string | Promise<string>;
+  readonly getUnprocessedMicrophone?: () => boolean;
   readonly onLevel: (level: number) => void;
   readonly onText: (text: SpeechStreamText) => void;
   readonly onError: (failure: VoiceInputFailure) => void;
@@ -181,6 +182,7 @@ export function createAppleSpeechVoiceInputPlatform(input: {
   readonly hasAudioConsent: () => boolean;
   readonly getTranscriptionOptions: () => SpeechTranscriptionOptions;
   readonly getMicrophoneId: () => string | Promise<string>;
+  readonly getUnprocessedMicrophone?: () => boolean;
   readonly onLevel: (level: number) => void;
   readonly onError: (failure: VoiceInputFailure) => void;
 }) {
