@@ -67,6 +67,9 @@ export const refreshUsageLimits = Effect.fn("DelegatedTaskUsage.refreshUsageLimi
   );
 });
 
+const TERMINAL_USAGE_PROBE_COOLDOWN_MS = 60_000;
+const terminalProbeCooldowns = new WeakMap<Registry, Map<ProviderInstanceId, number>>();
+
 export const terminalUsageLimits = Effect.fn("DelegatedTaskUsage.terminalUsageLimits")(function* (
   registry: Registry | undefined,
   instanceId: ProviderInstanceId,
@@ -81,6 +84,20 @@ export const terminalUsageLimits = Effect.fn("DelegatedTaskUsage.terminalUsageLi
     (startedAt === null || checkedAt > DateTime.toEpochMillis(startedAt))
   )
     return cached;
+  let perInstance = terminalProbeCooldowns.get(registry);
+  const lastProbeAt = perInstance?.get(instanceId);
+  if (
+    lastProbeAt !== undefined &&
+    now >= lastProbeAt &&
+    now - lastProbeAt < TERMINAL_USAGE_PROBE_COOLDOWN_MS
+  ) {
+    return cached;
+  }
+  if (perInstance === undefined) {
+    perInstance = new Map();
+    terminalProbeCooldowns.set(registry, perInstance);
+  }
+  perInstance.set(instanceId, now);
   yield* refreshUsageLimits(registry, instanceId);
   const updated = yield* cachedUsageLimits(registry, instanceId);
   return updated ?? cached;

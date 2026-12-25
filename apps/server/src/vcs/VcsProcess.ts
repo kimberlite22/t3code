@@ -518,4 +518,47 @@ export const make = Effect.gen(function* () {
   return VcsProcess.of({ run });
 });
 
+const INTERNAL_INDEX_WRITE_SUPPRESS_MS = 2_000;
+const INTERNAL_INDEX_WRITE_MAX_ENTRIES = 256;
+const internalIndexWrites = new Map<
+  string,
+  { readonly stampKey: string | null; readonly recordedAtMs: number }
+>();
+
+function normalizeIndexWatchKey(indexPath: string): string {
+  const normalized = indexPath.replaceAll("\\", "/");
+  return indexPath.includes("\\") || /^[A-Za-z]:\//.test(normalized)
+    ? normalized.toLowerCase()
+    : normalized;
+}
+
+/** Records a T3-initiated write to `.git/index` so the FS watcher can suppress its own echo. */
+export function noteInternalIndexWrite(indexPath: string, stampKey: string | null = null): void {
+  const key = normalizeIndexWatchKey(indexPath);
+  const recordedAtMs = performance.now();
+  internalIndexWrites.delete(key);
+  internalIndexWrites.set(key, { stampKey, recordedAtMs });
+  if (internalIndexWrites.size > INTERNAL_INDEX_WRITE_MAX_ENTRIES) {
+    const oldest = internalIndexWrites.keys().next().value;
+    if (oldest !== undefined) internalIndexWrites.delete(oldest);
+  }
+}
+
+export function isSuppressedInternalIndexWrite(
+  indexPath: string,
+  currentStampKey: string | null = null,
+): boolean {
+  const key = normalizeIndexWatchKey(indexPath);
+  const entry = internalIndexWrites.get(key);
+  if (entry === undefined) return false;
+  if (performance.now() - entry.recordedAtMs > INTERNAL_INDEX_WRITE_SUPPRESS_MS) {
+    internalIndexWrites.delete(key);
+    return false;
+  }
+  if (entry.stampKey !== null && currentStampKey !== null) {
+    return entry.stampKey === currentStampKey;
+  }
+  return true;
+}
+
 export const layer = Layer.effect(VcsProcess, make).pipe(Layer.provide(ProcessRunner.layer));

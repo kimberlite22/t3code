@@ -1222,19 +1222,18 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       .map((entry) => path.join(cwd, entry));
   });
 
-  // Git defaults and macOS writeout-only can leave empty refs after crashes; flush before publication.
-  // Set fsync first: Git 2.36 ignores unknown batch without resetting the method.
-  // Batch fully flushes refs and equals fsync on macOS HFS+/APFS and Windows NTFS/ReFS.
-  // Keep per-object fsync elsewhere; VcsProcess retries unsupported macOS full flushes with plain fsync.
-  const durableWrite = [
-    "-c",
-    "core.fsync=objects,reference",
-    "-c",
-    "core.fsyncMethod=fsync",
-    ...(hostPlatform === "darwin" || hostPlatform === "win32"
-      ? ["-c", "core.fsyncMethod=batch"]
-      : []),
-  ] as const;
+  // Flush before publication on POSIX; skip per-object fsync on Windows NTFS where
+  // FlushFileBuffers stalls ephemeral checkpoint writes for 15-30s.
+  const durableWrite =
+    hostPlatform === "win32"
+      ? ([] as const)
+      : ([
+          "-c",
+          "core.fsync=objects,reference",
+          "-c",
+          "core.fsyncMethod=fsync",
+          ...(hostPlatform === "darwin" ? (["-c", "core.fsyncMethod=batch"] as const) : []),
+        ] as const);
 
   // Checkpoints must handle existing paths beyond Windows MAX_PATH, even when
   // core.longpaths is disabled in the user's Git configuration.
@@ -1539,22 +1538,148 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         yield* resolveCaptureRepository(input.cwd);
       const preparing = input.prepareObjectsIn !== undefined;
       if (preparing && input.prepareObjectsIn !== gitCommonDir) return null;
+      const previousCheckpointRef = input.previousCheckpointRef;
+      const readPreviousCheckpoint = () =>
+        previousCheckpointRef === undefined
+          ? Effect.succeed(null)
+          : execute({
+              operation,
+              cwd: input.cwd,
+              args: [
+                "-c",
+                "log.showSignature=false",
+                "log",
+                // Keep argument order: a shared checkout's turn start takes precedence
+                // over the last completion, even when both commits have the same timestamp.
+                "--no-walk=unsorted",
+                "--ignore-missing",
+                "--format=%H %T %ct %P%n%B%x00",
+                ...(input.turnStartRef === undefined ? [] : [`${input.turnStartRef}^{commit}`]),
+                `${previousCheckpointRef}^{commit}`,
+                "--",
+              ],
+              allowNonZeroExit: true,
+            }).pipe(
+              Effect.map((result) => {
+                if (result.exitCode !== 0) return null;
+                const [message = ""] = result.stdout.split("\0", 1);
+                const [commit = "", tree = "", capturedAt = "", prevHead = ""] = message
+                  .slice(0, message.indexOf("\n"))
+                  .split(" ");
+                return commit === "" || tree === ""
+                  ? null
+                  : { commit, tree, capturedAt, head: prevHead, message };
+              }),
+              Effect.catch((cause) =>
+                Effect.logWarning("previous checkpoint lookup failed", {
+                  cwd: input.cwd,
+                  checkpointRef: previousCheckpointRef,
+                  errorTag: cause._tag,
+                }).pipe(Effect.as(null)),
+              ),
+            );
+      const { config, workspaceIgnored, previous } = yield* Effect.all(
+        {
+          config: readCaptureConfig(input.cwd),
+          workspaceIgnored: isWorkspaceIgnored(input.cwd, prefix),
+          previous: preparing ? Effect.succeed(null) : readPreviousCheckpoint(),
+        },
+        { concurrency: "unbounded" },
+      );
+      const hostEnv = yield* HostProcess.Environment;
+      const sparseValue = CheckpointCaptureIndex.lastConfigValue(
+        config.stdout,
+        "core.sparsecheckout",
+      );
+      let sparseCheckout = sparseValue !== undefined && CheckpointCaptureIndex.gitBool(sparseValue);
+      if (sparseCheckout) {
+        const help = yield* execute({
+          operation,
+          cwd: input.cwd,
+          args: ["add", "-h"],
+          allowNonZeroExit: true,
+        });
+        sparseCheckout = /--(?:\[no-\])?sparse\b/.test(`${help.stdout}${help.stderr}`);
+      }
+      const captureIndex =
+        preparing ||
+        head === undefined ||
+        topLevel === undefined ||
+        sparseCheckout ||
+        workspaceIgnored
+          ? undefined
+          : {
+              location: captureIndexes.locate({
+                gitCommonDir,
+                checkpointRef: input.checkpointRef,
+                cwd: input.cwd,
+              }),
+              fingerprint: yield* captureIndexes.fingerprint({
+                cwd: input.cwd,
+                config: `${config.exitCode}\0${config.stdout}`,
+                gitCommonDir,
+                topLevel,
+                prefix,
+                hostEnv,
+              }),
+            };
+
+      // Fast-path unchanged checkouts: reuse the previous checkpoint ref when HEAD and the working
+      // tree match the kept capture index, avoiding `git add -A`, `ls-files --ignored`, and `diff --cached`.
+      if (
+        !preparing &&
+        !input.rebuildIndex &&
+        previous !== null &&
+        headExists &&
+        head !== undefined &&
+        head === previous.head &&
+        topLevel !== undefined &&
+        captureIndex !== undefined
+      ) {
+        const hasGitmodules = yield* fileSystem
+          .exists(path.join(topLevel, ".gitmodules"))
+          .pipe(Effect.orElseSucceed(() => true));
+        if (!hasGitmodules) {
+          const resolvedUserIndexPath = indexPath ?? (yield* resolveDirectIndexPath(input.cwd));
+          if (resolvedUserIndexPath !== null) {
+            const isUnchanged = yield* captureIndexes.unchanged({
+              location: captureIndex.location,
+              fingerprint: Effect.succeed(captureIndex.fingerprint),
+              topLevel,
+              prefix,
+              excludePaths: input.excludePaths ?? [],
+              head,
+              tree: previous.tree,
+              userIndexPath: resolvedUserIndexPath,
+              indexConfig,
+            });
+            if (isUnchanged) {
+              yield* execute({
+                operation,
+                cwd: input.cwd,
+                args: [...durableWrite, "update-ref", input.checkpointRef, previous.commit],
+              });
+              return {
+                from: previous.commit,
+                to: previous.commit,
+                fromCapturedAt: previous.capturedAt,
+                startHead: previous.head,
+                endHead: head,
+                unchanged: true,
+              } satisfies VcsDriver.VcsCheckpointRange;
+            }
+          }
+        }
+      }
+
       // Read the reflog alongside scratch index preparation, but finish before staging so a
       // branch switch during staging still belongs to the next checkpoint.
       const moves = yield* Effect.forkScoped(
         preparing || head === undefined ? Effect.succeed([]) : readHeadMoves(input.cwd),
         { startImmediately: true },
       );
-      const { config, workspaceIgnored } = yield* Effect.all(
-        {
-          config: readCaptureConfig(input.cwd),
-          workspaceIgnored: isWorkspaceIgnored(input.cwd, prefix),
-        },
-        { concurrency: "unbounded" },
-      );
       const indexId = yield* random.uuidV4();
       const tempIndexPath = path.join(gitCommonDir, `t3-checkpoint-index-${indexId}`);
-      const hostEnv = yield* HostProcess.Environment;
       // VcsProcess clears inherited object selectors, so every other command uses this store.
       const sharedObjects = path.join(gitCommonDir, "objects");
       const quotedObjects = quoteGitPatchPath(sharedObjects);
@@ -1674,43 +1799,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       );
 
       const range = yield* Effect.gen(function* () {
-        const sparseValue = CheckpointCaptureIndex.lastConfigValue(
-          config.stdout,
-          "core.sparsecheckout",
-        );
-        let sparseCheckout =
-          sparseValue !== undefined && CheckpointCaptureIndex.gitBool(sparseValue);
-        if (sparseCheckout) {
-          const help = yield* execute({
-            operation,
-            cwd: input.cwd,
-            args: ["add", "-h"],
-            allowNonZeroExit: true,
-          });
-          sparseCheckout = /--(?:\[no-\])?sparse\b/.test(`${help.stdout}${help.stderr}`);
-        }
-        const captureIndex =
-          preparing ||
-          head === undefined ||
-          topLevel === undefined ||
-          sparseCheckout ||
-          workspaceIgnored
-            ? undefined
-            : {
-                location: captureIndexes.locate({
-                  gitCommonDir,
-                  checkpointRef: input.checkpointRef,
-                  cwd: input.cwd,
-                }),
-                fingerprint: yield* captureIndexes.fingerprint({
-                  cwd: input.cwd,
-                  config: `${config.exitCode}\0${config.stdout}`,
-                  gitCommonDir,
-                  topLevel,
-                  prefix,
-                  hostEnv,
-                }),
-              };
         const claimed =
           captureIndex === undefined || input.rebuildIndex === true
             ? undefined
@@ -2369,48 +2457,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             : yield* fileSystem.link(tempIndexPath, keptIndexPath).pipe(
                 Effect.as(true),
                 Effect.orElseSucceed(() => false),
-              );
-
-        // Read once: it is both where a branch switch is replayed from and the turn's range.
-        const previousCheckpointRef = input.previousCheckpointRef;
-        const previous =
-          previousCheckpointRef === undefined
-            ? null
-            : yield* execute({
-                operation,
-                cwd: input.cwd,
-                args: [
-                  "-c",
-                  "log.showSignature=false",
-                  "log",
-                  // Keep argument order: a shared checkout's turn start takes precedence
-                  // over the last completion, even when both commits have the same timestamp.
-                  "--no-walk=unsorted",
-                  "--ignore-missing",
-                  "--format=%H %T %ct %P%n%B%x00",
-                  ...(input.turnStartRef === undefined ? [] : [`${input.turnStartRef}^{commit}`]),
-                  `${previousCheckpointRef}^{commit}`,
-                  "--",
-                ],
-                allowNonZeroExit: true,
-              }).pipe(
-                Effect.map((result) => {
-                  if (result.exitCode !== 0) return null;
-                  const [message = ""] = result.stdout.split("\0", 1);
-                  const [commit = "", tree = "", capturedAt = "", head = ""] = message
-                    .slice(0, message.indexOf("\n"))
-                    .split(" ");
-                  return commit === "" || tree === ""
-                    ? null
-                    : { commit, tree, capturedAt, head, message };
-                }),
-                Effect.catch((cause) =>
-                  Effect.logWarning("previous checkpoint lookup failed", {
-                    cwd: input.cwd,
-                    checkpointRef: previousCheckpointRef,
-                    errorTag: cause._tag,
-                  }).pipe(Effect.as(null)),
-                ),
               );
 
         // Switching branches rewrites files the turn never wrote, and only HEAD's reflog tells a

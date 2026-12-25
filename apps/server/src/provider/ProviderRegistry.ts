@@ -12,6 +12,7 @@ import {
 } from "@t3tools/contracts";
 import type { ProviderDriverError } from "./Errors.ts";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -1680,18 +1681,36 @@ export const layer = Layer.effect(
       }
     });
 
+    const USAGE_LIMITS_REFRESH_CONCURRENCY = 3;
+    const USAGE_LIMITS_REFRESH_TIMEOUT = Duration.seconds(15);
+    const USAGE_LIMITS_FAILURE_BACKOFF_MS = Duration.toMillis(Duration.minutes(5));
+    const usageFailureBackoffUntil = new Map<ProviderInstanceId, number>();
+
     const refreshOneUsage = Effect.fn("refreshOneUsage")(function* (
       instance: ProviderInstance,
       fresh: boolean,
     ) {
       if (!instance.enabled || !instance.snapshot.refreshUsage) return;
+      const now = yield* Clock.currentTimeMillis;
+      if (!fresh) {
+        const backoffUntil = usageFailureBackoffUntil.get(instance.instanceId);
+        if (backoffUntil !== undefined && now < backoffUntil) return;
+      }
       const providerSource = buildSnapshotSource(instance);
       const result = yield* instance.snapshot
         .refreshUsage({ fresh })
-        .pipe(Effect.andThen(providerSource.getSnapshot), Effect.exit);
+        .pipe(
+          Effect.andThen(providerSource.getSnapshot),
+          Effect.timeout(USAGE_LIMITS_REFRESH_TIMEOUT),
+          Effect.exit,
+        );
       if (!(yield* isCurrentInstance(instance))) return;
       if (Exit.isFailure(result)) {
         if (Cause.hasInterruptsOnly(result.cause)) return yield* Effect.interrupt;
+        usageFailureBackoffUntil.set(
+          instance.instanceId,
+          (yield* Clock.currentTimeMillis) + USAGE_LIMITS_FAILURE_BACKOFF_MS,
+        );
         yield* Effect.logWarning("provider usage limits refresh failed", result.cause).pipe(
           Effect.annotateLogs({
             instanceId: instance.instanceId,
@@ -1700,6 +1719,7 @@ export const layer = Layer.effect(
         );
         return;
       }
+      usageFailureBackoffUntil.delete(instance.instanceId);
       yield* correlateSnapshotWithSource(providerSource, result.value).pipe(
         Effect.flatMap(syncProvider),
       );
@@ -1713,7 +1733,7 @@ export const layer = Layer.effect(
       Effect.andThen(Ref.get(liveSubsRef)),
       Effect.flatMap((instances) =>
         Effect.forEach(instances.values(), (instance) => refreshOneUsage(instance, false), {
-          concurrency: "unbounded",
+          concurrency: USAGE_LIMITS_REFRESH_CONCURRENCY,
           discard: true,
         }),
       ),
@@ -1770,7 +1790,7 @@ export const layer = Layer.effect(
       const live = yield* Ref.get(liveSubsRef);
       if (instanceId === undefined) {
         yield* Effect.forEach(live.values(), (instance) => refreshOneUsage(instance, true), {
-          concurrency: "unbounded",
+          concurrency: USAGE_LIMITS_REFRESH_CONCURRENCY,
           discard: true,
         });
         return;

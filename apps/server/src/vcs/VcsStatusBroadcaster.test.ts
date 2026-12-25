@@ -1876,6 +1876,92 @@ describe("VcsStatusBroadcaster", () => {
     }),
   );
 
+  it.effect(
+    "debounces index write events without running publishCheckedOutRef and suppresses self-induced writes",
+    () =>
+      Effect.gen(function* () {
+        const gitDir = "/repo/.git";
+        const events = yield* Queue.unbounded<FileSystem.WatchEvent>();
+        const refreshed = yield* Deferred.make<void>();
+        let branchReads = 0;
+        const state: Parameters<typeof layerTestFor>[0] = {
+          currentLocalStatus: { ...baseLocalStatus, refName: "main" },
+          currentRemoteStatus: null,
+          localStatusCalls: 0,
+          remoteStatusCalls: 0,
+          localInvalidationCalls: 0,
+          remoteInvalidationCalls: 0,
+          headPath: `${gitDir}/HEAD`,
+          beforeLocalStatus: Effect.suspend(() =>
+            state.localStatusCalls >= 2 ? Deferred.succeed(refreshed, undefined) : Effect.void,
+          ),
+          branchRead: () =>
+            Effect.sync(() => {
+              branchReads += 1;
+              return "main";
+            }),
+          fileSystem: FileSystem.makeNoop({
+            realPath: (target) => Effect.succeed(target),
+            exists: () => Effect.succeed(true),
+            stat: () =>
+              Effect.succeed({
+                type: "File",
+                size: 128n as FileSystem.File.Info["size"],
+                mtime: Option.some(DateTime.toDateUtc(DateTime.makeUnsafe(1_700_000_000_000))),
+                atime: Option.none(),
+                birthtime: Option.none(),
+                dev: 0n,
+                ino: Option.none(),
+                mode: 0o644,
+                nlink: Option.none(),
+                uid: Option.none(),
+                gid: Option.none(),
+                rdev: Option.none(),
+                blksize: Option.none(),
+                blocks: Option.none(),
+              }),
+            watch: (_target, options) =>
+              Stream.fromQueue(events).pipe(
+                Stream.onStart(Effect.sync(() => options?.onReady?.())),
+              ),
+          }),
+        };
+
+        yield* Effect.gen(function* () {
+          const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+          const subscribed = yield* Deferred.make<void>();
+          yield* Stream.runForEach(
+            broadcaster.streamStatus({ cwd: "/repo", includeRemote: false }),
+            () => Deferred.succeed(subscribed, undefined),
+          ).pipe(Effect.forkScoped);
+          yield* Deferred.await(subscribed);
+
+          const initialLocalCalls = state.localStatusCalls;
+          // Self-induced index refresh swap is suppressed completely.
+          VcsProcess.noteInternalIndexWrite(`${gitDir}/index`, "128:1700000000000");
+          yield* Queue.offer(events, { _tag: "Update", path: "index" });
+          yield* TestClock.adjust(Duration.seconds(2));
+          assert.strictEqual(state.localStatusCalls, initialLocalCalls);
+          assert.strictEqual(branchReads, 0);
+
+          // External burst of index writes coalesces into a single debounced local refresh
+          // without invoking publishCheckedOutRef (branchReads stays 0).
+          VcsProcess.noteInternalIndexWrite(`${gitDir}/index`, "999:1699999999000");
+          yield* Queue.offer(events, { _tag: "Update", path: "index" });
+          yield* Queue.offer(events, { _tag: "Update", path: "index" });
+          yield* Queue.offer(events, { _tag: "Update", path: "index" });
+          // Let the watcher fiber drain the queued events and arm the 750ms debounce timer.
+          for (let step = 0; step < 8; step += 1) yield* Effect.yieldNow;
+          yield* TestClock.adjust(Duration.millis(500));
+          assert.strictEqual(state.localStatusCalls, initialLocalCalls);
+          yield* TestClock.adjust(Duration.millis(800));
+          yield* Deferred.await(refreshed);
+          assert.strictEqual(state.localStatusCalls, initialLocalCalls + 1);
+          assert.strictEqual(branchReads, 0);
+        }).pipe(Effect.provide(layerTestFor(state)), Effect.scoped);
+      }),
+  );
+
   it.effect("releases remote demand while passive observers remain", () => {
     const state = {
       currentLocalStatus: baseLocalStatus,

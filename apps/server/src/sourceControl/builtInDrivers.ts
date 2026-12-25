@@ -102,7 +102,7 @@ export const make = Effect.gen(function* () {
 
   return SourceControlDrivers.of({
     kinds,
-    get: Effect.fn("SourceControlDrivers.get")(function* (kind) {
+    get: Effect.fnUntraced(function* (kind) {
       const driver = drivers.get(kind);
       return driver === undefined ? null : yield* Cache.get(builds, driver);
     }),

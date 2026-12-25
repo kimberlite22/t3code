@@ -144,6 +144,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
@@ -20120,6 +20121,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       const awaitingCapture = terminal && (yield* awaitsCheckpointCapture(run));
       if (awaitingCapture) yield* reactAfterFailedCapture(stored);
+      else pendingCaptureFallbacks.delete(`effect:checkpoint.capture:${run.id}`);
       if (terminal && !awaitingCapture) {
         if (run.restartContinuationOfRunId !== undefined) {
           // Before the parent hears of the failure: a pending continuation keeps the task open.
@@ -20224,12 +20226,77 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const threadReactions = yield* KeyedLock.makeRunner<ThreadId>();
 
   // A failed capture writes no run update, so react again once it gives up; a successful one
-  // repeats the update itself.
+  // repeats the update itself. Avoid holding a per-run awaitSettled fiber during normal runs by
+  // reacting to failure notifications directly when the outbox supports them.
   const failedCaptureWaits = yield* FiberMap.make<RunId>();
+  const pendingCaptureFallbacks = new Map<string, OrchestrationV2StoredEvent>();
+  const triggerFailedCaptureReaction = (stored: OrchestrationV2StoredEvent) => {
+    if (stored.event.type !== "run.updated") return Effect.void;
+    const { threadId, payload: run } = stored.event;
+    return threadReactions.run(threadId, handleRunUpdate(stored, true)).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Failed to react to a failed checkpoint capture", {
+          threadId,
+          runId: run.id,
+          cause,
+        }),
+      ),
+      withoutParentSpan,
+      FiberMap.run(failedCaptureWaits, run.id, { onlyIfMissing: true }),
+      Effect.asVoid,
+    );
+  };
+  const failedCaptureQueue = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
+  if (effectOutbox.onFailed !== undefined) {
+    yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        effectOutbox.onFailed!((effectId) => {
+          const stored = pendingCaptureFallbacks.get(effectId);
+          if (stored === undefined) return;
+          pendingCaptureFallbacks.delete(effectId);
+          Queue.offerUnsafe(failedCaptureQueue, stored);
+        }),
+      ),
+      (unsubscribe) => Effect.sync(unsubscribe),
+    );
+    yield* Stream.fromQueue(failedCaptureQueue).pipe(
+      Stream.runForEach(triggerFailedCaptureReaction),
+      withoutParentSpan,
+      Effect.forkScoped,
+    );
+  }
   const reactAfterFailedCapture = (stored: OrchestrationV2StoredEvent): Effect.Effect<void> => {
     if (stored.event.type !== "run.updated") return Effect.void;
     const { threadId, payload: run } = stored.event;
     const captureId = `effect:checkpoint.capture:${run.id}`;
+    if (effectOutbox.onFailed !== undefined) {
+      pendingCaptureFallbacks.set(captureId, stored);
+      // Recheck once after registering so a failure right before registration is never missed.
+      return effectOutbox.get(captureId).pipe(
+        Effect.flatMap((capture) => {
+          if (Option.exists(capture, (effect) => effect.status === "failed")) {
+            pendingCaptureFallbacks.delete(captureId);
+            return triggerFailedCaptureReaction(stored);
+          }
+          if (
+            !Option.exists(
+              capture,
+              (effect) => effect.status === "pending" || effect.status === "running",
+            )
+          ) {
+            pendingCaptureFallbacks.delete(captureId);
+          }
+          return Effect.void;
+        }),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to inspect checkpoint capture state", {
+            threadId,
+            runId: run.id,
+            cause,
+          }),
+        ),
+      );
+    }
     return effectOutbox.awaitSettled(captureId).pipe(
       Effect.andThen(effectOutbox.get(captureId)),
       Effect.flatMap((capture) =>
@@ -20244,6 +20311,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause,
         }),
       ),
+      withoutParentSpan,
       FiberMap.run(failedCaptureWaits, run.id, { onlyIfMissing: true }),
       Effect.asVoid,
     );

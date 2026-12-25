@@ -8131,6 +8131,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
     it.each([
       { platform: "darwin" as const, parallelism: 2, expected: "2" },
       { platform: "darwin" as const, parallelism: 36, expected: "6" },
+      { platform: "win32" as const, parallelism: 2, expected: "2" },
+      { platform: "win32" as const, parallelism: 36, expected: "6" },
       { platform: "linux" as const, parallelism: 36, expected: "0" },
     ])(
       "defaults checkout.workers to $expected on $platform with $parallelism cores",

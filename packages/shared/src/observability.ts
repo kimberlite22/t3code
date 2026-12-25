@@ -17,7 +17,13 @@ import * as Tracer from "effect/Tracer";
 import { OtlpResource, OtlpTracer, OtlpSerialization } from "effect/observability";
 
 import { makeAsyncRotatingFileSink } from "./logging.ts";
-import { keepRoutineSample, ROUTINE_ATTRIBUTE, SLOW_ROUTINE_SPAN_NANOS } from "./routineSpan.ts";
+import {
+  IMPORTANT_ATTRIBUTE,
+  keepRoutineSample,
+  ROUTINE_ATTRIBUTE,
+  SLOW_ROUTINE_SPAN_NANOS,
+  SUB_MILLISECOND_SPAN_NANOS,
+} from "./routineSpan.ts";
 
 export const OtlpProtocol = Schema.Literals(["http/json", "http/protobuf"]);
 export type OtlpProtocol = typeof OtlpProtocol.Type;
@@ -420,7 +426,9 @@ function spanToTraceRecord(span: SerializableSpan): EffectTraceRecord {
 const URL_CREDENTIAL_PARAMS = /(^|[?&"\s])(wsTicket|dpop)=[^&#"\\\s]*/g;
 
 const redactUrlCredentials = (text: string) =>
-  text.replace(URL_CREDENTIAL_PARAMS, "$1$2=<redacted>");
+  text.includes("wsTicket=") || text.includes("dpop=")
+    ? text.replace(URL_CREDENTIAL_PARAMS, "$1$2=<redacted>")
+    : text;
 
 export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: TraceSinkOptions) {
   const sink = yield* makeAsyncRotatingFileSink({
@@ -601,7 +609,7 @@ function redactExitCredentials(exit: Exit.Exit<unknown, unknown>): Exit.Exit<unk
   return cause === exit.cause ? exit : ExitRuntime.failCause(cause);
 }
 
-export { routineSpan } from "./routineSpan.ts";
+export { importantSpan, routineSpan } from "./routineSpan.ts";
 
 /** Runs real work that a routine context (such as the workflow engine) calls without the routine marker. */
 export const withoutRoutineSpans = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -684,12 +692,18 @@ class LocalFileSpan implements Tracer.Span {
 
   // Keyed per span: background fibers share the boot trace, and recurring ticks reuse one parent span.
   private isDroppableRoutine(endTime: bigint, exit: Exit.Exit<unknown, unknown>): boolean {
+    if (!ExitRuntime.isSuccess(exit) || this.events.length > 0) return false;
+    const durationNanos = endTime - this.status.startTime;
+    if (
+      durationNanos < SUB_MILLISECOND_SPAN_NANOS &&
+      this.attributes.get(IMPORTANT_ATTRIBUTE) !== true
+    ) {
+      return true;
+    }
     return (
       (this.attributes.get("db.system.name") === "sqlite" ||
         this.attributes.get(ROUTINE_ATTRIBUTE) === true) &&
-      ExitRuntime.isSuccess(exit) &&
-      this.events.length === 0 &&
-      endTime - this.status.startTime < SLOW_ROUTINE_SPAN_NANOS &&
+      durationNanos < SLOW_ROUTINE_SPAN_NANOS &&
       !keepRoutineSample(this.spanId)
     );
   }
