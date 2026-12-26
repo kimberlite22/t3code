@@ -434,6 +434,11 @@ pnpmfileChecksum: sha256-G0L7+qfid3Wo9BlLIlMyF/+fqBnAnqHKSe0HlWAtlg8=
 patchedDependencies:
   '@alchemy.run/test@2.0.0-beta.88': 29c0539ea71d9cc372f0b16558640599beb9bc609605feb2a493da268d72713e
   '@clerk/expo-native-components@1.1.3': a9b5006674a044e9d5007b0100de6e6cb32a61589b6e564974afa759cca092df
+  '@cursor/sdk-darwin-arm64@1.5.5': b7fa1ffac46359ff328b4c649584fd90b52450e2820ba4845257f25a7c95c6dc
+  '@cursor/sdk-darwin-x64@1.5.5': df931f43b996f088d891fc2d40970ccb7d67be84d4a1fe794463bebc6996c6f9
+  '@cursor/sdk-linux-arm64@1.5.5': b7fa1ffac46359ff328b4c649584fd90b52450e2820ba4845257f25a7c95c6dc
+  '@cursor/sdk-linux-x64@1.5.5': df931f43b996f088d891fc2d40970ccb7d67be84d4a1fe794463bebc6996c6f9
+  '@cursor/sdk-win32-x64@1.5.5': 97d28f1ac842489897162d12c0ec1dac2f709d580fc010f9cc80f5910110550e
   '@cursor/sdk@1.5.5': 555fbe36fdc91b00f3d97ea9b4815b4b72a60a627e5d338c001ebdf6d2b872f9
   '@effect/platform-node-shared@4.2.0': 393050df0c8016bd28dd54bd330bd658ad48bc1a7b0fc25c007d772fc430f987
   '@effect/vitest@4.2.0': ad2db0b4df808cf52800fb8320afbf7b7a008b16c9c5e3d19c97c489581b20c0
@@ -16642,19 +16647,19 @@ snapshots:
 
   '@csstools/css-tokenizer@4.0.1': {}
 
-  '@cursor/sdk-darwin-arm64@1.5.5':
+  '@cursor/sdk-darwin-arm64@1.5.5(patch_hash=b7fa1ffac46359ff328b4c649584fd90b52450e2820ba4845257f25a7c95c6dc)':
     optional: true
 
-  '@cursor/sdk-darwin-x64@1.5.5':
+  '@cursor/sdk-darwin-x64@1.5.5(patch_hash=df931f43b996f088d891fc2d40970ccb7d67be84d4a1fe794463bebc6996c6f9)':
     optional: true
 
-  '@cursor/sdk-linux-arm64@1.5.5':
+  '@cursor/sdk-linux-arm64@1.5.5(patch_hash=b7fa1ffac46359ff328b4c649584fd90b52450e2820ba4845257f25a7c95c6dc)':
     optional: true
 
-  '@cursor/sdk-linux-x64@1.5.5':
+  '@cursor/sdk-linux-x64@1.5.5(patch_hash=df931f43b996f088d891fc2d40970ccb7d67be84d4a1fe794463bebc6996c6f9)':
     optional: true
 
-  '@cursor/sdk-win32-x64@1.5.5':
+  '@cursor/sdk-win32-x64@1.5.5(patch_hash=97d28f1ac842489897162d12c0ec1dac2f709d580fc010f9cc80f5910110550e)':
     optional: true
 
   '@cursor/sdk@1.5.5(patch_hash=555fbe36fdc91b00f3d97ea9b4815b4b72a60a627e5d338c001ebdf6d2b872f9)(zod@4.6.7)':
@@ -16662,11 +16667,11 @@ snapshots:
       '@statsig/js-client': 3.31.0
       zod: 4.6.7
     optionalDependencies:
-      '@cursor/sdk-darwin-arm64': 1.5.5
-      '@cursor/sdk-darwin-x64': 1.5.5
-      '@cursor/sdk-linux-arm64': 1.5.5
-      '@cursor/sdk-linux-x64': 1.5.5
-      '@cursor/sdk-win32-x64': 1.5.5
+      '@cursor/sdk-darwin-arm64': 1.5.5(patch_hash=b7fa1ffac46359ff328b4c649584fd90b52450e2820ba4845257f25a7c95c6dc)
+      '@cursor/sdk-darwin-x64': 1.5.5(patch_hash=df931f43b996f088d891fc2d40970ccb7d67be84d4a1fe794463bebc6996c6f9)
+      '@cursor/sdk-linux-arm64': 1.5.5(patch_hash=b7fa1ffac46359ff328b4c649584fd90b52450e2820ba4845257f25a7c95c6dc)
+      '@cursor/sdk-linux-x64': 1.5.5(patch_hash=df931f43b996f088d891fc2d40970ccb7d67be84d4a1fe794463bebc6996c6f9)
+      '@cursor/sdk-win32-x64': 1.5.5(patch_hash=97d28f1ac842489897162d12c0ec1dac2f709d580fc010f9cc80f5910110550e)
 
   '@date-fns/tz@1.5.0': {}
 
