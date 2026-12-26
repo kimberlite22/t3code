@@ -36,6 +36,7 @@ import migration from "../persistence/ForkMigrations/002_MessageSwarms.ts";
 import deliveryMigration from "../persistence/ForkMigrations/003_SwarmDelivery.ts";
 import steeringMigration from "../persistence/ForkMigrations/004_SwarmSteering.ts";
 import * as Git from "../vcs/GitVcsDriver.ts";
+import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import { invalid, makeEngine, type Host, type Snapshot } from "./SwarmEngine.ts";
 import {
   branchName,
@@ -1562,8 +1563,13 @@ it.live(
         const settled = yield* service.manage("user", { action: "settle", swarmId });
         expect(settled.stranded).toBeUndefined();
         expect(settled.swarm.status).toBe("settled");
-        expect((yield* threads.getThreadRecords(threadId, [])).thread.archivedAt).not.toBeNull();
+        const archived = (yield* threads.getThreadRecords(threadId, [])).thread;
+        expect(archived.archivedAt).not.toBeNull();
+        expect(archived.worktreePath).toBe(worktree);
+        expect(archived.branch).toBe(thread.branch);
         expect(yield* fs.exists(worktree)).toBe(false);
+        const isManaged = yield* makeIsManagedWorktreePath;
+        expect(yield* isManaged(worktree), worktree).toBe(true);
         expect(yield* git.listLocalBranchNames(cwd)).toEqual(["main"]);
         const wake = yield* service.post("user", { swarmId, text: "Review again", wake: ["dev"] });
         const reopened = yield* service.details(swarmId);

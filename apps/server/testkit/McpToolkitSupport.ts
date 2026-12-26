@@ -206,6 +206,8 @@ export const makeMcpTestBaseLayer = (options?: {
     { name: options?.name ?? "mcp-test" },
     layerAdapters,
     {
+      // The replay runtime builds the shared Git driver first. It captures the worktree root.
+      serverConfigLayer: layerConfig,
       databaseLayer: layerDatabase,
       ...(options?.recoverOnStartup === true
         ? { recoverOnStartup: true }
@@ -229,7 +231,7 @@ export const makeMcpTestBaseLayer = (options?: {
   const layerThreads = (
     options?.worktreeRestore
       ? ThreadManagementService.layerWithWorktreeRestore.pipe(
-          // The replay layer has its own empty project database and worktree root.
+          // The replay fixture's project service uses an isolated empty database.
           Layer.provide(
             Layer.fresh(options.worktreeRestore).pipe(
               Layer.provide(ProjectStore.layer),
