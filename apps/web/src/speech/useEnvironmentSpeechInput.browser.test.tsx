@@ -780,6 +780,7 @@ it("delivers a queued submission for a persistent draft after switching owners",
 
 it("cancels a persistent recording immediately on owner switch when the stored draft is gone", async () => {
   setup({ destination: "env-a" });
+  await using screen = await render(<Probe ownerKey="thread-a" persistent />);
   await act(() => mocks.voice.start());
   expect(mocks.voice.state.phase).toBe("recording");
   mocks.storedDraft = null;
