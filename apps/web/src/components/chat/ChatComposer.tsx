@@ -2387,7 +2387,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     multipleModelSelections === null &&
     selectedProviderStatus !== null &&
     selectedProviderStatus.models.some(
-      (model) => model.slug === selectedModel && model.supportsAudioInput === true,
+      (model) =>
+        (model.slug === selectedModel || model.aliases?.includes(selectedModel)) &&
+        model.supportsAudioInput === true,
     );
   const speechInput = useEnvironmentSpeechInput({
     acceptsAudio,

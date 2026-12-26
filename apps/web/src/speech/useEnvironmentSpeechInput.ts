@@ -111,6 +111,8 @@ type HookInput = {
   /** Model support gates starting a recording. The same draft can still finish it after a switch. */
   readonly acceptsAudio?: boolean;
   readonly attachAudio?: ((wav: Uint8Array<ArrayBuffer>) => Promise<void>) | undefined;
+  /** True only for explicit transcription tests in settings so raw-audio mode does not block them. */
+  readonly forceDictation?: boolean | undefined;
   /** The draft's own environment. Optional transcript cleanup runs there, never on the audio destination. */
   readonly environmentId: EnvironmentId;
   /** The draft's project: its vocabulary on that environment and its name become recognition hints. */
@@ -279,14 +281,11 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     input.ownerKey,
     selectLevel,
   );
+  const rawAudioOnly = rawAudioChoice === true && input.forceDictation !== true;
   const state = owns ? snapshot.state : IDLE_VOICE_STATE;
-  const retryingDictation =
-    state.phase === "error" &&
-    state.errorCode === "transcription-failed" &&
-    !snapshot.target?.attachRecording;
   const rawAudio = voiceInputBlocksSubmission(state)
     ? Boolean(snapshot.target?.attachRecording)
-    : !retryingDictation && rawAudioChoice === true && input.acceptsAudio === true;
+    : rawAudioOnly && input.acceptsAudio === true;
   // One microphone: another draft's recording leaves this editor without voice input until it ends.
   const busyElsewhere = !owns && voiceInputBlocksSubmission(snapshot.state);
 
@@ -308,12 +307,13 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     session,
     destinationSession,
     rawAudio,
+    rawAudioOnly,
   };
   const latestRef = useRef(latest);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes committed props before an async completion can read them through the session
   useLayoutEffect(() => {
     // Let a download or an already open setup dialog finish loading in the background.
-    if (rawAudio && !latestRef.current.rawAudio && !setup.downloading && !setup.open)
+    if (rawAudioOnly && !latestRef.current.rawAudioOnly && !setup.downloading && !setup.open)
       startRequestRef.current += 1;
     latestRef.current = latest;
     latestSetupRef.current = setup;
@@ -337,7 +337,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- probes the chosen environment's speech status once its connection is available
   useEffect(() => {
-    if (rawAudio || !prepared || cloudProvider) return;
+    if (rawAudioOnly || !prepared || cloudProvider) return;
     let disposed = false;
     void probeSpeechStatus(prepared)
       .then((value) => {
@@ -349,7 +349,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     return () => {
       disposed = true;
     };
-  }, [prepared, cloudProvider, rawAudio]);
+  }, [prepared, cloudProvider, rawAudioOnly]);
   const currentStatus = !cloudProvider && status?.prepared === prepared ? status.value : null;
   const setupModelId = setup.model?.id;
 
@@ -426,6 +426,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     const live = () => mountedRef.current && latestRef.current.input.ownerKey === owner;
     return {
       ownerKey: owner,
+      forceDictation: latestRef.current.input.forceDictation === true,
       attachRecording: rawAudio
         ? async (uri, { signal }) => {
             const response = await fetch(uri, { signal });
@@ -602,8 +603,8 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     if (latestRef.current.input.disabled || (session && voiceInputBlocksSubmission(session.state)))
       return;
     if (session !== destinationSession && session?.state.phase === "error") session.cancel();
-    if (rawAudio) {
-      if (destinationSession) await destinationSession.start(createTarget());
+    if (rawAudioOnly) {
+      if (rawAudio && destinationSession) await destinationSession.start(createTarget());
       return;
     }
     if (setup.downloading) {
@@ -705,7 +706,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   useEffect(() => {
     const press = grantedPressRef.current;
     if (!press) return;
-    const canResume = press.owner === input.ownerKey && !input.disabled && !rawAudio;
+    const canResume = press.owner === input.ownerKey && !input.disabled && !rawAudioOnly;
     // The status probe decides between recording and the model download, so the press waits for it.
     if (
       canResume &&
@@ -722,12 +723,13 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     status,
     input.ownerKey,
     input.disabled,
-    rawAudio,
+    rawAudioOnly,
     start,
   ]);
 
-  const destinationReady =
-    grantId === null
+  const destinationReady = rawAudioOnly
+    ? false
+    : grantId === null
       ? Boolean(destination.localDefaultEnvironmentId) ||
         (Boolean(destination.offerFirstRunSetup) && input.offerSetup !== false)
       : onDevice ||
@@ -747,7 +749,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     transcriptionEnvironmentLabel: destination.label,
     setup: {
       ...setupState,
-      open: setup.open && !rawAudio,
+      open: setup.open && !rawAudioOnly,
       setOpen: (open: boolean) => setSetup((current) => ({ ...current, open })),
       retryCatalog:
         setup.open && setup.catalogFailed && prepared && currentStatus?.supported
@@ -788,7 +790,14 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     start,
     rawAudio,
     prewarm: useStableCallback(() => {
-      if (rawAudio || !grantId || !prepared || cloudProvider || onDevice || state.phase !== "idle")
+      if (
+        rawAudioOnly ||
+        !grantId ||
+        !prepared ||
+        cloudProvider ||
+        onDevice ||
+        state.phase !== "idle"
+      )
         return;
       // A cached missing-model status can predate a model selection; the environment decides.
       if (currentStatus?.supported === false) return;
@@ -815,7 +824,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     }),
     cancel: useStableCallback(() => {
       dropGrantedPress();
-      if (!rawAudio) {
+      if (!rawAudioOnly) {
         startRequestRef.current += 1;
         setSetup(INITIAL_SETUP);
       }

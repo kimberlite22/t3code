@@ -165,7 +165,8 @@ const rawAudioEnabledAtom = Atom.make((get) => {
 });
 
 function canStartVoice(rawAudio: boolean): boolean {
-  return appAtomRegistry.get(rawAudio ? rawAudioEnabledAtom : dictationEnabledAtom);
+  if (rawAudio) return appAtomRegistry.get(rawAudioEnabledAtom);
+  return !appAtomRegistry.get(rawAudioEnabledAtom) && appAtomRegistry.get(dictationEnabledAtom);
 }
 
 /**
@@ -308,6 +309,7 @@ class GlobalVoiceSession {
       canStart: () => canStartVoice(this.snapshot.rawAudio),
       getRecordingHandler: () => this.target?.recordingHandler ?? null,
       getTranscriber: () => {
+        if (appAtomRegistry.get(rawAudioEnabledAtom)) return null;
         const route = appAtomRegistry.get(voiceRouteAtom);
         if (route !== null) return route.transcriber;
         return isLocalAppleSpeechAvailable() ? appleTranscriber : null;

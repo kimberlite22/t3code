@@ -18,21 +18,27 @@ import {
   useLocalStorage,
   writeLocalStorageValue,
 } from "../hooks/useLocalStorage";
+import { getClientSettings, updateClientSettings, useClientSettings } from "../hooks/useSettings";
 
 export type { AudioDestination };
 
 // Separate keys: a stale window saving ordinary preferences must not restore either grant.
 const CLEANUP_KEY = "t3code:voice-cleanup-grant:v1";
 const sameGrant = Schema.toEquivalence(Schema.NullOr(Grant));
-const RAW_AUDIO_KEY = "t3code:voice-raw-audio:v1";
-const RawAudioChoice = Schema.NullOr(Schema.Boolean);
+
+const selectVoiceRawAudio = (settings: { readonly voiceRawAudio: boolean | null }) =>
+  settings.voiceRawAudio;
+
+const setVoiceRawAudio = (value: boolean | null) => {
+  void updateClientSettings({ voiceRawAudio: value });
+};
 
 /** Unset and false both dictate. Only unset still needs the first-use hint. */
-export function useRawAudioChoice() {
-  return useLocalStorage(RAW_AUDIO_KEY, null, RawAudioChoice);
+export function useRawAudioChoice(): readonly [boolean | null, (value: boolean | null) => void] {
+  return [useClientSettings(selectVoiceRawAudio), setVoiceRawAudio] as const;
 }
-export function readRawAudioChoice() {
-  return readLocalStorageValue(RAW_AUDIO_KEY, null, RawAudioChoice);
+export function readRawAudioChoice(): boolean | null {
+  return getClientSettings().voiceRawAudio;
 }
 const CleanupGrant = Schema.NullOr(Schema.String);
 const decodeChoice = Schema.decodeSync(Schema.fromJsonString(AudioChoice));

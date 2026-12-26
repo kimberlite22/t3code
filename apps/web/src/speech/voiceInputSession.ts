@@ -65,6 +65,7 @@ export type VoiceRecordingContext = {
 
 export type VoiceInputTarget = {
   readonly attachRecording?: VoiceRecordingHandler | null;
+  readonly forceDictation?: boolean | undefined;
   readonly ownerKey: string;
   /** Names the draft in the indicator shown while its editor is off screen. */
   readonly label: string | null;
@@ -254,7 +255,10 @@ export class VoiceInputSession {
     this.controller = new VoiceInputController({
       retryFailedRecording: true,
       recorder: platform.recorder,
-      canStart: () => !this.target?.attachRecording || readRawAudioChoice() === true,
+      canStart: () =>
+        this.target?.attachRecording
+          ? readRawAudioChoice() === true
+          : this.target?.forceDictation === true || readRawAudioChoice() !== true,
       getRecordingHandler: () => {
         const target = this.target;
         const attach = target?.attachRecording;
@@ -269,7 +273,12 @@ export class VoiceInputSession {
           }
         };
       },
-      getTranscriber: () => (key.grantId ? platform.transcriber : null),
+      getTranscriber: () =>
+        readRawAudioChoice() === true && this.target?.forceDictation !== true
+          ? null
+          : key.grantId
+            ? platform.transcriber
+            : null,
       requestPermission: async () => ({ granted: true, canAskAgain: true }),
       configureRecording: async () => undefined,
       releaseRecording: async () => platform.cancelRecording(),

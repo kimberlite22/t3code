@@ -511,6 +511,11 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
             : authUncheckedMessage);
       return {
         ...state,
+        supportsAudioInput: missingInstallation
+          ? false
+          : initialized !== undefined
+            ? initialized.agentCapabilities?.promptCapabilities?.audio === true
+            : state.supportsAudioInput,
         draft: {
           ...draft,
           auth: {
