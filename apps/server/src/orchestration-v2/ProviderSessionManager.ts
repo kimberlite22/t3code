@@ -62,9 +62,11 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
   EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+  isBrowserMcpServer,
   type McpProviderSessionTools,
 } from "@t3tools/provider-core/server/mcpSession";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as AgentMcpServers from "../mcp/AgentMcpServers.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
 import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
 import {
@@ -839,6 +841,19 @@ export const layerWithOptions = (
               gatewaySignInRequired: (server: string) =>
                 mcpGateway.value.signInRequired(threadId, server),
             };
+      const agentMcpServers = yield* Effect.serviceOption(AgentMcpServers.AgentMcpServers);
+      /** A browser server from T3's own tool settings or from the agent's config file. */
+      const hasOwnBrowserServer = Effect.fn("ProviderSessionManagerV2.hasOwnBrowserServer")(
+        function* (providerInstanceId: ProviderInstanceId, tools: McpProviderSessionTools) {
+          if (tools.servers.some(({ name }) => isBrowserMcpServer(name))) return true;
+          if (Option.isNone(agentMcpServers)) return false;
+          const names = yield* agentMcpServers.value.userServerNames(providerInstanceId);
+          return names.some(
+            (name) =>
+              isBrowserMcpServer(name) && tools.disabledAgentMcpServers?.includes(name) !== true,
+          );
+        },
+      );
       const mcpPrepareLock = yield* KeyedLock.make<ThreadId>();
       /** Serialize prepares per thread so concurrent rotations cannot revoke each other's credentials. */
       const prepareMcpSession = (
@@ -862,6 +877,8 @@ export const layerWithOptions = (
               "issues",
             ]);
             if (browserToolsAvailable) capabilities.add("preview");
+            const ownBrowserServer =
+              browserToolsAvailable && (yield* hasOwnBrowserServer(providerInstanceId, tools));
             if (deviceToolsAvailable) capabilities.add("device");
             const backgroundWait = yield* registry.get(providerInstanceId).pipe(
               Effect.flatMap((adapter) => adapter.getCapabilities()),
@@ -909,6 +926,7 @@ export const layerWithOptions = (
                 yield* Effect.gen(function* () {
                   yield* mcpSessions.set({
                     ...existing,
+                    ownBrowserServer,
                     mcpProject,
                     ...gatewaySignInRequiredFor(threadId),
                     tools: yield* routeThroughGateway(
@@ -948,6 +966,7 @@ export const layerWithOptions = (
             });
             yield* mcpSessions.set({
               ...credential.config,
+              ownBrowserServer,
               subagent,
               mcpProject,
               ...gatewaySignInRequiredFor(threadId),

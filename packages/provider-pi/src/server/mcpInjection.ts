@@ -3,7 +3,10 @@ import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
-import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
+import {
+  type McpProviderSessionConfig,
+  wantsBrowserInstructions,
+} from "@t3tools/provider-core/server/mcpSession";
 import {
   PI_T3_MCP_EXTENSION_FILENAME,
   PI_T3_MCP_EXTENSION_SOURCE,
@@ -320,8 +323,7 @@ export function buildPiRpcLaunch(input: {
       ...(hasT3Mcp && input.mcpSession !== undefined
         ? {
             [T3_MCP_URL_ENV]: input.mcpSession.endpoint,
-            [T3_MCP_BROWSER_TOOLS_ENV]:
-              input.mcpSession.capabilities?.has("preview") === true ? "1" : "0",
+            [T3_MCP_BROWSER_TOOLS_ENV]: wantsBrowserInstructions(input.mcpSession) ? "1" : "0",
             [T3_MCP_BEARER_ENV]: bearerTokenFromAuthorizationHeader(
               input.mcpSession.authorizationHeader,
             ),

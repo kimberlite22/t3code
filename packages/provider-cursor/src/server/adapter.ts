@@ -3061,7 +3061,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               const hasDeviceTools =
                 mcpServers !== undefined && mcpSession?.capabilities?.has("device") === true;
               const hasBrowserTools =
-                mcpServers !== undefined && mcpSession?.capabilities?.has("preview") === true;
+                mcpServers !== undefined && McpProviderSession.wantsBrowserInstructions(mcpSession);
               // A replay resends the stopped request as written, T3 instructions included.
               const { message, prompt, runtimeInstructions } =
                 resume === "native"

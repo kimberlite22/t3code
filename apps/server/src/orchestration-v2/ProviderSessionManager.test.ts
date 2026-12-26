@@ -46,6 +46,7 @@ import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as AgentMcpServers from "../mcp/AgentMcpServers.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -717,6 +718,7 @@ function layerTest(input: {
     readonly resume: Deferred.Deferred<void>;
   };
   readonly serverSettingsLayer?: ReturnType<typeof ServerSettings.layerTest>;
+  readonly agentMcpServersLayer?: Layer.Layer<AgentMcpServers.AgentMcpServers>;
   readonly installationGateLayer?: Layer.Layer<ProviderInstallationGate.ProviderInstallationGate>;
   readonly portDiscoveryLayer?: Layer.Layer<PortScanner.PortDiscovery>;
   readonly commandOutputLayer?: Layer.Layer<CommandOutputHub.CommandOutputHub>;
@@ -853,6 +855,7 @@ function layerTest(input: {
           input.installationGateLayer ?? ProviderInstallationGate.layer,
           ThreadCommandExecutor.layer,
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
+          ...(input.agentMcpServersLayer === undefined ? [] : [input.agentMcpServersLayer]),
           layerTestProjectService,
           ...(input.portDiscoveryLayer === undefined ? [] : [input.portDiscoveryLayer]),
           ...(input.toolCallSweepGate === undefined
@@ -974,6 +977,8 @@ function runBrowserAccessScenario(input: {
   readonly mcpServers?: ServerSettingsType["mcpServers"];
   readonly projectMcpServers?: McpServerProjectOverrides;
   readonly disabledAgentMcpServers?: ReadonlyArray<string>;
+  /** Servers in the agent's own config file. */
+  readonly agentConfigServers?: ReadonlyArray<string>;
 }) {
   return Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
@@ -1018,6 +1023,10 @@ function runBrowserAccessScenario(input: {
           state,
           idleTimeoutMs: 1_000,
           mcpConfigs,
+          agentMcpServersLayer: Layer.succeed(AgentMcpServers.AgentMcpServers, {
+            list: Effect.die("unused"),
+            userServerNames: () => Effect.succeed(input.agentConfigServers ?? []),
+          }),
           serverSettingsLayer: (input.settingsUnreadable === true ||
             input.settingsReadsBeforeFailure !== undefined
             ? unreadableSettings(input.settingsReadsBeforeFailure ?? 0)
@@ -2180,6 +2189,34 @@ it.effect("ProviderSessionManagerV2 honors a project browser-access opt-out", ()
     });
     assert.isDefined(captured);
     assert.equal(captured?.browserToolsAvailable, false);
+  }),
+);
+
+it.effect("ProviderSessionManagerV2 marks sessions whose agent has its own browser server", () =>
+  Effect.gen(function* () {
+    const server = { transport: { type: "stdio" as const, command: "node", args: [], env: [] } };
+    for (const [expected, input] of [
+      [true, { mcpServers: { "tachyon-browser": { ...server, enabled: true } } }],
+      [false, { mcpServers: { "tachyon-browser": { ...server, enabled: false } } }],
+      [true, { agentConfigServers: ["chrome-devtools"] }],
+      [false, { agentConfigServers: ["tachyon-desk", "docs"] }],
+      [
+        false,
+        {
+          agentConfigServers: ["chrome-devtools"],
+          disabledAgentMcpServers: ["chrome-devtools"],
+        },
+      ],
+    ] as const) {
+      const captured = yield* runBrowserAccessScenario({
+        enableAgentBrowserAccess: true,
+        projectOverride: true,
+        ...input,
+      });
+      assert.equal(captured?.ownBrowserServer, expected);
+      // The tools stay; only the instructions to prefer them go.
+      assert.isTrue(captured?.capabilities?.has("preview"));
+    }
   }),
 );
 

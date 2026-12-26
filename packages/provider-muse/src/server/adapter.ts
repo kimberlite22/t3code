@@ -1971,7 +1971,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                 updatedAt: createdAt,
               };
           hasT3Mcp = mcpSession !== undefined;
-          hasBrowserTools = mcpSession?.capabilities?.has("preview") === true;
+          hasBrowserTools = McpProviderSession.wantsBrowserInstructions(mcpSession);
           session = {
             ...session,
             model: result.session.modelId ?? args.modelSelection.model,
