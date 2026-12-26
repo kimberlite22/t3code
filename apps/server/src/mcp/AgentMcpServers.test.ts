@@ -204,6 +204,21 @@ it.effect("reads each enabled provider instance's own home, not the default one"
       "server-off",
       "server-project",
     ]);
+    yield* fs.makeDirectory(path.join(home, ".gemini", "config"), { recursive: true });
+    yield* fs.writeFileString(
+      path.join(home, ".gemini", "config", "mcp_config.json"),
+      JSON.stringify({ mcpServers: { "server-agy": server("agy") } }),
+    );
+    yield* fs.makeDirectory(path.join(home, ".config", "opencode"), { recursive: true });
+    yield* fs.writeFileString(
+      path.join(home, ".config", "opencode", "opencode.json"),
+      JSON.stringify({
+        mcp: {
+          "server-opencode": { type: "local", command: ["echo"], enabled: true },
+          "server-opencode-off": { type: "local", command: ["echo"], enabled: false },
+        },
+      }),
+    );
     const namesOf = (instanceId: string) =>
       agentServers
         .userServerNames(ProviderInstanceId.make(instanceId))
@@ -214,6 +229,8 @@ it.effect("reads each enabled provider instance's own home, not the default one"
     // Another account's servers, turned off servers and one project's servers don't count.
     assert.deepStrictEqual(yield* namesOf("claude_personal"), ["server-b"]);
     assert.deepStrictEqual(yield* namesOf("codex"), ["codex-native"]);
+    assert.deepStrictEqual(yield* namesOf("antigravity"), ["server-agy"]);
+    assert.deepStrictEqual(yield* namesOf("opencode_work"), ["server-opencode"]);
     assert.deepStrictEqual(yield* namesOf("unknown"), []);
   }).pipe(
     Effect.scoped,
@@ -233,6 +250,12 @@ it.effect("reads each enabled provider instance's own home, not the default one"
               [ProviderInstanceId.make("codex")]: {
                 driver: ProviderDriverKind.make("codex"),
                 config: { homePath: "~/.codex-t3-native" },
+              },
+              [ProviderInstanceId.make("antigravity")]: {
+                driver: ProviderDriverKind.make("antigravity"),
+              },
+              [ProviderInstanceId.make("opencode_work")]: {
+                driver: ProviderDriverKind.make("opencode"),
               },
             },
           }),

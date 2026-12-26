@@ -217,6 +217,17 @@ export function parseCodexToml(text: string): ReadonlyArray<FoundMcpServer> {
   });
 }
 
+type NamedServer = Pick<FoundMcpServer, "name" | "disabled" | "project">;
+
+/** The names in OpenCode's `mcp`; T3 doesn't read their settings. */
+function parseOpenCodeServerNames(text: string): ReadonlyArray<NamedServer> {
+  const file: unknown = parseJsonc(text);
+  if (!isRecord(file) || !isRecord(file.mcp)) return [];
+  return Object.entries(file.mcp).flatMap(([name, entry]) =>
+    isRecord(entry) ? [{ name, disabled: entry.enabled === false }] : [],
+  );
+}
+
 interface ConfigFile {
   readonly agent: string;
   readonly driver: ProviderDriverKind;
@@ -235,6 +246,49 @@ const enabledInstances = (
     (instance) => instance.driver === driver && resolveProviderInstanceEnabled(instance),
   );
 
+/** An instance's own environment can move its home, as it does when T3 starts the agent. */
+const instanceVariable = (
+  instance: ProviderInstanceConfig,
+  name: string,
+  env: NodeJS.ProcessEnv,
+  home: string,
+) => {
+  const value = instance.environment?.findLast((entry) => entry.name === name)?.value;
+  return (
+    (typeof value === "string" ? expandHomeVariable(name, value, home) : env[name])?.trim() ?? ""
+  );
+};
+
+/** The user config files the agent T3 starts for one instance loads its servers from. */
+const sessionConfigFiles = Effect.fn("AgentMcpServers.sessionConfigFiles")(function* (
+  instanceId: ProviderInstanceId,
+  instance: ProviderInstanceConfig,
+) {
+  const path = yield* Path.Path;
+  const home = yield* HostProcess.HomeDirectory;
+  const env = yield* HostProcess.Environment;
+  if (instance.driver === "antigravity") {
+    // T3 brings this file into the profile it starts agy with; the import list reads the IDE's.
+    return [
+      { path: path.join(home, ".gemini", "config", "mcp_config.json"), parse: parseMcpServersJson },
+    ];
+  }
+  if (instance.driver === "opencode") {
+    const folder =
+      instanceVariable(instance, "OPENCODE_CONFIG_DIR", env, home) ||
+      path.join(
+        instanceVariable(instance, "XDG_CONFIG_HOME", env, home) || path.join(home, ".config"),
+        "opencode",
+      );
+    return ["opencode.json", "opencode.jsonc"].map((file) => ({
+      path: path.join(folder, file),
+      parse: parseOpenCodeServerNames,
+    }));
+  }
+  const files = yield* configFiles({ [instanceId]: instance });
+  return files.filter((config) => config.driver === instance.driver);
+});
+
 const configFiles = Effect.fn("AgentMcpServers.configFiles")(function* (
   providerInstances: ProviderInstanceConfigMap,
 ) {
@@ -245,13 +299,8 @@ const configFiles = Effect.fn("AgentMcpServers.configFiles")(function* (
     const value = env[variable]?.trim();
     return value === undefined || value.length === 0 ? path.join(home, fallback) : value;
   };
-  // An instance's own environment can move its home, as it does when T3 starts the agent.
-  const variable = (instance: ProviderInstanceConfig, name: string) => {
-    const value = instance.environment?.findLast((entry) => entry.name === name)?.value;
-    return (
-      (typeof value === "string" ? expandHomeVariable(name, value, home) : env[name])?.trim() ?? ""
-    );
-  };
+  const variable = (instance: ProviderInstanceConfig, name: string) =>
+    instanceVariable(instance, name, env, home);
   const claudeFiles: Array<string> = [];
   for (const instance of enabledInstances(providerInstances, "claudeAgent")) {
     const config = decodeClaudeSettings(instance.config ?? {});
@@ -357,16 +406,18 @@ export class AgentMcpServers extends Context.Service<
 >()("t3/mcp/AgentMcpServers") {}
 
 /** The servers one file names; a missing file, or one the agent itself couldn't read, names none. */
-const readConfigFile = Effect.fn("AgentMcpServers.readConfigFile")(function* (
+const readConfigFile = Effect.fn("AgentMcpServers.readConfigFile")(function* <
+  A extends NamedServer,
+>(
   fs: FileSystem.FileSystem,
-  config: ConfigFile,
+  config: { readonly path: string; readonly parse: (text: string) => ReadonlyArray<A> },
 ) {
   const text = yield* fs.readFileString(config.path).pipe(Effect.option);
   if (Option.isNone(text)) return [];
   return yield* Effect.try({
     try: () => config.parse(text.value),
     catch: () => "unreadable" as const,
-  }).pipe(Effect.orElseSucceed((): ReadonlyArray<FoundMcpServer> => []));
+  }).pipe(Effect.orElseSucceed((): ReadonlyArray<A> => []));
 });
 
 const make = Effect.gen(function* () {
@@ -390,13 +441,13 @@ const make = Effect.gen(function* () {
   ) {
     const instance = (yield* readProviderInstances)[instanceId];
     if (instance === undefined) return [];
-    const files = yield* configFiles({ [instanceId]: instance }).pipe(
+    const files: ReadonlyArray<{
+      readonly path: string;
+      readonly parse: (text: string) => ReadonlyArray<NamedServer>;
+    }> = yield* sessionConfigFiles(instanceId, instance).pipe(
       Effect.provideService(Path.Path, path),
     );
-    const servers = yield* Effect.forEach(
-      files.filter((config) => config.driver === instance.driver),
-      (config) => readConfigFile(fs, config),
-    );
+    const servers = yield* Effect.forEach(files, (config) => readConfigFile(fs, config));
     return servers
       .flat()
       .flatMap(({ name, project, disabled }) => (project === undefined && !disabled ? [name] : []));
