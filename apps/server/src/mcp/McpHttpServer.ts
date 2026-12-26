@@ -1737,8 +1737,8 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
     registrations,
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
 
-/** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
-export const layerTools = Layer.mergeAll(
+/** Base toolkits the T3 MCP server advertises. */
+const layerTools = Layer.mergeAll(
   layerPreviewToolkit,
   layerOrchestratorToolkit,
   layerThreadToolkit,
@@ -2042,11 +2042,11 @@ export const layerMilestoneEvents = Layer.effectDiscard(
   Layer.provide(layerWebhookTransport),
 );
 
-export const layerSwarm = servedToolkitRegistration(
+const layerSwarm = servedToolkitRegistration(
   OrchestratorSwarmToolkit,
   OrchestratorHandlers.swarmLayer,
 );
-/** Every tool registration mounted on the production /mcp transport. */
+/** Every tool registration mounted on the production /mcp transport. AgentContextBudget.test.ts measures this set. */
 export const layerProductionTools = Layer.mergeAll(layerTools, layerToolSearch, layerSwarm);
 export const layer = layerMcpTransport(
   Layer.mergeAll(layerProductionTools, layerMilestoneEvents).pipe(

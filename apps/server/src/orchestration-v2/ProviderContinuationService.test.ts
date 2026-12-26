@@ -615,51 +615,49 @@ describe("ProviderContinuationService", () => {
       yield* sink.write({ events });
     });
 
-  it.effect(
-    "defers buffered wakes past resetAt and the recovery grace, then dispatches",
-    () =>
-      Effect.gen(function* () {
-        yield* createThread(threadId);
-        const orchestrator = yield* Orchestrator.OrchestratorV2;
-        const now = yield* DateTime.now;
-        const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 30 }));
-        yield* seedUsageLimitFailedRun({
-          runId: RunId.make("run:usage-limit-buffered"),
-          now,
-          resetAt,
-        });
+  it.effect("defers buffered wakes past resetAt and the recovery grace, then dispatches", () =>
+    Effect.gen(function* () {
+      yield* createThread(threadId);
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const now = yield* DateTime.now;
+      const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 30 }));
+      yield* seedUsageLimitFailedRun({
+        runId: RunId.make("run:usage-limit-buffered"),
+        now,
+        resetAt,
+      });
 
-        let clearedCount = 0;
-        const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
-        yield* requests.offer({
-          threadId,
-          providerThreadId,
-          driver,
-          detail: "Buffered task finished.",
-          clearIfCurrent: () =>
-            Effect.sync(() => {
-              clearedCount += 1;
-            }),
-        });
-        yield* Effect.yieldNow;
+      let clearedCount = 0;
+      const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+      yield* requests.offer({
+        threadId,
+        providerThreadId,
+        driver,
+        detail: "Buffered task finished.",
+        clearIfCurrent: () =>
+          Effect.sync(() => {
+            clearedCount += 1;
+          }),
+      });
+      yield* Effect.yieldNow;
 
-        // Before resetAt and during the 15s recovery grace window, no continuation run may start.
-        yield* TestClock.adjust("30 minutes");
-        yield* TestClock.adjust("10 seconds");
-        yield* Effect.yieldNow;
-        assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 1);
+      // Before resetAt and during the 15s recovery grace window, no continuation run may start.
+      yield* TestClock.adjust("30 minutes");
+      yield* TestClock.adjust("10 seconds");
+      yield* Effect.yieldNow;
+      assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 1);
 
-        const messageCommitted = yield* awaitEvent(
-          (event) => event.type === "message.updated" && event.threadId === threadId,
-        );
-        yield* TestClock.adjust("6 seconds");
-        yield* Fiber.join(messageCommitted);
+      const messageCommitted = yield* awaitEvent(
+        (event) => event.type === "message.updated" && event.threadId === threadId,
+      );
+      yield* TestClock.adjust("6 seconds");
+      yield* Fiber.join(messageCommitted);
 
-        const after = yield* orchestrator.getThreadProjection(threadId);
-        assert.lengthOf(after.runs, 2);
-        assert.equal(after.messages[0]?.text, "Buffered task finished.");
-        assert.equal(clearedCount, 0);
-      }).pipe(Effect.provide(harnessLayer("continuation-usage-limit-buffered")), Effect.scoped),
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.lengthOf(after.runs, 2);
+      assert.equal(after.messages[0]?.text, "Buffered task finished.");
+      assert.equal(clearedCount, 0);
+    }).pipe(Effect.provide(harnessLayer("continuation-usage-limit-buffered")), Effect.scoped),
   );
 
   it.effect(
@@ -840,9 +838,7 @@ describe("ProviderContinuationService", () => {
         const after = yield* orchestrator.getThreadProjection(threadId);
         assert.equal(clearedCount, 0);
         assert.isTrue(after.messages.some((message) => message.id === delegatedMessageId));
-        assert.isTrue(
-          after.messages.some((message) => message.text === "Buffered Claude output."),
-        );
+        assert.isTrue(after.messages.some((message) => message.text === "Buffered Claude output."));
       }).pipe(Effect.provide(harnessLayer("continuation-usage-limit-early-resume")), Effect.scoped),
   );
 

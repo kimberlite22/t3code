@@ -36,6 +36,27 @@ jobs:
       test_server: ${{ steps.detect.outputs.test_server }}
     steps:
       - name: Checkout
+        id: checkout
+        continue-on-error: true
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
+          sparse-checkout: |
+            /pnpm-workspace.yaml
+            /.github/scripts/ci-changes.cjs
+            /.github/actions/ci-changes/
+            /*/package.json
+            /*/*/package.json
+            /apps/mobile-nitro/Modules/*/package.json
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Wait before retrying checkout
+        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' }}
+        run: sleep 5
+
+      - name: Retry checkout
+        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' }}
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 2
@@ -171,6 +192,22 @@ jobs:
         scripts/smoke-built-server.ts
     steps:
       - name: Checkout
+        id: checkout
+        continue-on-error: true
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Wait before retrying checkout
+        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' }}
+        run: sleep 5
+
+      - name: Retry checkout
+        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' }}
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           sparse-checkout: |
@@ -268,6 +305,22 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - name: Checkout
+        id: checkout
+        continue-on-error: true
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Wait before retrying checkout
+        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' }}
+        run: sleep 5
+
+      - name: Retry checkout
+        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' }}
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           sparse-checkout: |
@@ -297,6 +350,22 @@ jobs:
         shard: [1, 2, 3, 4]
     steps:
       - name: Checkout
+        id: checkout
+        continue-on-error: true
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Wait before retrying checkout
+        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' }}
+        run: sleep 5
+
+      - name: Retry checkout
+        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' }}
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           sparse-checkout: |
@@ -322,6 +391,22 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Checkout
+        id: checkout
+        continue-on-error: true
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Wait before retrying checkout
+        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' }}
+        run: sleep 5
+
+      - name: Retry checkout
+        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' }}
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           sparse-checkout: |
@@ -373,6 +458,22 @@ jobs:
         shell: bash
     steps:
       - name: Checkout
+        id: checkout
+        continue-on-error: true
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Wait before retrying checkout
+        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' }}
+        run: sleep 5
+
+      - name: Retry checkout
+        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' }}
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           sparse-checkout: |
