@@ -68,14 +68,22 @@ describe("pi T3 MCP injection", () => {
     assert.notInclude(launch.args, "--no-extensions");
     assert.equal(launch.env[T3_MCP_URL_ENV], "http://127.0.0.1:43123/mcp");
     assert.equal(launch.env[T3_MCP_BEARER_ENV], "secret-pi-token");
-    for (const preview of [false, true]) {
+    for (const [preview, ownBrowserServer] of [
+      [false, false],
+      [true, false],
+      [true, true],
+    ] as const) {
       const gated = buildPiRpcLaunch({
         launchArgs: [],
         environment: {},
         extensionPath: "/tmp/extension.ts",
-        mcpSession: { ...mcpSession, capabilities: new Set(preview ? ["preview" as const] : []) },
+        mcpSession: {
+          ...mcpSession,
+          capabilities: new Set(preview ? ["preview" as const] : []),
+          ownBrowserServer,
+        },
       });
-      assert.equal(gated.env[T3_MCP_BROWSER_TOOLS_ENV], preview ? "1" : "0");
+      assert.equal(gated.env[T3_MCP_BROWSER_TOOLS_ENV], preview && !ownBrowserServer ? "1" : "0");
     }
     assert.equal(launch.env[T3_PI_RUNTIME_MODE_ENV], "approval-required");
     assert.equal(launch.env[T3_PI_MCP_EXTENSION_PATH_ENV], "/tmp/cache/pi-t3-mcp-extension.ts");

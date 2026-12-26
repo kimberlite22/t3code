@@ -9172,7 +9172,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               modelSelection: turnInput.modelSelection,
               hasT3Mcp: mcpSession !== undefined,
               agentFeedback: turnInput.agentFeedback ?? "off",
-              browserToolsAvailable: mcpSession?.browserToolsAvailable ?? true,
+              browserToolsAvailable:
+                (mcpSession?.browserToolsAvailable ?? true) &&
+                mcpSession?.ownBrowserServer !== true,
               deviceToolsAvailable: mcpSession?.capabilities?.has("device") ?? false,
               homeWidgetsAvailable: Option.exists(
                 yield* Effect.serviceOption(FeatureFlags.FeatureFlags),

@@ -66,6 +66,11 @@ export interface McpProviderSessionConfig {
   /** Omit preview_* instructions when the user withholds agent browser access. */
   readonly browserToolsAvailable: boolean;
   readonly capabilities?: ReadonlySet<string>;
+  /**
+   * The agent has a browser MCP server of its own (`isBrowserMcpServer`). It keeps the `preview_*`
+   * tools, but T3 no longer tells it to prefer them.
+   */
+  readonly ownBrowserServer?: boolean;
   readonly agentDeviceEnvironment?: Readonly<Record<string, string>>;
   /** True while a delegated task this thread started will wake it with its result. */
   readonly hasPendingWake?: Effect.Effect<boolean>;
@@ -80,6 +85,21 @@ export interface McpProviderSessionConfig {
    */
   readonly gatewaySignInRequired?: (server: string) => Effect.Effect<boolean>;
 }
+
+const BROWSER_MCP_SERVERS: ReadonlySet<string> = new Set([
+  "chrome-devtools",
+  "tachyon",
+  "tachyon-browser",
+]);
+
+/** Whether a server name is a browser the user set up for their agents. `tachyon-desk` is not one. */
+export const isBrowserMcpServer = (name: string): boolean =>
+  BROWSER_MCP_SERVERS.has(name.toLowerCase().replaceAll("_", "-"));
+
+/** Whether to send the `## T3 Code browser` section, which makes `preview_*` the default browser. */
+export const wantsBrowserInstructions = (
+  session: Pick<McpProviderSessionConfig, "capabilities" | "ownBrowserServer"> | undefined,
+): boolean => session?.capabilities?.has("preview") === true && session.ownBrowserServer !== true;
 
 export function withAgentDeviceEnvironment(
   base: NodeJS.ProcessEnv,

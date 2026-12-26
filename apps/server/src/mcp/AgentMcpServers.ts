@@ -8,6 +8,7 @@ import {
   ProviderDriverKind,
   type ProviderInstanceConfig,
   type ProviderInstanceConfigMap,
+  type ProviderInstanceId,
   resolveProviderInstanceEnabled,
   type AgentMcpServer,
   type AgentMcpServerSource,
@@ -345,26 +346,62 @@ export class AgentMcpServers extends Context.Service<
      * once, with each file it came from; a missing or unreadable file names none.
      */
     readonly list: Effect.Effect<{ readonly servers: ReadonlyArray<AgentMcpServer> }>;
+    /**
+     * Names of the servers one provider instance's own config turns on for every project. Empty
+     * for agents whose config T3 doesn't read.
+     */
+    readonly userServerNames: (
+      instanceId: ProviderInstanceId,
+    ) => Effect.Effect<ReadonlyArray<string>>;
   }
 >()("t3/mcp/AgentMcpServers") {}
+
+/** The servers one file names; a missing file, or one the agent itself couldn't read, names none. */
+const readConfigFile = Effect.fn("AgentMcpServers.readConfigFile")(function* (
+  fs: FileSystem.FileSystem,
+  config: ConfigFile,
+) {
+  const text = yield* fs.readFileString(config.path).pipe(Effect.option);
+  if (Option.isNone(text)) return [];
+  return yield* Effect.try({
+    try: () => config.parse(text.value),
+    catch: () => "unreadable" as const,
+  }).pipe(Effect.orElseSucceed((): ReadonlyArray<FoundMcpServer> => []));
+});
 
 const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const icons = yield* Effect.serviceOption(McpServerIcons.McpServerIcons);
   const serverSettings = yield* ServerSettingsService.ServerSettingsService;
+  // The instances the registry runs, project-enabled ones included. Unreadable settings name
+  // no Claude or Codex instance, so no file of theirs is offered.
+  const readProviderInstances = serverSettings.getSettings.pipe(
+    Effect.map(deriveProviderInstanceConfigMap),
+    Effect.orElseSucceed((): ProviderInstanceConfigMap => ({})),
+  );
   const list = Effect.fn("AgentMcpServers.list")(function* () {
-    // The instances the registry runs, project-enabled ones included. Unreadable settings name
-    // no Claude or Codex instance, so no file of theirs is offered.
-    const providerInstances = yield* serverSettings.getSettings.pipe(
-      Effect.map(deriveProviderInstanceConfigMap),
-      Effect.orElseSucceed((): ProviderInstanceConfigMap => ({})),
-    );
-    return yield* listFrom(fs, icons, providerInstances).pipe(
+    return yield* listFrom(fs, icons, yield* readProviderInstances).pipe(
       Effect.provideService(Path.Path, path),
     );
   });
-  return AgentMcpServers.of({ list: list() });
+  const userServerNames = Effect.fn("AgentMcpServers.userServerNames")(function* (
+    instanceId: ProviderInstanceId,
+  ) {
+    const instance = (yield* readProviderInstances)[instanceId];
+    if (instance === undefined) return [];
+    const files = yield* configFiles({ [instanceId]: instance }).pipe(
+      Effect.provideService(Path.Path, path),
+    );
+    const servers = yield* Effect.forEach(
+      files.filter((config) => config.driver === instance.driver),
+      (config) => readConfigFile(fs, config),
+    );
+    return servers
+      .flat()
+      .flatMap(({ name, project, disabled }) => (project === undefined && !disabled ? [name] : []));
+  });
+  return AgentMcpServers.of({ list: list(), userServerNames });
 });
 
 export const layer = Layer.effect(AgentMcpServers, make);
@@ -386,14 +423,7 @@ const listFrom = Effect.fn("AgentMcpServers.listFrom")(function* (
     }
   >();
   for (const config of yield* configFiles(providerInstances)) {
-    const text = yield* fs.readFileString(config.path).pipe(Effect.option);
-    if (Option.isNone(text)) continue;
-    // A file the agent itself couldn't read either names nothing worth offering.
-    const servers = yield* Effect.try({
-      try: () => config.parse(text.value),
-      catch: () => "unreadable" as const,
-    }).pipe(Effect.orElseSucceed(() => []));
-    for (const { project, disabled, ...server } of servers) {
+    for (const { project, disabled, ...server } of yield* readConfigFile(fs, config)) {
       const source: AgentMcpServerSource = {
         agent: config.agent,
         driver: config.driver,

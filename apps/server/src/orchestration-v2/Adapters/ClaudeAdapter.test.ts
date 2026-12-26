@@ -950,6 +950,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       readonly mcp: boolean;
       readonly deviceToolsAvailable: boolean;
       readonly browserToolsAvailable?: boolean;
+      readonly ownBrowserServer?: boolean;
       readonly agentFeedback?: "off" | "on-request" | "auto";
     }) => {
       const opts = ClaudeAdapter.makeClaudeQueryOptions({
@@ -965,6 +966,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
           : {}),
         deviceToolsAvailable: input.deviceToolsAvailable,
         browserToolsAvailable: input.browserToolsAvailable ?? false,
+        ownBrowserServer: input.ownBrowserServer ?? false,
         agentFeedback: input.agentFeedback ?? "off",
         environment: {},
       });
@@ -1014,6 +1016,15 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       );
     }
     assert.deepEqual(await subagentContext({ mcp: true, deviceToolsAvailable: false }), []);
+    assert.deepEqual(
+      await subagentContext({
+        mcp: true,
+        deviceToolsAvailable: false,
+        browserToolsAvailable: true,
+        ownBrowserServer: true,
+      }),
+      [],
+    );
     assert.deepEqual(
       await subagentContext({
         mcp: false,
@@ -2178,6 +2189,7 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
           readonly environment?: NodeJS.ProcessEnv;
           readonly launchArgs?: string;
           readonly browserAccess?: boolean;
+          readonly ownBrowserServer?: boolean;
         }) =>
           Effect.scoped(
             Effect.gen(function* () {
@@ -2197,12 +2209,17 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
                   capabilities: new Set(
                     browserAccess ? ["orchestration", "preview"] : ["orchestration"],
                   ),
+                  ownBrowserServer: opts?.ownBrowserServer ?? false,
                 }),
               );
               yield* h.startTurn("Open my dashboard.");
               const openedOpts = h.claude.latestOptions();
               assert.notProperty(openedOpts?.extraArgs ?? {}, "chrome");
-              return { env: openedOpts?.env, extraArgs: openedOpts?.extraArgs ?? {} };
+              return {
+                env: openedOpts?.env,
+                extraArgs: openedOpts?.extraArgs ?? {},
+                systemPrompt: encodeJsonString(openedOpts?.systemPrompt),
+              };
             }),
           );
 
@@ -2219,6 +2236,11 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
           CLAUDE_CODE_ENABLE_CFC: "1",
         });
         assert.deepStrictEqual(sharedEnv, { PATH: "/usr/bin" });
+        assert.include((yield* opened()).systemPrompt, "## T3 Code browser");
+        // The agent's own browser server drops only the guidance, not Claude in Chrome.
+        const ownBrowser = yield* opened({ ownBrowserServer: true });
+        assert.notInclude(ownBrowser.systemPrompt, "## T3 Code browser");
+        assert.strictEqual(ownBrowser.env?.CLAUDE_CODE_ENABLE_CFC, "1");
         assert.isUndefined((yield* opened({ browserAccess: false })).env?.CLAUDE_CODE_ENABLE_CFC);
         const optedOut = yield* opened({ launchArgs: "--no-chrome" });
         assert.isUndefined(optedOut.env?.CLAUDE_CODE_ENABLE_CFC);

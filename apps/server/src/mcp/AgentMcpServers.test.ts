@@ -178,7 +178,10 @@ it.effect("reads each enabled provider instance's own home, not the default one"
     yield* fs.makeDirectory(path.join(home, ".claude_personal"));
     yield* fs.writeFileString(
       path.join(home, ".claude_personal", ".claude.json"),
-      JSON.stringify({ mcpServers: { "server-b": server("b") } }),
+      JSON.stringify({
+        mcpServers: { "server-b": server("b"), "server-off": { ...server("off"), disabled: true } },
+        projects: { "/repo": { mcpServers: { "server-project": server("project") } } },
+      }),
     );
     yield* fs.makeDirectory(path.join(home, ".codex"));
     yield* fs.writeFileString(
@@ -198,7 +201,20 @@ it.effect("reads each enabled provider instance's own home, not the default one"
     assert.deepStrictEqual(servers.map(({ name }) => name).toSorted(), [
       "codex-native",
       "server-b",
+      "server-off",
+      "server-project",
     ]);
+    const namesOf = (instanceId: string) =>
+      agentServers
+        .userServerNames(ProviderInstanceId.make(instanceId))
+        .pipe(
+          Effect.provideService(HostProcess.HomeDirectory, home),
+          Effect.provideService(HostProcess.Environment, {}),
+        );
+    // Another account's servers, turned off servers and one project's servers don't count.
+    assert.deepStrictEqual(yield* namesOf("claude_personal"), ["server-b"]);
+    assert.deepStrictEqual(yield* namesOf("codex"), ["codex-native"]);
+    assert.deepStrictEqual(yield* namesOf("unknown"), []);
   }).pipe(
     Effect.scoped,
     Effect.provide(
