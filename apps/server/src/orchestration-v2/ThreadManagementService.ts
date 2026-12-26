@@ -2494,19 +2494,13 @@ const layerLegacyV1ThreadImporterNoop = Layer.succeed(
   }),
 );
 
-export const layer: Layer.Layer<
-  ThreadManagementService,
-  never,
-  | Orchestrator.OrchestratorV2
-  | ProviderSessionManager.ProviderSessionManagerV2
-  | ServerSettings.ServerSettingsService
-  | CommandReceiptStore.CommandReceiptStoreV2
-> = Layer.effect(ThreadManagementService, make).pipe(
+export const layerWithWorktreeRestore = Layer.effect(ThreadManagementService, make).pipe(
   Layer.provide(layerCommandOutputPassThrough),
   Layer.provide(layerLegacyV1ThreadImporterNoop),
-  Layer.provide(layerThreadWorktreeRestoreNoop),
   Layer.provide(ThreadCommandExecutor.layer),
 );
+
+export const layer = layerWithWorktreeRestore.pipe(Layer.provide(layerThreadWorktreeRestoreNoop));
 
 export const layerWithLegacyImporter: Layer.Layer<
   ThreadManagementService,

@@ -79,6 +79,7 @@ import * as TaskFolders from "../src/workspace/TaskFolders.ts";
 import * as TaskFolderStore from "../src/workspace/TaskFolderStore.ts";
 import * as WorkspacePaths from "../src/workspace/WorkspacePaths.ts";
 import * as ProviderReplayHarness from "./ProviderReplayHarness.ts";
+import * as ProviderTurnStartFixtures from "./ProviderTurnStartFixtures.ts";
 
 const layerTerminalManager = Layer.effect(
   TerminalManager.TerminalManager,
@@ -185,6 +186,7 @@ export const makeMcpTestBaseLayer = (options?: {
   readonly managedPolicy?: Parameters<typeof ManagedPolicy.layerTest>[0];
   readonly runEffectWorker?: boolean;
   readonly recoverOnStartup?: boolean;
+  readonly worktreeRestore?: typeof ProviderTurnStartFixtures.layerRestore;
   readonly databaseLayer?: ProviderReplayHarness.ProviderReplayLayerOptions["databaseLayer"];
   readonly adapterRegistry?: Layer.Layer<ProviderAdapterRegistry.ProviderAdapterRegistryV2>;
   readonly providerRegistry?: Layer.Layer<ProviderRegistry.ProviderRegistry>;
@@ -204,6 +206,8 @@ export const makeMcpTestBaseLayer = (options?: {
     { name: options?.name ?? "mcp-test" },
     layerAdapters,
     {
+      // The replay runtime builds the shared Git driver first. It captures the worktree root.
+      serverConfigLayer: layerConfig,
       databaseLayer: layerDatabase,
       ...(options?.recoverOnStartup === true
         ? { recoverOnStartup: true }
@@ -224,7 +228,20 @@ export const makeMcpTestBaseLayer = (options?: {
   const layerSettings = ServerSettings.layerTest(options?.settings).pipe(
     Layer.provide(layerManagedPolicy),
   );
-  const layerThreads = ThreadManagementService.layer.pipe(
+  const layerThreads = (
+    options?.worktreeRestore
+      ? ThreadManagementService.layerWithWorktreeRestore.pipe(
+          // The replay fixture's project service uses an isolated empty database.
+          Layer.provide(
+            Layer.fresh(options.worktreeRestore).pipe(
+              Layer.provide(ProjectStore.layer),
+              Layer.provide(layerConfig),
+              Layer.provide(ProviderTurnStartFixtures.layerRealGit),
+            ),
+          ),
+        )
+      : ThreadManagementService.layer
+  ).pipe(
     Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
     Layer.provideMerge(Layer.mergeAll(layerOrchestrator, layerSettings, layerManagedPolicy)),
     Layer.provideMerge(EventSink.layer.pipe(Layer.provide(layerStores))),

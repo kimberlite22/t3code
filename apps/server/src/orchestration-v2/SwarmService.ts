@@ -52,23 +52,35 @@ const make = Effect.gen(function* () {
       const tracked = current.peers.find(
         (p) => p.threadId === peer.threadId && p.state !== "killed",
       );
-      if (current.swarm.status === "settled" || !tracked) return;
-      if (!reply) {
-        const snapshot = yield* bridge.host.snapshot(swarm, peer);
+      if (!tracked) return;
+      // Only the owner can initiate a connection. Keep the return path for posts after settlement.
+      if (current.swarm.status === "settled") seen = undefined;
+      else if (!reply) {
+        const snapshot = yield* bridge.host.snapshot(current.swarm, tracked);
         const fingerprint = `${snapshot.updatedAt}:${snapshot.busy}:${snapshot.runId ?? ""}:${snapshot.failure ?? ""}`;
         if (fingerprint !== seen || (tracked.state === "working") !== snapshot.busy) {
           yield* engine.reconcile(swarm.swarmId, peer.threadId);
           seen = fingerprint;
         }
       }
-      const { pending } = yield* bridge.exchange({ swarm, peer, operation: "watch", reply });
+      const { pending } = yield* bridge.exchange({
+        swarm: current.swarm,
+        peer: tracked,
+        operation: "watch",
+        reply,
+      });
       if (reply && pending?.id !== reply.id) yield* engine.acknowledge(peer, reply.id);
       reply = pending ? yield* engine.linkedRequest(peer, pending) : undefined;
+      if (pending?.command.type === "post" && reply?.error === undefined)
+        yield* resume(swarm.swarmId);
     }
   });
   const register = Effect.fn("Swarm.register")(function* (swarm: Swarm, peer: SwarmPeer) {
     const id = peer.threadId;
-    if (swarm.status === "settled" || peer.state === "killed") {
+    if (
+      peer.state === "killed" ||
+      (swarm.status === "settled" && peer.environmentId === local.here)
+    ) {
       localIds.delete(id);
       activity.delete(id);
       return;
@@ -81,7 +93,7 @@ const make = Effect.gen(function* () {
     followers.add(id);
     yield* follow(swarm, peer).pipe(
       Effect.tapError((e) => Effect.logWarning(e.message)),
-      // oxlint-disable-next-line t3code/no-unbounded-retry -- A paired machine can be offline until the peer is killed or the swarm settles.
+      // oxlint-disable-next-line t3code/no-unbounded-retry -- A paired machine can be offline until the peer is killed.
       Effect.retry(Schedule.spaced("10 seconds")),
       Effect.ensuring(
         Effect.sync(() => {
@@ -130,31 +142,37 @@ const make = Effect.gen(function* () {
         .pipe(Effect.ignore({ log: "Warn", message: "Swarm peer adoption skipped." }));
     }
   });
-  const syncSwarm = Effect.fn("Swarm.syncSwarm")(function* (swarmId: string) {
-    if (held.has(swarmId)) return;
-    const current = yield* engine.details(swarmId).pipe(Effect.orElseSucceed(() => null));
-    if (!current || current.swarm.status !== "active") return;
-    watched.add(swarmId);
-    for (const peer of current.peers) {
-      yield* register(current.swarm, peer);
-      if (localIds.has(peer.threadId))
-        yield* engine.reconcile(swarmId, peer.threadId).pipe(Effect.ignoreCause({ log: true }));
-    }
-  });
-  const release = Effect.fn("Swarm.release")(function* (swarmId: string) {
-    if (!held.delete(swarmId)) return;
-    const initial = yield* engine.details(swarmId);
-    if (initial.swarm.status === "active") {
-      yield* adoptMissing(initial.swarm);
-      watched.add(swarmId);
-    }
-    const current = yield* engine.details(swarmId);
-    for (const peer of current.peers) {
-      yield* register(current.swarm, peer);
-      if (localIds.has(peer.threadId))
-        yield* engine.reconcile(swarmId, peer.threadId).pipe(Effect.ignoreCause({ log: true }));
-    }
-  });
+  const tracking = yield* KeyedLock.make<string>();
+  // A settle and a post can return in either order. Register the stored state, not the caller's copy.
+  const syncSwarm = Effect.fn("Swarm.syncSwarm")(
+    function* (swarmId: string, recover = false) {
+      const peers = yield* Effect.uninterruptible(
+        tracking.withLock(
+          swarmId,
+          Effect.gen(function* () {
+            let current = yield* engine.details(swarmId);
+            const active = current.swarm.status === "active";
+            const reconcile = active && (recover || !watched.has(swarmId));
+            if (active && (recover || held.has(swarmId))) {
+              yield* adoptMissing(current.swarm);
+              current = yield* engine.details(swarmId);
+            }
+            held.delete(swarmId);
+            if (current.swarm.status === "active") watched.add(swarmId);
+            else watched.delete(swarmId);
+            for (const peer of current.peers) yield* register(current.swarm, peer);
+            return reconcile ? current.peers : [];
+          }),
+        ),
+      );
+      for (const peer of peers)
+        if (localIds.has(peer.threadId))
+          yield* engine.reconcile(swarmId, peer.threadId).pipe(Effect.ignoreCause({ log: true }));
+    },
+    Effect.ignoreCause({ log: true }),
+  );
+  const resume = (swarmId: string): Effect.Effect<void> =>
+    watched.has(swarmId) ? Effect.void : syncSwarm(swarmId);
   const manage = Effect.fn("Swarm.manageThread")(function* (actor: Actor, input: SwarmManage) {
     if (actor !== "user" && !("linked" in actor) && (yield* linked(actor))) {
       if (input.action === "status" && input.swarmId)
@@ -167,18 +185,13 @@ const make = Effect.gen(function* () {
       .manage(actor, input)
       .pipe(
         Effect.onInterrupt(() =>
-          input.action === "add" && input.swarmId ? syncSwarm(input.swarmId) : Effect.void,
+          input.action === "add" && input.swarmId && !held.has(input.swarmId)
+            ? syncSwarm(input.swarmId, true)
+            : Effect.void,
         ),
       );
     if (input.action === "status" && held.has(result.swarm.swarmId)) return result;
-    yield* Effect.uninterruptible(
-      Effect.gen(function* () {
-        held.delete(result.swarm.swarmId);
-        if (result.swarm.status === "active") watched.add(result.swarm.swarmId);
-        else watched.delete(result.swarm.swarmId);
-        for (const p of result.peers) yield* register(result.swarm, p);
-      }),
-    );
+    yield* syncSwarm(result.swarm.swarmId);
     if (input.action === "add") {
       const peer = result.peers.find((p) => p.name === input.name);
       if (peer && peer.environmentId === local.here) {
@@ -195,7 +208,7 @@ const make = Effect.gen(function* () {
     if (actor !== "user" && (yield* linked(actor)))
       return yield* bridge.post(actor.thread.threadId, input);
     const message = yield* engine.post(actor, input);
-    yield* release(input.swarmId);
+    yield* resume(input.swarmId);
     return message;
   });
   const read = Effect.fn("Swarm.readThread")(function* (
@@ -244,24 +257,13 @@ const make = Effect.gen(function* () {
       Effect.retry(Schedule.spaced("1 second")),
       Effect.forkIn(scope, { startImmediately: true }),
     );
-    for (const { id } of yield* engine.active()) {
+    for (const { id, status } of yield* engine.tracked()) {
       if (devHoldOnStart) {
         // Hold pre-existing swarms on dev startup so copied databases never wake real providers.
         held.add(id);
         continue;
       }
-      // Isolate corrupt or missing rows so one swarm cannot prevent the server from starting.
-      yield* Effect.gen(function* () {
-        const initial = yield* engine.details(id);
-        yield* adoptMissing(initial.swarm);
-        const current = yield* engine.details(id);
-        watched.add(id);
-        for (const peer of current.peers) {
-          yield* register(current.swarm, peer);
-          if (localIds.has(peer.threadId))
-            yield* engine.reconcile(id, peer.threadId).pipe(Effect.ignoreCause({ log: true }));
-        }
-      }).pipe(Effect.ignoreCause({ log: true }));
+      yield* syncSwarm(id, status === "active");
     }
     yield* Effect.gen(function* () {
       for (const [id, time] of activity) {

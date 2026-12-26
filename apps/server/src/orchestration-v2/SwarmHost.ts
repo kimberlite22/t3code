@@ -303,6 +303,7 @@ export const makeLocalHost = Effect.gen(function* () {
       branch: t.branch,
       busy: isPeerBusy,
       runBusy: runBusy(t),
+      archived: t.archivedAt !== null && t.lineage.swarmPeer === true,
       latestAssistantText: messages.findLast((m) => m.text.trim() !== "")?.text ?? null,
       runId: t.latestRunId,
       activeRunId: t.activeRunId,
@@ -320,9 +321,20 @@ export const makeLocalHost = Effect.gen(function* () {
       },
     };
   });
-  const isBusy: Host["isBusy"] = Effect.fn("SwarmHost.isBusy")(function* (s, p) {
-    return runBusy(yield* shell(p?.threadId ?? s.coordinatorThreadId));
-  });
+  const prepareWake: Host["prepareWake"] = Effect.fn("SwarmHost.prepareWake")(function* (s, p) {
+    const t = yield* shell(p?.threadId ?? s.coordinatorThreadId);
+    if (p && t.archivedAt !== null && t.lineage.swarmPeer === true) {
+      const limits = yield* shell(s.coordinatorThreadId);
+      yield* threads
+        .dispatch({
+          type: "thread.unarchive",
+          threadId: t.id,
+          commandId: CommandId.make(yield* random.uuidV4()),
+        })
+        .pipe(Effect.provideService(DispatchModeLimit, limits));
+    }
+    return runBusy(t);
+  }, Effect.mapError(asFailure));
   const activeRun: Host["activeRun"] = Effect.fn("SwarmHost.activeRun")(function* (_, p) {
     const t = yield* shell(p.threadId);
     return t.activeRunId ?? t.latestRunId;
@@ -465,7 +477,7 @@ export const makeLocalHost = Effect.gen(function* () {
     snapshot,
     shell,
     stored,
-    isBusy,
+    prepareWake,
     activeRun,
     send,
     stop,
