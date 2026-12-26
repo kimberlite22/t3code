@@ -25596,6 +25596,8 @@
   "13dcf62fa60974af": "Смотрите, как команда агентов работает вместе, и читайте их переписку.",
   "c2c8335887203352": "Raw audio compression",
   "0fc8fb9ec0196f74": "voice recording opus ogg wav bitrate compress audio size",
+  "1630406e0494eb4b": "Auto",
+  "ce0f40939fbe3b16": "Match each provider's max rate (16 kbps for Gemini, 48 kbps for Codex)",
   "faba20164ad8eab7": "16 kbps (Opus)",
   "6c993d23ab2cfeac": "Smallest, matches Gemini's 16 kbps input",
   "c2145be99bb54010": "24 kbps (Opus)",
@@ -25608,5 +25610,5 @@
   "a4eea45893dab35f": "Maximum Opus speech quality",
   "d2e610099ec67fe8": "Uncompressed (WAV)",
   "a6ef5619c678614e": "Original 16 kHz PCM at 256 kbps",
-  "a63640a9608ed8bc": "Compress recordings with Opus before sending. Gemini downsamples uploaded audio to 16 kbps mono."
+  "34395c91e6967c67": "Compress recordings with Opus before sending. Auto matches each provider's rate (16 kbps for Gemini)."
 }

@@ -255,11 +255,33 @@ export function encodeSpeechWav(samples: Float32Array | { readonly s16le: Uint8A
   return new Uint8Array(buffer);
 }
 
+export interface VoiceRawAudioCompressionTarget {
+  readonly driver?: string | null | undefined;
+  readonly model?: string | null | undefined;
+}
+
+/** Resolves `auto` to the highest Opus bitrate each provider's audio encoder retains. */
+export function resolveVoiceRawAudioCompression(
+  compression: VoiceRawAudioCompression,
+  target?: VoiceRawAudioCompressionTarget,
+): Exclude<VoiceRawAudioCompression, "auto"> {
+  if (compression !== "auto") return compression;
+  if (
+    target?.driver === "antigravity" ||
+    (typeof target?.model === "string" && /(?:^|[^a-z])gemini(?:[^a-z]|$)/i.test(target.model))
+  ) {
+    return "opus-16k";
+  }
+  if (target?.driver === "codex") return "opus-48k";
+  return "opus-32k";
+}
+
 /** Returns the target Opus bitrate in bits/sec, or null for uncompressed WAV. */
 export function voiceRawAudioCompressionBitrate(
   compression: VoiceRawAudioCompression,
+  target?: VoiceRawAudioCompressionTarget,
 ): number | null {
-  switch (compression) {
+  switch (resolveVoiceRawAudioCompression(compression, target)) {
     case "none":
       return null;
     case "opus-16k":

@@ -172,6 +172,10 @@ const RAW_AUDIO_COMPRESSION_MODES: Record<
   VoiceRawAudioCompression,
   { label: string | Msg; hint: string }
 > = {
+  auto: {
+    label: msg({ context: "raw audio compression mode" })`Auto`,
+    hint: msg("Match each provider's max rate (16 kbps for Gemini, 48 kbps for Codex)"),
+  },
   "opus-16k": {
     label: msg("16 kbps (Opus)"),
     hint: msg("Smallest, matches Gemini's 16 kbps input"),
@@ -1893,7 +1897,7 @@ export function VoiceSettingsPanel() {
           {...setting("voice-raw-audio-compression")}
           title={gt`Raw audio compression`}
           devicePreference
-          description={gt`Compress recordings with Opus before sending. Gemini downsamples uploaded audio to 16 kbps mono.`}
+          description={gt`Compress recordings with Opus before sending. Auto matches each provider's rate (16 kbps for Gemini).`}
           control={
             <Select
               value={settings.voiceRawAudioCompression}

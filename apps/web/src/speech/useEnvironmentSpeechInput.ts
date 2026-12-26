@@ -24,7 +24,10 @@ import type {
   SpeechBenchmarkTier,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { chooseSetupSpeechModel } from "@t3tools/shared/speech";
+import {
+  chooseSetupSpeechModel,
+  type VoiceRawAudioCompressionTarget,
+} from "@t3tools/shared/speech";
 import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
@@ -111,6 +114,7 @@ export type VoiceInputPersistentDraft = {
 type HookInput = {
   /** Model support gates starting a recording. The same draft can still finish it after a switch. */
   readonly acceptsAudio?: boolean;
+  readonly audioTarget?: VoiceRawAudioCompressionTarget | undefined;
   readonly attachAudio?: ((recording: EncodedVoiceRecording) => Promise<void>) | undefined;
   /** True only for explicit transcription tests in settings so raw-audio mode does not block them. */
   readonly forceDictation?: boolean | undefined;
@@ -443,6 +447,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
             const encoded = await encodeVoiceRecording(
               samples,
               getClientSettings().voiceRawAudioCompression,
+              current.audioTarget,
             );
             signal.throwIfAborted();
             await current.attachAudio(encoded);

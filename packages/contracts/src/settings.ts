@@ -407,6 +407,7 @@ export const VoiceShortcutMode = Schema.Literals(["auto", "hold", "toggle"]);
 export type VoiceShortcutMode = typeof VoiceShortcutMode.Type;
 
 export const VoiceRawAudioCompression = Schema.Literals([
+  "auto",
   "none",
   "opus-16k",
   "opus-24k",
@@ -645,7 +646,7 @@ export const ClientSettingsSchema = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
   voiceRawAudioCompression: VoiceRawAudioCompression.pipe(
-    Schema.withDecodingDefault(Effect.succeed("opus-32k")),
+    Schema.withDecodingDefault(Effect.succeed("auto")),
   ),
   voiceShortcutMode: VoiceShortcutMode.pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
   readAloud: ReadAloudPreference,

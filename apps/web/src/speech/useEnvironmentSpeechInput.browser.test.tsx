@@ -808,7 +808,7 @@ it("keeps a raw recording in its thread draft while a question prompt takes the 
 
 it("compresses raw recordings to Ogg Opus by default and keeps WAV when compression is off", async () => {
   setup({ destination: "env-a" });
-  mocks.settings = { voiceRawAudio: true, voiceRawAudioCompression: "opus-32k" };
+  mocks.settings = { voiceRawAudio: true, voiceRawAudioCompression: "auto" };
   const tone = new Float32Array(16_000);
   for (let i = 0; i < tone.length; i++) tone[i] = Math.sin((2 * Math.PI * 440 * i) / 16_000) * 0.25;
   using _fetch = stubGlobal("fetch", async () => new Response(tone.buffer.slice(0)));

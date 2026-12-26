@@ -3,6 +3,7 @@ import {
   encodeSpeechWav,
   muxOggOpus,
   type OggOpusPacket,
+  type VoiceRawAudioCompressionTarget,
   voiceRawAudioCompressionBitrate,
   voiceRecordingFilename,
 } from "@t3tools/shared/speech";
@@ -134,10 +135,11 @@ async function encodeOpusOgg(
 export async function encodeVoiceRecording(
   samples: Float32Array,
   compression: VoiceRawAudioCompression,
+  target?: VoiceRawAudioCompressionTarget,
 ): Promise<EncodedVoiceRecording> {
   const peaks = recordingPeaksFromFloat32(samples);
   const durationMs = Math.max(1, Math.round((samples.length / CAPTURE_SAMPLE_RATE) * 1_000));
-  const bitrate = voiceRawAudioCompressionBitrate(compression);
+  const bitrate = voiceRawAudioCompressionBitrate(compression, target);
   if (bitrate !== null && samples.length > 0) {
     const ogg = await encodeOpusOgg(samples, bitrate);
     if (ogg !== null) {

@@ -10,6 +10,7 @@ import {
   isOggOpusHeader,
   muxOggOpus,
   resolveSpeechVocabulary,
+  resolveVoiceRawAudioCompression,
   voiceMessageDuration,
   voiceRawAudioCompressionBitrate,
   voiceRecordingFilename,
@@ -253,10 +254,26 @@ describe("raw audio Ogg Opus muxing and duration", () => {
     );
   });
 
-  it("maps compression presets to Opus bitrates and null for WAV", () => {
+  it("resolves auto compression per provider and respects explicit bitrates", () => {
+    expect(
+      resolveVoiceRawAudioCompression("auto", { driver: "antigravity", model: "gemini-4-neon" }),
+    ).toBe("opus-16k");
+    expect(
+      resolveVoiceRawAudioCompression("auto", { driver: "acp", model: "gemini-2.5-pro" }),
+    ).toBe("opus-16k");
+    expect(resolveVoiceRawAudioCompression("auto", { driver: "codex", model: "gpt-5.4" })).toBe(
+      "opus-48k",
+    );
+    expect(resolveVoiceRawAudioCompression("auto")).toBe("opus-32k");
+    expect(
+      voiceRawAudioCompressionBitrate("auto", { driver: "antigravity", model: "gemini-4-neon" }),
+    ).toBe(16_000);
+    expect(
+      voiceRawAudioCompressionBitrate("opus-64k", {
+        driver: "antigravity",
+        model: "gemini-4-neon",
+      }),
+    ).toBe(64_000);
     expect(voiceRawAudioCompressionBitrate("none")).toBeNull();
-    expect(voiceRawAudioCompressionBitrate("opus-16k")).toBe(16_000);
-    expect(voiceRawAudioCompressionBitrate("opus-32k")).toBe(32_000);
-    expect(voiceRawAudioCompressionBitrate("opus-64k")).toBe(64_000);
   });
 });

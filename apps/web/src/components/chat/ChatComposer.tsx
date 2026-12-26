@@ -2393,6 +2393,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     );
   const speechInput = useEnvironmentSpeechInput({
     acceptsAudio,
+    audioTarget: selectedProviderStatus
+      ? { driver: selectedProviderStatus.driver, model: selectedModel }
+      : undefined,
     attachAudio: async (recording) => {
       const file = recordingFile(recording);
       const { staged } = await stageComposerAttachments([file]);
