@@ -805,3 +805,39 @@ it("keeps a raw recording in its thread draft while a question prompt takes the 
   await vi.waitFor(() => expect(mocks.committed).toHaveBeenCalledOnce());
   expect(mocks.transcribeCalls).toEqual([]);
 });
+
+it("compresses raw recordings to Ogg Opus by default and keeps WAV when compression is off", async () => {
+  setup({ destination: "env-a" });
+  mocks.settings = { voiceRawAudio: true, voiceRawAudioCompression: "opus-32k" };
+  const tone = new Float32Array(16_000);
+  for (let i = 0; i < tone.length; i++) tone[i] = Math.sin((2 * Math.PI * 440 * i) / 16_000) * 0.25;
+  using _fetch = stubGlobal("fetch", async () => new Response(tone.buffer.slice(0)));
+
+  await using screen = await render(<Probe acceptsAudio />);
+  await act(() => mocks.voice.start());
+  await act(() => mocks.voice.stop());
+  await vi.waitFor(() => expect(mocks.committed).toHaveBeenCalledOnce());
+  const compressed = mocks.committed.mock.calls[0]![0] as {
+    readonly bytes: Uint8Array;
+    readonly mimeType: string;
+    readonly name: string;
+  };
+  expect(compressed.mimeType).toBe("audio/ogg");
+  expect(compressed.name).toMatch(/^recording-\d{13}-1000ms\.ogg$/);
+  expect(compressed.bytes.byteLength).toBeLessThan(tone.byteLength / 2);
+
+  mocks.committed.mockClear();
+  mocks.settings = { voiceRawAudio: true, voiceRawAudioCompression: "none" };
+  await screen.rerender(<Probe acceptsAudio />);
+  await act(() => mocks.voice.start());
+  await act(() => mocks.voice.stop());
+  await vi.waitFor(() => expect(mocks.committed).toHaveBeenCalledOnce());
+  const wav = mocks.committed.mock.calls[0]![0] as {
+    readonly bytes: Uint8Array;
+    readonly mimeType: string;
+    readonly name: string;
+  };
+  expect(wav.mimeType).toBe("audio/wav");
+  expect(wav.name).toMatch(/^recording-\d{13}\.wav$/);
+  expect(wav.bytes.byteLength).toBe(44 + tone.length * 2);
+});

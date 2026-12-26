@@ -31,6 +31,7 @@ import {
   type SpeechBenchmarkTier,
   type SpeechCustomWords,
   type SpeechModelUnloadTimeout,
+  type VoiceRawAudioCompression,
   type VoiceShortcutMode,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
@@ -165,6 +166,35 @@ const SHORTCUT_MODES: Record<VoiceShortcutMode, { label: string | Msg; hint: str
   toggle: {
     label: msg({ context: "dictation shortcut mode: tap to start and stop" })`Toggle`,
     hint: msg("Tap to start, tap to stop"),
+  },
+};
+const RAW_AUDIO_COMPRESSION_MODES: Record<
+  VoiceRawAudioCompression,
+  { label: string | Msg; hint: string }
+> = {
+  "opus-16k": {
+    label: msg("16 kbps (Opus)"),
+    hint: msg("Smallest, matches Gemini's 16 kbps input"),
+  },
+  "opus-24k": {
+    label: msg("24 kbps (Opus)"),
+    hint: msg("Compact wideband speech"),
+  },
+  "opus-32k": {
+    label: msg("32 kbps (Opus)"),
+    hint: msg("Clear speech, 8x smaller than WAV"),
+  },
+  "opus-48k": {
+    label: msg("48 kbps (Opus)"),
+    hint: msg("Higher fidelity speech"),
+  },
+  "opus-64k": {
+    label: msg("64 kbps (Opus)"),
+    hint: msg("Maximum Opus speech quality"),
+  },
+  none: {
+    label: msg("Uncompressed (WAV)"),
+    hint: msg("Original 16 kHz PCM at 256 kbps"),
   },
 };
 const UNLOAD_LABELS: Record<SpeechModelUnloadTimeout, string | Msg> = {
@@ -1857,6 +1887,43 @@ export function VoiceSettingsPanel() {
               checked={rawAudio === true}
               onCheckedChange={setRawAudio}
             />
+          }
+        />
+        <SettingsRow
+          {...setting("voice-raw-audio-compression")}
+          title={gt`Raw audio compression`}
+          devicePreference
+          description={gt`Compress recordings with Opus before sending. Gemini downsamples uploaded audio to 16 kbps mono.`}
+          control={
+            <Select
+              value={settings.voiceRawAudioCompression}
+              onValueChange={(value) => {
+                if (value)
+                  void updateClientSettings({
+                    voiceRawAudioCompression: value as VoiceRawAudioCompression,
+                  });
+              }}
+            >
+              <SelectTrigger size="sm" aria-label={gt`Raw audio compression`}>
+                <SelectValue>
+                  {messages(RAW_AUDIO_COMPRESSION_MODES[settings.voiceRawAudioCompression].label)}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                {(Object.keys(RAW_AUDIO_COMPRESSION_MODES) as VoiceRawAudioCompression[]).map(
+                  (mode) => (
+                    <SelectItem key={mode} value={mode}>
+                      <span className="flex flex-col">
+                        {messages(RAW_AUDIO_COMPRESSION_MODES[mode].label)}
+                        <span className="text-xs text-muted-foreground">
+                          {messages(RAW_AUDIO_COMPRESSION_MODES[mode].hint)}
+                        </span>
+                      </span>
+                    </SelectItem>
+                  ),
+                )}
+              </SelectPopup>
+            </Select>
           }
         />
         <AdvancedSettings targetIds={advancedTargetIds} keepsState>

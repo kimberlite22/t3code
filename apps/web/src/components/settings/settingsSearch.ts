@@ -803,6 +803,12 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "voice-raw-audio-compression",
+    title: msg("Raw audio compression"),
+    to: "/settings/voice",
+    searchTerms: [msg("voice recording opus ogg wav bitrate compress audio size")],
+  },
+  {
     id: "speech-models",
     title: msg("Transcription models"),
     to: "/settings/voice",

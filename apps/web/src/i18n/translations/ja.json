@@ -23006,5 +23006,20 @@
     " 分間反応がないため、コーディネーターに知らせました"
   ],
   "879e4616c9c496c7": "Swarm",
-  "13dcf62fa60974af": "エージェントのチームが協力する様子を見て、やり取りを読めます。"
+  "13dcf62fa60974af": "エージェントのチームが協力する様子を見て、やり取りを読めます。",
+  "c2c8335887203352": "Raw audio compression",
+  "0fc8fb9ec0196f74": "voice recording opus ogg wav bitrate compress audio size",
+  "faba20164ad8eab7": "16 kbps (Opus)",
+  "6c993d23ab2cfeac": "Smallest, matches Gemini's 16 kbps input",
+  "c2145be99bb54010": "24 kbps (Opus)",
+  "e43e8502ddef2e79": "Compact wideband speech",
+  "ff7cd90822a722de": "32 kbps (Opus)",
+  "3e126db93261d2a3": "Clear speech, 8x smaller than WAV",
+  "be1caace19ada161": "48 kbps (Opus)",
+  "1428171824ffc2fe": "Higher fidelity speech",
+  "dd6275b23be65ae6": "64 kbps (Opus)",
+  "a4eea45893dab35f": "Maximum Opus speech quality",
+  "d2e610099ec67fe8": "Uncompressed (WAV)",
+  "a6ef5619c678614e": "Original 16 kHz PCM at 256 kbps",
+  "a63640a9608ed8bc": "Compress recordings with Opus before sending. Gemini downsamples uploaded audio to 16 kbps mono."
 }
