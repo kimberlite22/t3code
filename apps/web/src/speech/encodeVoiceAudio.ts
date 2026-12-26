@@ -72,15 +72,13 @@ async function encodeOpusOgg(
     output: (chunk, metadata) => {
       const description = metadata?.decoderConfig?.description;
       if (opusHead === null && description) {
-        opusHead =
-          description instanceof ArrayBuffer
-            ? new Uint8Array(description.slice(0))
-            : new Uint8Array(
-                description.buffer.slice(
-                  description.byteOffset,
-                  description.byteOffset + description.byteLength,
-                ),
-              );
+        opusHead = ArrayBuffer.isView(description)
+          ? new Uint8Array(
+              description.buffer,
+              description.byteOffset,
+              description.byteLength,
+            ).slice()
+          : new Uint8Array(description).slice();
       }
       const data = new Uint8Array(chunk.byteLength);
       chunk.copyTo(data);
@@ -146,7 +144,7 @@ export async function encodeVoiceRecording(
       return {
         bytes: ogg,
         mimeType: "audio/ogg",
-        name: voiceRecordingFilename({ extension: "ogg", durationMs }),
+        name: voiceRecordingFilename({ extension: "ogg", timestampMs: Date.now(), durationMs }),
         peaks,
       };
     }
@@ -154,7 +152,7 @@ export async function encodeVoiceRecording(
   return {
     bytes: encodeSpeechWav(samples),
     mimeType: "audio/wav",
-    name: voiceRecordingFilename({ extension: "wav" }),
+    name: voiceRecordingFilename({ extension: "wav", timestampMs: Date.now() }),
     peaks,
   };
 }

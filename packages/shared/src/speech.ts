@@ -534,13 +534,12 @@ export function isOggOpusHeader(bytes: Uint8Array): boolean {
 /** Formats a unique voice recording filename, embedding millisecond duration for compressed files. */
 export function voiceRecordingFilename(input: {
   readonly extension: "wav" | "ogg";
-  readonly timestampMs?: number;
+  readonly timestampMs: number;
   readonly durationMs?: number;
 }): string {
-  const timestamp = input.timestampMs ?? Date.now();
-  if (input.extension === "wav") return `recording-${timestamp}.wav`;
+  if (input.extension === "wav") return `recording-${input.timestampMs}.wav`;
   const durationMs = Math.max(1, Math.round(input.durationMs ?? 1));
-  return `recording-${timestamp}-${durationMs}ms.ogg`;
+  return `recording-${input.timestampMs}-${durationMs}ms.ogg`;
 }
 
 const VOICE_WAV_NAME = /^(?:Voice(?: [1-9]\d*)?|recording-\d{13})\.wav$/;
