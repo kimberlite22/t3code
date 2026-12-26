@@ -36,7 +36,13 @@ import deliveryMigration from "../persistence/ForkMigrations/003_SwarmDelivery.t
 import steeringMigration from "../persistence/ForkMigrations/004_SwarmSteering.ts";
 import * as Git from "../vcs/GitVcsDriver.ts";
 import { invalid, makeEngine, type Host, type Snapshot } from "./SwarmEngine.ts";
-import { branchName, deleteMergedBranch, holdsWorktree, inspectWorktree } from "./SwarmHost.ts";
+import {
+  branchName,
+  deleteMergedBranch,
+  holdsWorktree,
+  inspectWorktree,
+  makeLocalHost,
+} from "./SwarmHost.ts";
 
 const environmentId = EnvironmentId.make("here");
 const projectId = ProjectId.make("project");
@@ -103,7 +109,7 @@ const setup = Effect.fn("SwarmTest.setup")(function* (timeout = 600) {
         },
         ...snapshots.get(p.name),
       }),
-    isBusy: (_, p) =>
+    prepareWake: (_, p) =>
       Effect.succeed(snapshots.get(p?.name ?? "coordinator")?.busy ?? p?.state === "working"),
     activeRun: (_, p) => {
       const info = snapshots.get(p.name);
@@ -464,9 +470,10 @@ it.effect(
       expect(result.peers[0]?.quota?.windows[0]?.usedPercent).toBe(73);
       expect(result.swarm.status).toBe("settled");
       expect((yield* messages()).at(-1)?.text).toContain("73");
-      expect((yield* Effect.result(engine.post("user", { swarmId, text: "@everyone" })))._tag).toBe(
-        "Failure",
-      );
+      expect(
+        (yield* Effect.result(engine.post(actor("outsider"), { swarmId, text: "@everyone" })))._tag,
+      ).toBe("Failure");
+      expect((yield* engine.details(swarmId)).swarm.status).toBe("settled");
     }).pipe(Effect.provide(layer)),
 );
 it.effect("wakes the coordinator once per round and reports the peers that ended silently", () =>
@@ -483,10 +490,10 @@ it.effect("wakes the coordinator once per round and reports the peers that ended
     yield* engine.post("user", { swarmId, text: "a note" });
     yield* engine.post("user", { swarmId, text: "for slow", wake: ["slow"] });
     let asked = 0;
-    const { isBusy } = host;
-    host.isBusy = (s, p) => {
+    const { prepareWake } = host;
+    host.prepareWake = (s, p) => {
       if (!p) asked++;
-      return isBusy(s, p);
+      return prepareWake(s, p);
     };
     yield* engine.tick();
     // A held wake costs the tick nothing.
@@ -528,7 +535,7 @@ it.effect("wakes the coordinator once per round and reports the peers that ended
 
 it.effect("counts launching peers and wakes on their way as part of the coordinator's round", () =>
   Effect.gen(function* () {
-    const { engine, host, swarmId, add, finish, sent } = yield* setup(0);
+    const { engine, host, swarmId, add, finish, sent } = yield* setup();
     yield* add("one");
     yield* add("two");
     yield* finish("one");
@@ -646,7 +653,7 @@ it.effect("reconciles real state when an acknowledged retry replays a run that a
 
 it.effect("serializes posts against an in-flight settle so wakes are not silently dropped", () =>
   Effect.gen(function* () {
-    const { engine, host, swarmId, add, finish } = yield* setup(0);
+    const { engine, host, swarmId, add, finish, sent } = yield* setup(0);
     yield* add("worker");
     yield* finish("worker");
     const { inspect } = host;
@@ -679,7 +686,14 @@ it.effect("serializes posts against an in-flight settle so wakes are not silentl
     yield* Deferred.succeed(proceed, undefined);
     yield* Fiber.join(settleFiber);
     const postResult = yield* Fiber.join(postFiber);
-    expect(postResult._tag).toBe("Failure");
+    expect(postResult._tag).toBe("Success");
+    expect((yield* engine.details(swarmId)).swarm).toMatchObject({
+      status: "active",
+      settledAt: null,
+    });
+    expect(sent).toMatchObject([
+      { name: "coordinator", text: expect.stringContaining("late post") },
+    ]);
   }).pipe(Effect.provide(layer)),
 );
 
@@ -820,6 +834,16 @@ it.effect(
     }).pipe(Effect.provide(layer)),
 );
 
+it.effect("rejects an invalid peer snapshot without corrupting the stored roster", () =>
+  Effect.gen(function* () {
+    const { engine, swarmId, add, finish, snapshots } = yield* setup();
+    const { peers } = yield* add("worker");
+    snapshots.set("worker", { tokens: { input: -1, output: 0, total: 0, status: "complete" } });
+    expect((yield* Effect.result(finish("worker")))._tag).toBe("Failure");
+    expect((yield* engine.details(swarmId)).peers).toEqual(peers);
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect("does not let an already-warned stalled peer hold future rounds forever", () =>
   Effect.gen(function* () {
     const { engine, swarmId, add, finish, sent, snapshots } = yield* setup(600);
@@ -844,6 +868,11 @@ it.effect("does not let an already-warned stalled peer hold future rounds foreve
     snapshots.set("worker", { busy: false, runId: "r3", latestAssistantText: "round 3 done" });
     yield* finish("worker");
     expect(sent.filter((m) => m.name === "coordinator")).toHaveLength(2);
+    yield* engine.manage(owner, { swarmId, action: "configure", stallTimeoutSeconds: 0 });
+    yield* engine.tick();
+    expect(sent.at(-1)?.text).toContain("round 3 done");
+    yield* engine.post(actor("worker"), { swarmId, text: "round 4 done", wake: ["coordinator"] });
+    expect(sent.at(-1)?.text).toContain("round 4 done");
   }).pipe(Effect.provide(layer)),
 );
 
@@ -1236,6 +1265,19 @@ it.effect("replays linked post and read replies across transport loss and an own
     expect(yield* restarted.lastReply(peer)).toBeUndefined();
     const second = yield* restarted.linkedRequest(peer, { ...read, id: "read-next" });
     expect(second.result).toMatchObject({ nextSeq: 2, hasMore: false });
+    yield* restarted.acknowledge(peer, second.id);
+    yield* restarted.manage(owner, { action: "settle", swarmId });
+    const linkedOwner = yield* makeEngine({ ...host, here: EnvironmentId.make("owner") });
+    expect(yield* linkedOwner.tracked()).toEqual([{ id: swarmId, status: "settled" }]);
+    const reopen = { ...post, id: "reopen" };
+    const reply = yield* linkedOwner.linkedRequest(peer, reopen);
+    expect(reply.result).toMatchObject({ author: peer.name });
+    expect((yield* linkedOwner.details(swarmId)).swarm.status).toBe("active");
+    expect(sent).toHaveLength(2);
+    yield* linkedOwner.manage(owner, { action: "settle", swarmId });
+    expect(yield* linkedOwner.linkedRequest(peer, reopen)).toEqual(reply);
+    expect((yield* linkedOwner.details(swarmId)).swarm.status).toBe("settled");
+    expect(sent).toHaveLength(2);
   }).pipe(Effect.provide(layer)),
 );
 
@@ -1301,6 +1343,7 @@ it.live(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const cwd = yield* fs.makeTempDirectoryScoped();
+      const worktreesDirectory = yield* fs.makeTempDirectoryScoped();
       const driver = ProviderDriverKind.make("claudeAgent");
       const instanceId = ProviderInstanceId.make("claudeAgent");
       const model = "reviewer";
@@ -1330,6 +1373,8 @@ it.live(
       const services = Service.layer.pipe(
         Layer.provideMerge(
           Support.makeMcpTestBaseLayer({
+            useWorktreeRestore: true,
+            settings: { worktreesDirectory },
             providerRegistry: Providers.layer([
               {
                 instanceId,
@@ -1488,6 +1533,27 @@ it.live(
             commandId: CommandId.make(`stop:${id}`),
           });
         yield* worker.drain();
+        const ended = (yield* threads.getThreadShell(threadId))!;
+        expect(ended.activeRunId).toBeNull();
+        expect(ended.latestRunId).not.toBeNull();
+        const host = yield* makeLocalHost.pipe(
+          Effect.provideService(ThreadManagementService, {
+            ...threads,
+            getThreadShell: (id) =>
+              id === threadId
+                ? Effect.succeed({
+                    ...ended,
+                    pendingBackgroundTasks: [{ taskId: "server", kind: "command" as const }],
+                  })
+                : threads.getThreadShell(id),
+          }),
+        );
+        expect(yield* host.snapshot(threadId)).toMatchObject({
+          busy: false,
+          runBusy: false,
+          runId: ended.latestRunId,
+        });
+        expect(yield* host.prepareWake(swarm, peer)).toBe(false);
         // A deleted peer has no thread left to ask, and must not keep the swarm from settling.
         yield* threads.dispatch({
           type: "thread.delete",
@@ -1500,6 +1566,22 @@ it.live(
         expect((yield* threads.getThreadRecords(threadId, [])).thread.archivedAt).not.toBeNull();
         expect(yield* fs.exists(worktree)).toBe(false);
         expect(yield* git.listLocalBranchNames(cwd)).toEqual(["main"]);
+        yield* service.post("user", { swarmId, text: "Review again", wake: ["dev"] });
+        expect((yield* service.details(swarmId)).swarm.status).toBe("active");
+        expect((yield* threads.getThreadShell(threadId))?.archivedAt).toBeNull();
+        expect(yield* fs.exists(worktree)).toBe(true);
+        expect(yield* git.readCurrentBranch(worktree)).toBe(branchName(swarmId, "dev"));
+        yield* worker.drain();
+        yield* threads.dispatch({
+          type: "thread.stop",
+          threadId,
+          commandId: CommandId.make("stop-reopened"),
+        });
+        yield* worker.drain();
+        expect((yield* service.manage("user", { action: "settle", swarmId })).swarm.status).toBe(
+          "settled",
+        );
+        expect(yield* fs.exists(worktree)).toBe(false);
       }).pipe(Effect.provide(services));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

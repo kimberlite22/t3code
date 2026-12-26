@@ -185,6 +185,7 @@ export const makeMcpTestBaseLayer = (options?: {
   readonly managedPolicy?: Parameters<typeof ManagedPolicy.layerTest>[0];
   readonly runEffectWorker?: boolean;
   readonly recoverOnStartup?: boolean;
+  readonly useWorktreeRestore?: boolean;
   readonly databaseLayer?: ProviderReplayHarness.ProviderReplayLayerOptions["databaseLayer"];
   readonly adapterRegistry?: Layer.Layer<ProviderAdapterRegistry.ProviderAdapterRegistryV2>;
   readonly providerRegistry?: Layer.Layer<ProviderRegistry.ProviderRegistry>;
@@ -224,7 +225,11 @@ export const makeMcpTestBaseLayer = (options?: {
   const layerSettings = ServerSettings.layerTest(options?.settings).pipe(
     Layer.provide(layerManagedPolicy),
   );
-  const layerThreads = ThreadManagementService.layer.pipe(
+  const layerThreads = (
+    options?.useWorktreeRestore
+      ? ThreadManagementService.layerWithWorktreeRestore
+      : ThreadManagementService.layer
+  ).pipe(
     Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
     Layer.provideMerge(Layer.mergeAll(layerOrchestrator, layerSettings, layerManagedPolicy)),
     Layer.provideMerge(EventSink.layer.pipe(Layer.provide(layerStores))),

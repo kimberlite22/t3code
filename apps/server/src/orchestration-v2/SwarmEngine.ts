@@ -35,6 +35,7 @@ export type Snapshot = Pick<SwarmPeer, "worktreePath" | "branch" | "tokens" | "q
   busy: boolean;
   /** Run-only busy flag for wake delivery; falls back to `busy` from older linked hosts. */
   runBusy?: boolean | undefined;
+  archived?: boolean | undefined;
   failure: string | null;
   /** The newest run, which can still be queued behind `activeRunId`. */
   runId: string | null;
@@ -68,7 +69,8 @@ export interface Host {
     >
   >;
   snapshot: (s: Swarm, p: SwarmPeer) => Operation<Snapshot>;
-  isBusy: (s: Swarm, p: SwarmPeer | undefined) => Operation<boolean>;
+  /** Unarchives a peer on its first wake after settlement and returns whether a run is busy. */
+  prepareWake: (s: Swarm, p: SwarmPeer | undefined) => Operation<boolean>;
   /** The run a peer is in, or its newest one while idle. */
   activeRun: (s: Swarm, p: SwarmPeer) => Operation<string | null>;
   send: (
@@ -94,7 +96,7 @@ const isFailure = Schema.is(OrchestratorMcpFailure);
 const encode = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeSwarm = Schema.decodeUnknownEffect(Schema.fromJsonString(Swarm));
 const decodePeer = Schema.decodeUnknownEffect(Schema.fromJsonString(SwarmPeer));
-const validatePeer = Schema.decodeUnknownEffect(SwarmPeer);
+const encodePeer = Schema.encodeEffect(Schema.fromJsonString(SwarmPeer));
 const decodeMessage = Schema.decodeUnknownEffect(Schema.fromJsonString(SwarmMessage));
 export const SwarmReply = Schema.Struct({
   id: Schema.String,
@@ -168,14 +170,15 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
   const delivering = new Map<string, { again: boolean; id: string; name: string }>();
   // Names whose thread is still launching and has no row yet, with their swarm.
   const joining = new Map<string, string>();
-  // Peers finish a round one by one. The coordinator hears them together once none is working or
-  // about to, unless a failure, a stall alert or the user addresses it sooner.
+  // Only hold reports when a stalled peer can eventually release them.
   const held = (id: Fragment, readSeq: Fragment) => {
     const starting = [
       ...joining.values(),
       ...[...delivering.values()].flatMap((d) => (d.name === "coordinator" ? [] : [d.id])),
     ];
-    return sql`((EXISTS (SELECT 1 FROM swarm_peers w
+    return sql`(EXISTS (SELECT 1 FROM message_swarms g WHERE g.id=${id}
+        AND json_extract(g.payload,'$.stallTimeoutSeconds')>0)
+      AND (EXISTS (SELECT 1 FROM swarm_peers w
           WHERE w.swarm_id=${id} AND json_extract(w.payload,'$.state')='working' AND w.warned=0)
         OR ${id} IN (SELECT value FROM json_each(${encode(starting)})))
       AND NOT EXISTS (SELECT 1 FROM swarm_messages m WHERE m.swarm_id=${id} AND m.seq>${readSeq}
@@ -228,7 +231,7 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
     return (yield* members(id)).find((m) => m.peer.name === name);
   });
   const save = Effect.fn("Swarm.save")(function* (peer: SwarmPeer) {
-    yield* sql`UPDATE swarm_peers SET payload=${encode(peer)} WHERE swarm_id=${peer.swarmId} AND name=${peer.name}`;
+    yield* sql`UPDATE swarm_peers SET payload=${yield* encodePeer(peer)} WHERE swarm_id=${peer.swarmId} AND name=${peer.name}`;
   }, Effect.mapError(dbFailure));
   const caller = Effect.fn("Swarm.caller")(function* (s: Swarm, actor: Actor) {
     if (actor === "user") return "user";
@@ -408,7 +411,7 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
     if (s.status === "settled") return false;
     const p = name === "coordinator" ? undefined : (yield* member(id, name))?.peer;
     if (name !== "coordinator" && (!p || p.state === "killed")) return false;
-    const busy = yield* host.isBusy(s, p).pipe(Effect.result);
+    const busy = yield* host.prepareWake(s, p).pipe(Effect.result);
     const wake = yield* lock(id)(
       prepare(id, name, busy._tag === "Failure" ? undefined : busy.success),
     );
@@ -521,11 +524,19 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
     input: SwarmPost,
     runId: string | null,
   ) {
-    if (swarm.status === "settled") return yield* invalid("This swarm is settled.");
     const author = yield* caller(swarm, actor);
     return yield* sql
       .withTransaction(
         Effect.gen(function* () {
+          if (swarm.status === "settled") {
+            const active: Swarm = { ...swarm, status: "active", settledAt: null };
+            const id = swarm.swarmId;
+            yield* sql`UPDATE message_swarms SET status='active',payload=${encode(active)} WHERE id=${id}`;
+            // New turns restore their checkouts. The next settle must inspect them again.
+            yield* sql`UPDATE swarm_peers SET activity=${yield* Clock.currentTimeMillis},warned=0,worktree_removed=0 WHERE swarm_id=${id}`;
+            // Keep unread history and linked replies, but never replay pre-settlement deliveries.
+            yield* sql`UPDATE swarm_inbox SET pending=0,steer_seq=0,outgoing=NULL,retry_at=0 WHERE swarm_id=${id}`;
+          }
           if (runId !== null)
             yield* sql`UPDATE swarm_peers SET last_reported_run=${runId} WHERE swarm_id=${swarm.swarmId} AND name=${author}`;
           return yield* append(swarm, {
@@ -737,10 +748,16 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
     },
     (effect, id) => lock(id)(effect),
   );
-  const active = Effect.fn("Swarm.active")(function* () {
-    return yield* sql<{ id: string }>`SELECT s.id FROM message_swarms s
+  const tracked = Effect.fn("Swarm.tracked")(function* () {
+    return yield* sql<{
+      id: string;
+      status: Swarm["status"];
+    }>`SELECT s.id,s.status FROM message_swarms s
       JOIN orchestration_v2_projection_threads t ON t.thread_id=s.coordinator
-      WHERE s.status='active' AND t.deleted_at IS NULL`;
+      WHERE t.deleted_at IS NULL AND (s.status='active' OR EXISTS (
+        SELECT 1 FROM swarm_peers p WHERE p.swarm_id=s.id AND json_valid(p.payload)
+          AND json_extract(p.payload,'$.environmentId')<>${host.here}
+          AND json_extract(p.payload,'$.state')<>'killed'))`;
   }, Effect.mapError(dbFailure));
   const activity = Effect.fn("Swarm.activity")(function* (threadId: ThreadId, at: number) {
     yield* sql`UPDATE swarm_peers SET activity=${at},warned=0 WHERE thread_id=${threadId} AND activity<${at}`;
@@ -904,7 +921,7 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
         sql
           .withTransaction(
             Effect.gen(function* () {
-              yield* sql`INSERT INTO swarm_peers(swarm_id,name,thread_id,payload,activity) VALUES (${id},${joined.name},${joined.threadId},${encode(joined)},${yield* Clock.currentTimeMillis})`;
+              yield* sql`INSERT INTO swarm_peers(swarm_id,name,thread_id,payload,activity) VALUES (${id},${joined.name},${joined.threadId},${yield* encodePeer(joined)},${yield* Clock.currentTimeMillis})`;
               yield* sql`INSERT INTO swarm_inbox(swarm_id,name) VALUES (${id},${joined.name})`;
               yield* append(s, {
                 author: who,
@@ -945,7 +962,7 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
             const roster = yield* members(id);
             if (roster.some((m) => m.peer.threadId === peer.threadId || m.peer.name === peer.name))
               return false;
-            const joined = yield* validatePeer({
+            const joined: SwarmPeer = {
               ...peer,
               swarmId: id,
               brief: "Recovered after restart.",
@@ -957,11 +974,11 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
               killedAt: null,
               tokens: unavailable,
               quota: null,
-            }).pipe(Effect.mapError(dbFailure));
+            };
             yield* sql
               .withTransaction(
                 Effect.gen(function* () {
-                  yield* sql`INSERT OR IGNORE INTO swarm_peers(swarm_id,name,thread_id,payload,activity) VALUES (${id},${joined.name},${joined.threadId},${encode(joined)},${yield* Clock.currentTimeMillis})`;
+                  yield* sql`INSERT OR IGNORE INTO swarm_peers(swarm_id,name,thread_id,payload,activity) VALUES (${id},${joined.name},${joined.threadId},${yield* encodePeer(joined)},${yield* Clock.currentTimeMillis})`;
                   yield* sql`INSERT OR IGNORE INTO swarm_inbox(swarm_id,name) VALUES (${id},${joined.name})`;
                 }),
               )
@@ -1040,11 +1057,11 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
       if (p.worktreePath)
         yield* update(p.name, (p) =>
           lock(id)(
-            sql`UPDATE swarm_peers SET worktree_removed=1,payload=${encode({ ...p, worktreePath: null })}
-              WHERE swarm_id=${id} AND name=${p.name}`.pipe(
-              Effect.asVoid,
-              Effect.mapError(dbFailure),
-            ),
+            Effect.gen(function* () {
+              const payload = yield* encodePeer({ ...p, worktreePath: null });
+              yield* sql`UPDATE swarm_peers SET worktree_removed=1,payload=${payload}
+              WHERE swarm_id=${id} AND name=${p.name}`;
+            }).pipe(Effect.mapError(dbFailure)),
           ),
         );
     }
@@ -1150,7 +1167,7 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
     manage,
     subscribe,
     reconcile,
-    active,
+    tracked,
     tick,
     members,
   };

@@ -1,5 +1,6 @@
 import {
   OrchestratorMcpFailure,
+  OrchestrationV2DispatchCommandResult,
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadInterruptResult,
   Swarm,
@@ -53,6 +54,7 @@ const Snapshot = Schema.Struct({
   busy: Schema.Boolean,
   // Machines from before runBusy was split from peerBusy send none.
   runBusy: Schema.optional(Schema.Boolean),
+  archived: Schema.optional(Schema.Boolean),
   failure: Schema.NullOr(Schema.String),
   runId: Schema.NullOr(Schema.String),
   // Machines from before posts were matched to the running turn send none.
@@ -250,10 +252,19 @@ export const makeBridge = Effect.fn("SwarmLink.make")(function* (local: Local) {
         latestAssistantText: snapshot.latestAssistantText ?? null,
       };
     }),
-    isBusy: (s, p) =>
-      !p || p.environmentId === local.here
-        ? local.isBusy(s, p)
-        : host.snapshot(s, p).pipe(Effect.map((snapshot) => snapshot.runBusy ?? snapshot.busy)),
+    prepareWake: Effect.fn("SwarmLink.prepareWake")(function* (s, p) {
+      if (!p || p.environmentId === local.here) return yield* local.prepareWake(s, p);
+      const snapshot = yield* host.snapshot(s, p);
+      if (snapshot.archived)
+        yield* call(
+          s,
+          p,
+          "t3_thread_organize",
+          { action: "unarchive" },
+          OrchestrationV2DispatchCommandResult,
+        );
+      return snapshot.runBusy ?? snapshot.busy;
+    }),
     activeRun: (s, p) =>
       p.environmentId === local.here
         ? local.activeRun(s, p)
