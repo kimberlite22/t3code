@@ -143,7 +143,8 @@ function refreshOnActive(refresh: () => void) {
 }
 
 export const dictationEnabledAtom = Atom.make((get) => {
-  if (!get(preferencesAtom).dictationEnabled) return false;
+  const preferences = get(preferencesAtom);
+  if (!preferences.dictationEnabled || preferences.rawAudioEnabled === true) return false;
   const destination = get(voiceGrantAtom)?.destination;
   if (!destination) return true;
   if (destination.kind === "cloud") {

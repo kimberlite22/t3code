@@ -107,7 +107,10 @@ vi.mock("../state/presentation", async () => {
   };
 });
 vi.mock("../hooks/useSettings", () => ({
-  updateClientSettings: vi.fn(),
+  updateClientSettings: vi.fn((patch: Record<string, unknown>) => {
+    Object.assign(mocks.settings, patch);
+    return Promise.resolve();
+  }),
   getClientSettings: () => ({ ...DEFAULT_CLIENT_SETTINGS, ...mocks.settings }),
   isClientSettingsHydrated: () => true,
   useClientSettingsHydrated: () => true,
@@ -704,34 +707,30 @@ it("cleans text on a cloud-only draft environment only while cleanup is separate
 
 it("keeps a raw recording when the transcription connection changes", async () => {
   setup({ destination: "env-a" });
-  const key = "t3code:voice-raw-audio:v1";
-  localStorage.setItem(key, "true");
-  try {
-    await using screen = await render(<Probe acceptsAudio />);
-    await act(() => mocks.voice.start());
-    expect(mocks.voice.state.phase).toBe("recording");
-    mocks.connected.delete("env-a");
-    await screen.rerender(<Probe acceptsAudio />);
-    expect(mocks.voice.state.phase).toBe("recording");
-    mocks.connected.add("env-a");
-    mocks.prepared.delete("env-a");
-    await screen.rerender(<Probe acceptsAudio />);
-    expect(mocks.voice.state.phase).toBe("recording");
-    using _fetch = stubGlobal("fetch", async () => {
-      throw new Error("Recording unavailable");
-    });
-    await act(() => mocks.voice.stop());
-    expect(mocks.voice.state.errorCode).toBe("finish-failed");
-    expect(mocks.transcribeCalls).toEqual([]);
-    setDestination("env-b");
-    await screen.rerender(<Probe />);
-    expect(mocks.voice.state.phase).toBe("error");
-    await act(() => mocks.voice.start());
-    await act(() => mocks.voice.stop());
-    expect(mocks.transcribeCalls).toEqual(["env-b"]);
-  } finally {
-    localStorage.removeItem(key);
-  }
+  mocks.settings = { voiceRawAudio: true };
+  await using screen = await render(<Probe acceptsAudio />);
+  await act(() => mocks.voice.start());
+  expect(mocks.voice.state.phase).toBe("recording");
+  mocks.connected.delete("env-a");
+  await screen.rerender(<Probe acceptsAudio />);
+  expect(mocks.voice.state.phase).toBe("recording");
+  mocks.connected.add("env-a");
+  mocks.prepared.delete("env-a");
+  await screen.rerender(<Probe acceptsAudio />);
+  expect(mocks.voice.state.phase).toBe("recording");
+  using _fetch = stubGlobal("fetch", async () => {
+    throw new Error("Recording unavailable");
+  });
+  await act(() => mocks.voice.stop());
+  expect(mocks.voice.state.errorCode).toBe("finish-failed");
+  expect(mocks.transcribeCalls).toEqual([]);
+  setDestination("env-b");
+  await screen.rerender(<Probe />);
+  expect(mocks.voice.state.phase).toBe("error");
+  expect(mocks.voice.available).toBe(false);
+  await act(() => mocks.voice.start());
+  await act(() => mocks.voice.stop());
+  expect(mocks.transcribeCalls).toEqual([]);
 });
 
 it("does not re-render the recording editor for microphone levels", async () => {
@@ -747,24 +746,19 @@ it("does not re-render the recording editor for microphone levels", async () => 
   expect(mocks.renders).toBe(renders);
 });
 
-it("retries the saved dictation after switching to an audio model", async () => {
+it("never falls back to transcription when raw audio is enabled", async () => {
   setup({ destination: "env-a" });
-  mocks.transcripts = [new Error("Offline"), "recovered"];
-  const key = "t3code:voice-raw-audio:v1";
-  localStorage.setItem(key, "true");
-  try {
-    await using screen = await render(<Probe />);
-    await act(() => mocks.voice.start());
-    await act(() => mocks.voice.stop());
-    expect(mocks.voice.state.errorCode).toBe("transcription-failed");
-    await screen.rerender(<Probe acceptsAudio />);
-    await act(() => mocks.voice.start());
-    expect(mocks.microphoneRequests).toHaveLength(1);
-    expect(mocks.committed).toHaveBeenCalledExactlyOnceWith("recovered", expect.anything());
-    expect(mocks.voice.rawAudio).toBe(true);
-  } finally {
-    localStorage.removeItem(key);
-  }
+  mocks.settings = { voiceRawAudio: true };
+  await using screen = await render(<Probe />);
+  expect(mocks.voice.rawAudio).toBe(false);
+  expect(mocks.voice.available).toBe(false);
+  await act(() => mocks.voice.start());
+  expect(mocks.voice.state.phase).toBe("idle");
+  expect(mocks.microphoneRequests).toEqual([]);
+  expect(mocks.transcribeCalls).toEqual([]);
+  await screen.rerender(<Probe acceptsAudio />);
+  expect(mocks.voice.rawAudio).toBe(true);
+  expect(mocks.voice.available).toBe(true);
 });
 
 it("delivers a queued submission for a persistent draft after switching owners", async () => {
@@ -786,7 +780,6 @@ it("delivers a queued submission for a persistent draft after switching owners",
 
 it("cancels a persistent recording immediately on owner switch when the stored draft is gone", async () => {
   setup({ destination: "env-a" });
-  await using screen = await render(<Probe ownerKey="thread-a" persistent />);
   await act(() => mocks.voice.start());
   expect(mocks.voice.state.phase).toBe("recording");
   mocks.storedDraft = null;
@@ -797,22 +790,17 @@ it("cancels a persistent recording immediately on owner switch when the stored d
 
 it("keeps a raw recording in its thread draft while a question prompt takes the composer", async () => {
   setup({ destination: "env-a" });
-  const key = "t3code:voice-raw-audio:v1";
-  localStorage.setItem(key, "true");
-  try {
-    // ChatComposer switches the owner to the question and turns raw audio off while a prompt is open.
-    await using screen = await render(<Probe ownerKey="thread-draft" persistent acceptsAudio />);
-    await act(() => mocks.voice.start());
-    expect(mocks.voice.state.phase).toBe("recording");
-    await screen.rerender(<Probe ownerKey="question:request-1:q1" persistent />);
-    expect(mocks.committed).not.toHaveBeenCalled();
-    await screen.rerender(<Probe ownerKey="thread-draft" persistent acceptsAudio />);
-    expect(mocks.voice.state.phase).toBe("recording");
-    using _fetch = stubGlobal("fetch", async () => new Response(new Float32Array(160).buffer));
-    await act(() => mocks.voice.stop());
-    await vi.waitFor(() => expect(mocks.committed).toHaveBeenCalledOnce());
-    expect(mocks.transcribeCalls).toEqual([]);
-  } finally {
-    localStorage.removeItem(key);
-  }
+  mocks.settings = { voiceRawAudio: true };
+  // ChatComposer switches the owner to the question and turns raw audio off while a prompt is open.
+  await using screen = await render(<Probe ownerKey="thread-draft" persistent acceptsAudio />);
+  await act(() => mocks.voice.start());
+  expect(mocks.voice.state.phase).toBe("recording");
+  await screen.rerender(<Probe ownerKey="question:request-1:q1" persistent />);
+  expect(mocks.committed).not.toHaveBeenCalled();
+  await screen.rerender(<Probe ownerKey="thread-draft" persistent acceptsAudio />);
+  expect(mocks.voice.state.phase).toBe("recording");
+  using _fetch = stubGlobal("fetch", async () => new Response(new Float32Array(160).buffer));
+  await act(() => mocks.voice.stop());
+  await vi.waitFor(() => expect(mocks.committed).toHaveBeenCalledOnce());
+  expect(mocks.transcribeCalls).toEqual([]);
 });

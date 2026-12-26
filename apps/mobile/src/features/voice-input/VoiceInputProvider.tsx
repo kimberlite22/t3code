@@ -90,7 +90,11 @@ export const rawAudioChoiceAtom = Atom.make((get) => {
 
 const dictationEnabledAtom = Atom.make((get) => {
   const preferences = get(mobilePreferencesAtom);
-  if (!AsyncResult.isSuccess(preferences) || preferences.value.dictationEnabled === false)
+  if (
+    !AsyncResult.isSuccess(preferences) ||
+    preferences.value.dictationEnabled === false ||
+    preferences.value.rawAudioEnabled === true
+  )
     return false;
   const destination = get(voiceGrantAtom)?.destination;
   if (!destination) return true;
@@ -169,8 +173,11 @@ export const voiceInputAtom = Atom.make((get) => {
   const session: VoiceInputSession = new VoiceInputSession({
     recorder,
     canStart: (rawAudio) =>
-      rawAudio ? registry.get(rawAudioChoiceAtom) === true : registry.get(voiceInputAvailableAtom),
+      rawAudio
+        ? registry.get(rawAudioChoiceAtom) === true
+        : registry.get(rawAudioChoiceAtom) !== true && registry.get(voiceInputAvailableAtom),
     getTranscriber: () => {
+      if (registry.get(rawAudioChoiceAtom) === true) return null;
       const route = registry.get(voiceRouteAtom);
       if (route) return route.transcriber;
       const transcriber = registry.get(localVoiceTranscriberAtom);
