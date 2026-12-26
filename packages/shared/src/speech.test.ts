@@ -7,7 +7,13 @@ import {
   decodeSpeechPcmRequest,
   encodeSpeechPcm16,
   encodeSpeechPcmRequest,
+  isOggOpusHeader,
+  muxOggOpus,
   resolveSpeechVocabulary,
+  resolveVoiceRawAudioCompression,
+  voiceMessageDuration,
+  voiceRawAudioCompressionBitrate,
+  voiceRecordingFilename,
 } from "./speech.ts";
 
 describe("speech PCM request framing", () => {
@@ -223,5 +229,51 @@ describe("recommendSpeechModels", () => {
     expect(pick([model("within", { en: 3 }, 9, 9), model("beyond", { en: 1 }, 11, 11)])).toBe(
       "within",
     );
+  });
+});
+
+describe("raw audio Ogg Opus muxing and duration", () => {
+  it("muxes Opus packets into a valid RFC 7845 Ogg Opus stream", () => {
+    const ogg = muxOggOpus({
+      packets: [
+        { data: new Uint8Array([0xf8, 0xff, 0xfe]), samples48k: 960 },
+        { data: new Uint8Array([0xf8, 0xff, 0xfe]), samples48k: 960 },
+      ],
+      totalInputSamples: 640,
+      inputSampleRate: 16_000,
+    });
+    expect(isOggOpusHeader(ogg)).toBe(true);
+    const name = voiceRecordingFilename({
+      extension: "ogg",
+      timestampMs: 1_798_266_077_861,
+      durationMs: 40,
+    });
+    expect(name).toBe("recording-1798266077861-40ms.ogg");
+    expect(voiceMessageDuration({ name, mimeType: "audio/ogg", sizeBytes: ogg.byteLength })).toBe(
+      0.04,
+    );
+  });
+
+  it("resolves auto compression per provider and respects explicit bitrates", () => {
+    expect(
+      resolveVoiceRawAudioCompression("auto", { driver: "antigravity", model: "gemini-4-neon" }),
+    ).toBe("opus-16k");
+    expect(
+      resolveVoiceRawAudioCompression("auto", { driver: "acp", model: "gemini-2.5-pro" }),
+    ).toBe("opus-16k");
+    expect(resolveVoiceRawAudioCompression("auto", { driver: "codex", model: "gpt-5.4" })).toBe(
+      "opus-48k",
+    );
+    expect(resolveVoiceRawAudioCompression("auto")).toBe("opus-32k");
+    expect(
+      voiceRawAudioCompressionBitrate("auto", { driver: "antigravity", model: "gemini-4-neon" }),
+    ).toBe(16_000);
+    expect(
+      voiceRawAudioCompressionBitrate("opus-64k", {
+        driver: "antigravity",
+        model: "gemini-4-neon",
+      }),
+    ).toBe(64_000);
+    expect(voiceRawAudioCompressionBitrate("none")).toBeNull();
   });
 });

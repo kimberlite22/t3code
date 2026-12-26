@@ -4,6 +4,7 @@ import {
   type SpeechAudioEncoding,
   type SpeechBenchmarkTier,
   SpeechTranscriptionOptions,
+  type VoiceRawAudioCompression,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import recommendationPolicy from "./speechRecommendationPolicy.json" with { type: "json" };
@@ -254,20 +255,314 @@ export function encodeSpeechWav(samples: Float32Array | { readonly s16le: Uint8A
   return new Uint8Array(buffer);
 }
 
-/** Recorder WAVs have a fixed 44-byte header and 32,000 bytes per second. */
+export interface VoiceRawAudioCompressionTarget {
+  readonly driver?: string | null | undefined;
+  readonly model?: string | null | undefined;
+}
+
+/** Resolves `auto` to the highest Opus bitrate each provider's audio encoder retains. */
+export function resolveVoiceRawAudioCompression(
+  compression: VoiceRawAudioCompression,
+  target?: VoiceRawAudioCompressionTarget,
+): Exclude<VoiceRawAudioCompression, "auto"> {
+  if (compression !== "auto") return compression;
+  if (
+    target?.driver === "antigravity" ||
+    (typeof target?.model === "string" && /(?:^|[^a-z])gemini(?:[^a-z]|$)/i.test(target.model))
+  ) {
+    return "opus-16k";
+  }
+  if (target?.driver === "codex") return "opus-48k";
+  return "opus-32k";
+}
+
+/** Returns the target Opus bitrate in bits/sec, or null for uncompressed WAV. */
+export function voiceRawAudioCompressionBitrate(
+  compression: VoiceRawAudioCompression,
+  target?: VoiceRawAudioCompressionTarget,
+): number | null {
+  switch (resolveVoiceRawAudioCompression(compression, target)) {
+    case "none":
+      return null;
+    case "opus-16k":
+      return 16_000;
+    case "opus-24k":
+      return 24_000;
+    case "opus-32k":
+      return 32_000;
+    case "opus-48k":
+      return 48_000;
+    case "opus-64k":
+      return 64_000;
+  }
+}
+
+const OGG_CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let r = i << 24;
+    for (let j = 0; j < 8; j++) {
+      r = (r & 0x8000_0000) !== 0 ? ((r << 1) ^ 0x04c1_1db7) >>> 0 : (r << 1) >>> 0;
+    }
+    table[i] = r >>> 0;
+  }
+  return table;
+})();
+
+function oggCrc32(bytes: Uint8Array): number {
+  let crc = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    crc = ((crc << 8) ^ OGG_CRC_TABLE[((crc >>> 24) ^ bytes[i]!) & 0xff]!) >>> 0;
+  }
+  return crc >>> 0;
+}
+
+function buildOggPage(input: {
+  readonly headerType: number;
+  readonly granulePosition: bigint;
+  readonly serial: number;
+  readonly sequence: number;
+  readonly packets: ReadonlyArray<Uint8Array>;
+}): Uint8Array {
+  const lacing: number[] = [];
+  let payloadLength = 0;
+  for (const packet of input.packets) {
+    payloadLength += packet.byteLength;
+    let remaining = packet.byteLength;
+    while (remaining >= 255) {
+      lacing.push(255);
+      remaining -= 255;
+    }
+    lacing.push(remaining);
+  }
+  const page = new Uint8Array(27 + lacing.length + payloadLength);
+  const view = new DataView(page.buffer);
+  page[0] = 0x4f; // O
+  page[1] = 0x67; // g
+  page[2] = 0x67; // g
+  page[3] = 0x53; // S
+  page[4] = 0;
+  page[5] = input.headerType;
+  view.setBigInt64(6, input.granulePosition, true);
+  view.setUint32(14, input.serial >>> 0, true);
+  view.setUint32(18, input.sequence >>> 0, true);
+  view.setUint32(22, 0, true);
+  page[26] = lacing.length;
+  page.set(lacing, 27);
+  let offset = 27 + lacing.length;
+  for (const packet of input.packets) {
+    page.set(packet, offset);
+    offset += packet.byteLength;
+  }
+  view.setUint32(22, oggCrc32(page), true);
+  return page;
+}
+
+function buildOpusHead(inputSampleRate: number, preSkip: number, channels: number): Uint8Array {
+  const head = new Uint8Array(19);
+  head.set(textEncoder.encode("OpusHead"), 0);
+  const view = new DataView(head.buffer);
+  head[8] = 1; // version
+  head[9] = channels;
+  view.setUint16(10, preSkip, true);
+  view.setUint32(12, inputSampleRate, true);
+  view.setInt16(16, 0, true); // output gain
+  head[18] = 0; // channel mapping family
+  return head;
+}
+
+function buildOpusTags(vendor = "T3Code"): Uint8Array {
+  const vendorBytes = textEncoder.encode(vendor);
+  const tags = new Uint8Array(8 + 4 + vendorBytes.byteLength + 4);
+  tags.set(textEncoder.encode("OpusTags"), 0);
+  const view = new DataView(tags.buffer);
+  view.setUint32(8, vendorBytes.byteLength, true);
+  tags.set(vendorBytes, 12);
+  view.setUint32(12 + vendorBytes.byteLength, 0, true);
+  return tags;
+}
+
+function isValidOpusHead(bytes: Uint8Array | null | undefined): bytes is Uint8Array {
+  return (
+    bytes !== null &&
+    bytes !== undefined &&
+    bytes.byteLength >= 19 &&
+    bytes[0] === 0x4f &&
+    bytes[1] === 0x70 &&
+    bytes[2] === 0x75 &&
+    bytes[3] === 0x73 &&
+    bytes[4] === 0x48 &&
+    bytes[5] === 0x65 &&
+    bytes[6] === 0x61 &&
+    bytes[7] === 0x64
+  );
+}
+
+export interface OggOpusPacket {
+  readonly data: Uint8Array;
+  /** Duration of this packet in 48 kHz Opus granule samples (e.g. 960 for 20 ms). */
+  readonly samples48k: number;
+}
+
+/** Muxes raw Opus packets into an RFC 7845 Ogg Opus stream. */
+export function muxOggOpus(input: {
+  readonly packets: ReadonlyArray<OggOpusPacket>;
+  readonly totalInputSamples: number;
+  readonly inputSampleRate?: number;
+  readonly channels?: number;
+  readonly opusHead?: Uint8Array | null;
+  readonly serial?: number;
+}): Uint8Array<ArrayBuffer> {
+  const inputSampleRate = input.inputSampleRate ?? 16_000;
+  const channels = input.channels ?? 1;
+  const serial = input.serial ?? 1;
+  const opusHead = isValidOpusHead(input.opusHead)
+    ? input.opusHead
+    : buildOpusHead(inputSampleRate, 312, channels);
+  const preSkip = new DataView(opusHead.buffer, opusHead.byteOffset, opusHead.byteLength).getUint16(
+    10,
+    true,
+  );
+
+  const pages: Uint8Array[] = [];
+  let sequence = 0;
+  pages.push(
+    buildOggPage({
+      headerType: 0x02,
+      granulePosition: 0n,
+      serial,
+      sequence: sequence++,
+      packets: [opusHead],
+    }),
+  );
+  pages.push(
+    buildOggPage({
+      headerType: input.packets.length === 0 ? 0x04 : 0x00,
+      granulePosition: 0n,
+      serial,
+      sequence: sequence++,
+      packets: [buildOpusTags()],
+    }),
+  );
+
+  const expectedFinalGranule =
+    input.totalInputSamples > 0
+      ? BigInt(preSkip + Math.round((input.totalInputSamples * 48_000) / inputSampleRate))
+      : null;
+
+  let granule = BigInt(preSkip);
+  let batch: Uint8Array[] = [];
+  let batchSegments = 0;
+
+  for (let i = 0; i < input.packets.length; i++) {
+    const packet = input.packets[i]!;
+    const segments = Math.floor(packet.data.byteLength / 255) + 1;
+    if (batch.length > 0 && (batch.length >= 50 || batchSegments + segments > 255)) {
+      pages.push(
+        buildOggPage({
+          headerType: 0x00,
+          granulePosition: granule,
+          serial,
+          sequence: sequence++,
+          packets: batch,
+        }),
+      );
+      batch = [];
+      batchSegments = 0;
+    }
+    batch.push(packet.data);
+    batchSegments += segments;
+    granule += BigInt(Math.max(0, Math.round(packet.samples48k)));
+  }
+
+  if (batch.length > 0) {
+    const finalGranule =
+      expectedFinalGranule !== null && expectedFinalGranule <= granule
+        ? expectedFinalGranule
+        : granule;
+    pages.push(
+      buildOggPage({
+        headerType: 0x04,
+        granulePosition: finalGranule,
+        serial,
+        sequence: sequence++,
+        packets: batch,
+      }),
+    );
+  }
+
+  let totalBytes = 0;
+  for (const page of pages) totalBytes += page.byteLength;
+  const output = new Uint8Array(new ArrayBuffer(totalBytes));
+  let offset = 0;
+  for (const page of pages) {
+    output.set(page, offset);
+    offset += page.byteLength;
+  }
+  return output;
+}
+
+/** Checks that bytes begin with an Ogg Opus identification header and a non-BOS second page. */
+export function isOggOpusHeader(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 47) return false;
+  if (
+    bytes[0] !== 0x4f ||
+    bytes[1] !== 0x67 ||
+    bytes[2] !== 0x67 ||
+    bytes[3] !== 0x53 ||
+    bytes[4] !== 0x00 ||
+    bytes[5] !== 0x02
+  )
+    return false;
+  const segmentCount = bytes[26]!;
+  const packetStart = 27 + segmentCount;
+  if (segmentCount === 0 || packetStart + 8 > bytes.byteLength) return false;
+  let pageEnd = packetStart;
+  for (let i = 27; i < packetStart; i++) pageEnd += bytes[i]!;
+  if (!isValidOpusHead(bytes.subarray(packetStart, Math.min(pageEnd, bytes.byteLength))))
+    return false;
+  if (pageEnd + 27 > bytes.byteLength) return false;
+  return (
+    bytes[pageEnd] === 0x4f &&
+    bytes[pageEnd + 1] === 0x67 &&
+    bytes[pageEnd + 2] === 0x67 &&
+    bytes[pageEnd + 3] === 0x53 &&
+    (bytes[pageEnd + 5]! & 0x02) === 0
+  );
+}
+
+/** Formats a unique voice recording filename, embedding millisecond duration for compressed files. */
+export function voiceRecordingFilename(input: {
+  readonly extension: "wav" | "ogg";
+  readonly timestampMs: number;
+  readonly durationMs?: number;
+}): string {
+  if (input.extension === "wav") return `recording-${input.timestampMs}.wav`;
+  const durationMs = Math.max(1, Math.round(input.durationMs ?? 1));
+  return `recording-${input.timestampMs}-${durationMs}ms.ogg`;
+}
+
+const VOICE_WAV_NAME = /^(?:Voice(?: [1-9]\d*)?|recording-\d{13})\.wav$/;
+const VOICE_OGG_NAME = /^recording-\d{13}-([1-9]\d*)ms\.ogg$/;
+
+/** Recorder WAVs use fixed 32 kB/s math; compressed Ogg Opus recordings encode duration in the name. */
 export function voiceMessageDuration(file: {
   readonly name: string;
   readonly mimeType?: string | undefined;
   readonly sizeBytes: number;
 }): number | null {
-  if (
-    (file.mimeType && file.mimeType !== "audio/wav") ||
-    !/^(?:Voice(?: [1-9]\d*)?|recording-\d{13})\.wav$/.test(file.name) ||
-    file.sizeBytes <= 44 ||
-    file.sizeBytes % 2 !== 0
-  )
-    return null;
-  return (file.sizeBytes - 44) / 32_000;
+  const mime = file.mimeType?.split(";", 1)[0]?.trim().toLowerCase();
+  if (VOICE_WAV_NAME.test(file.name)) {
+    if ((mime && mime !== "audio/wav") || file.sizeBytes <= 44 || file.sizeBytes % 2 !== 0)
+      return null;
+    return (file.sizeBytes - 44) / 32_000;
+  }
+  const oggMatch = VOICE_OGG_NAME.exec(file.name);
+  if (oggMatch) {
+    if ((mime && mime !== "audio/ogg") || file.sizeBytes < 47) return null;
+    return Number(oggMatch[1]) / 1_000;
+  }
+  return null;
 }
 
 /** 16 kHz mono PCM: Float32 bytes, or the 16-bit samples a phone records. */

@@ -23900,5 +23900,22 @@
     " min, så koordinatorn har fått veta det"
   ],
   "879e4616c9c496c7": "Swarm",
-  "13dcf62fa60974af": "Se ett team av agenter arbeta tillsammans och läs vad de skriver."
+  "13dcf62fa60974af": "Se ett team av agenter arbeta tillsammans och läs vad de skriver.",
+  "c2c8335887203352": "Raw audio compression",
+  "0fc8fb9ec0196f74": "voice recording opus ogg wav bitrate compress audio size",
+  "1630406e0494eb4b": "Auto",
+  "ce0f40939fbe3b16": "Match each provider's max rate (16 kbps for Gemini, 48 kbps for Codex)",
+  "faba20164ad8eab7": "16 kbps (Opus)",
+  "6c993d23ab2cfeac": "Smallest, matches Gemini's 16 kbps input",
+  "c2145be99bb54010": "24 kbps (Opus)",
+  "e43e8502ddef2e79": "Compact wideband speech",
+  "ff7cd90822a722de": "32 kbps (Opus)",
+  "3e126db93261d2a3": "Clear speech, 8x smaller than WAV",
+  "be1caace19ada161": "48 kbps (Opus)",
+  "1428171824ffc2fe": "Higher fidelity speech",
+  "dd6275b23be65ae6": "64 kbps (Opus)",
+  "a4eea45893dab35f": "Maximum Opus speech quality",
+  "d2e610099ec67fe8": "Uncompressed (WAV)",
+  "a6ef5619c678614e": "Original 16 kHz PCM at 256 kbps",
+  "34395c91e6967c67": "Compress recordings with Opus before sending. Auto matches each provider's rate (16 kbps for Gemini)."
 }

@@ -38,6 +38,7 @@ import {
   stripAppendedSkillBlocks,
   type TurnTokenUsage,
 } from "@t3tools/contracts";
+import { isOggOpusHeader } from "@t3tools/shared/speech";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { AgentScope, AgentScopeThreadId } from "@t3tools/shared/AgentScope";
 import { parseGrepOutput } from "@t3tools/shared/grepOutput";
@@ -12580,11 +12581,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             // Five minutes of 16 kHz mono PCM16 fits in 10 MiB. Larger files stay path-only.
             let remaining = 10 * 1024 * 1024;
             for (const attachment of attachments) {
+              const lowerName = attachment.name.toLowerCase();
+              const isWav = lowerName.endsWith(".wav");
+              const isOgg = lowerName.endsWith(".ogg");
               if (
                 attachment.type !== "file" ||
                 ("source" in attachment && attachment.source?._tag === "pasted-text") ||
-                !attachment.name.toLowerCase().endsWith(".wav") ||
-                attachment.sizeBytes <= 44 ||
+                !(isWav || isOgg) ||
+                attachment.sizeBytes <= (isWav ? 44 : 47) ||
                 attachment.sizeBytes > remaining
               )
                 continue;
@@ -12596,14 +12600,20 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   Stream.takeWhile(
                     (chunk, index) =>
                       index > 0 ||
-                      hasWavHeader(Buffer.from(chunk.subarray(0, 12)), attachment.sizeBytes),
+                      (isWav
+                        ? hasWavHeader(Buffer.from(chunk.subarray(0, 12)), attachment.sizeBytes)
+                        : chunk.length >= 4 &&
+                          chunk[0] === 0x4f &&
+                          chunk[1] === 0x67 &&
+                          chunk[2] === 0x67 &&
+                          chunk[3] === 0x53),
                   ),
                   Stream.runCollect,
                   Effect.map((chunks) => Buffer.concat(chunks)),
                   Effect.option,
                 );
               if (Option.isNone(bytes) || bytes.value.length !== attachment.sizeBytes) continue;
-              if (!hasWavAudio(bytes.value)) continue;
+              if (isWav ? !hasWavAudio(bytes.value) : !isOggOpusHeader(bytes.value)) continue;
               remaining -= bytes.value.length;
               // ACP audio has no filename, and some files in the list may be path-only.
               if (attachments.length > 1)
@@ -12611,7 +12621,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               blocks.push({
                 type: "audio",
                 data: bytes.value.toString("base64"),
-                mimeType: "audio/wav",
+                mimeType: isWav ? "audio/wav" : "audio/ogg",
               });
             }
             return blocks;

@@ -406,6 +406,17 @@ export type ModelPreferences = {
 export const VoiceShortcutMode = Schema.Literals(["auto", "hold", "toggle"]);
 export type VoiceShortcutMode = typeof VoiceShortcutMode.Type;
 
+export const VoiceRawAudioCompression = Schema.Literals([
+  "auto",
+  "none",
+  "opus-16k",
+  "opus-24k",
+  "opus-32k",
+  "opus-48k",
+  "opus-64k",
+]);
+export type VoiceRawAudioCompression = typeof VoiceRawAudioCompression.Type;
+
 export const VoiceMicrophoneEntry = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("default") }),
   Schema.Struct({ kind: Schema.Literal("device"), deviceId: Schema.String, label: Schema.String }),
@@ -633,6 +644,9 @@ export const ClientSettingsSchema = Schema.Struct({
   ),
   voiceRawAudio: Schema.NullOr(Schema.Boolean).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  voiceRawAudioCompression: VoiceRawAudioCompression.pipe(
+    Schema.withDecodingDefault(Effect.succeed("auto")),
   ),
   voiceShortcutMode: VoiceShortcutMode.pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
   readAloud: ReadAloudPreference,

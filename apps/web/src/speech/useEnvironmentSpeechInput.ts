@@ -24,7 +24,10 @@ import type {
   SpeechBenchmarkTier,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { chooseSetupSpeechModel, encodeSpeechWav } from "@t3tools/shared/speech";
+import {
+  chooseSetupSpeechModel,
+  type VoiceRawAudioCompressionTarget,
+} from "@t3tools/shared/speech";
 import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
@@ -45,6 +48,7 @@ import { usePrimaryEnvironmentId } from "../state/environments";
 import { environmentPresentations } from "../state/presentation";
 import { useEnvironmentScope, usePreparedConnection } from "../state/session";
 import { useAppleSpeechLocales } from "./appleSpeech";
+import { encodeVoiceRecording, type EncodedVoiceRecording } from "./encodeVoiceAudio";
 import { preferredSpeechLanguages } from "./preferredSpeechLanguages";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
 import {
@@ -110,7 +114,8 @@ export type VoiceInputPersistentDraft = {
 type HookInput = {
   /** Model support gates starting a recording. The same draft can still finish it after a switch. */
   readonly acceptsAudio?: boolean;
-  readonly attachAudio?: ((wav: Uint8Array<ArrayBuffer>) => Promise<void>) | undefined;
+  readonly audioTarget?: VoiceRawAudioCompressionTarget | undefined;
+  readonly attachAudio?: ((recording: EncodedVoiceRecording) => Promise<void>) | undefined;
   /** True only for explicit transcription tests in settings so raw-audio mode does not block them. */
   readonly forceDictation?: boolean | undefined;
   /** The draft's own environment. Optional transcript cleanup runs there, never on the audio destination. */
@@ -439,7 +444,13 @@ export function useEnvironmentSpeechInput(input: HookInput) {
                 ...translatableMessage(msg("This draft is no longer available.")),
               });
             }
-            await current.attachAudio(encodeSpeechWav(samples));
+            const encoded = await encodeVoiceRecording(
+              samples,
+              getClientSettings().voiceRawAudioCompression,
+              current.audioTarget,
+            );
+            signal.throwIfAborted();
+            await current.attachAudio(encoded);
           }
         : null,
       label: latestRef.current.input.label ?? null,
