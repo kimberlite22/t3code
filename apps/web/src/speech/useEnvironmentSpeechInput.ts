@@ -283,11 +283,6 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   );
   const rawAudioOnly = rawAudioChoice === true && input.forceDictation !== true;
   const state = owns ? snapshot.state : IDLE_VOICE_STATE;
-  const retryingDictation =
-    !rawAudioOnly &&
-    state.phase === "error" &&
-    state.errorCode === "transcription-failed" &&
-    !snapshot.target?.attachRecording;
   const rawAudio = voiceInputBlocksSubmission(state)
     ? Boolean(snapshot.target?.attachRecording)
     : rawAudioOnly && input.acceptsAudio === true;
