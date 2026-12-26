@@ -293,6 +293,13 @@ export class PullRequestService extends Context.Service<
     readonly addressedProject: (
       projectId: ProjectId,
     ) => Effect.Effect<OrchestrationProjectShell | undefined, PullRequestError>;
+    /**
+     * The checkouts whose pull requests open in `repository` (owner/repo). A repository tracked
+     * by a project stands in as that project, with its own folder as `workspaceRoot`.
+     */
+    readonly checkoutsOf: (
+      repository: string,
+    ) => Effect.Effect<ReadonlyArray<OrchestrationProjectShell>, PullRequestError>;
     readonly threadComments: (
       input: PullRequestThreadCommentsInput,
       mode?: "conversation",
@@ -1526,6 +1533,19 @@ const make = Effect.gen(function* () {
         return identity == null || identity.provider === own.kind
           ? own.project
           : { ...own.project, repositoryIdentity: { ...identity, provider: own.kind } };
+      }),
+    );
+
+  const checkoutsOf: PullRequestService["Service"]["checkoutsOf"] = (repository) =>
+    listWorkspaceProjects({}).pipe(
+      Effect.map(({ projects }) => {
+        const wanted = repository.trim().toLowerCase();
+        return projects.filter(
+          (project) =>
+            sourceControlDefinitions
+              .repositorySelector(project.repositoryIdentity)
+              ?.toLowerCase() === wanted,
+        );
       }),
     );
 
@@ -5223,6 +5243,7 @@ const make = Effect.gen(function* () {
     changes,
     servesProject,
     addressedProject,
+    checkoutsOf,
     preview: credentialCached(preview),
     threadComments,
     diff: credentialCached(diff),

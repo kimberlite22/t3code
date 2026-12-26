@@ -545,6 +545,59 @@ const make = Effect.gen(function* () {
     });
   });
 
+  /**
+   * The checkouts a PR in a named repository can open from, the thread's own project first. With
+   * a head branch each is only a way to that branch's worktree; without one, the PR takes the
+   * branch checked out where the thread works.
+   */
+  const checkoutsForPullRequest = Effect.fn("PullRequestsToolkit.checkoutsForPullRequest")(
+    function* (
+      thread: OrchestrationV2ThreadShell,
+      project: OrchestrationProjectShell,
+      repository: string,
+      head: string | undefined,
+    ) {
+      const checkouts = yield* pullRequests
+        .checkoutsOf(repository)
+        .pipe(Effect.mapError(forgeFailure));
+      if (checkouts.length === 0) {
+        return yield* new PullRequestForgeError({
+          local: "repository-not-checked-out",
+          detail: `No project in this environment is a checkout whose PRs open in ${repository}. Nothing was pushed.`,
+        });
+      }
+      const own = checkouts.filter((checkout) => checkout.id === thread.projectId);
+      if (head !== undefined) {
+        const others = checkouts.filter((checkout) => checkout.id !== thread.projectId);
+        return [...own, ...others].map((checkout) => ({
+          cwd: checkout.workspaceRoot,
+          project: checkout,
+        }));
+      }
+      const root = own.find((checkout) => checkout.workspaceRoot === project.workspaceRoot);
+      if (root !== undefined) {
+        return [{ cwd: thread.worktreePath ?? root.workspaceRoot, project: root }];
+      }
+      const { folders } = yield* workspaceFolders
+        .forThread({ projectId: thread.projectId, worktreePath: thread.worktreePath })
+        .pipe(Effect.mapError(forgeFailure));
+      const worksIn = own.flatMap((checkout) =>
+        folders
+          .filter(
+            (folder) =>
+              path.resolve(folder.repositoryPath ?? folder.path) ===
+              path.resolve(checkout.workspaceRoot),
+          )
+          .map((folder) => ({ cwd: folder.path, project: checkout })),
+      );
+      if (worksIn.length > 0) return worksIn.slice(0, 1);
+      return yield* new PullRequestForgeError({
+        local: "head-required",
+        detail: `This thread does not work in ${repository}, so its PR needs head, a branch checked out in one of that repository's worktrees. Nothing was pushed.`,
+      });
+    },
+  );
+
   const dispatchFailure =
     (Failure: typeof PullRequestLinkFailedError | typeof PullRequestUnlinkFailedError) =>
     <E>(
@@ -1403,23 +1456,26 @@ const make = Effect.gen(function* () {
         const thread = yield* requireThread(PullRequestForgeError, undefined, false).pipe(
           Effect.mapError(projectUnreadable),
         );
-        const project = yield* projectOf(thread, PullRequestForgeError).pipe(
+        const threadProject = yield* projectOf(thread, PullRequestForgeError).pipe(
           Effect.mapError(projectUnreadable),
         );
-        if (project === undefined) {
+        if (threadProject === undefined) {
           return yield* new PullRequestProjectNotFoundError({ repository: "" });
         }
-        const cwd = yield* pullRequestCwd(thread, project);
-        const create = (
-          pushHooks?: Parameters<
-            GitManager.GitManager["Service"]["createPullRequest"]
-          >[0]["pushHooks"],
-        ) =>
+        const checkouts =
+          input.repository === undefined
+            ? [{ cwd: yield* pullRequestCwd(thread, threadProject), project: threadProject }]
+            : yield* checkoutsForPullRequest(thread, threadProject, input.repository, input.head);
+        type PushHooks = Parameters<
+          GitManager.GitManager["Service"]["createPullRequest"]
+        >[0]["pushHooks"];
+        let checkoutIndex = 0;
+        const createHere = (pushHooks: PushHooks) =>
           git
             .createPullRequest({
-              cwd,
+              cwd: checkouts[checkoutIndex]!.cwd,
               headBranch: input.head,
-              projectId: project.id,
+              projectId: checkouts[checkoutIndex]!.project.id,
               title: input.title,
               body: input.body,
               baseBranch: input.base,
@@ -1437,6 +1493,28 @@ const make = Effect.gen(function* () {
                     : createFailure(error),
               ),
             );
+        // Several clones of one repository can be projects here, and only one may hold the head
+        // branch. It is looked up before anything is pushed, so the next clone can be tried.
+        const create = Effect.fnUntraced(function* (pushHooks?: PushHooks) {
+          let notHere: PullRequestForgeError | undefined;
+          while (true) {
+            const outcome = yield* Effect.result(createHere(pushHooks));
+            if (Result.isSuccess(outcome)) return outcome.success;
+            const error = outcome.failure;
+            if (
+              !isForgeError(error) ||
+              (error.local !== "branch-missing" && error.local !== "branch-not-checked-out")
+            ) {
+              return yield* error;
+            }
+            // "Not checked out" says more than "no such branch", which every other clone answers.
+            const reported: PullRequestForgeError =
+              notHere === undefined || error.local === "branch-not-checked-out" ? error : notHere;
+            if (checkoutIndex + 1 >= checkouts.length) return yield* reported;
+            notHere = reported;
+            checkoutIndex += 1;
+          }
+        });
         // The repository's push hooks are its owner's code. Below Full access the agent's own
         // commands wait for a person, so these do too: by the rule a worktree's commands follow.
         const fullAccess =
@@ -1469,7 +1547,7 @@ const make = Effect.gen(function* () {
                 detail: PUSH_HOOKS_KEPT_CHANGING,
               });
             }
-            const pushHooks = pushHooksNamed(cwd, outcome);
+            const pushHooks = pushHooksNamed(checkouts[checkoutIndex]!.cwd, outcome);
             const answer = yield* McpClientInput.askApproval({
               key: "push-hooks",
               state: pushHooksRequestState(outcome, requests + 1),
@@ -1500,6 +1578,7 @@ const make = Effect.gen(function* () {
             detail: `The host accepted the PR but does not list it yet. Find it with pull_request_list.${created.notDrafted === undefined ? "" : " It was not made a draft."}`,
           });
         }
+        const { project } = checkouts[checkoutIndex]!;
         const target = yield* resolveTarget({ url: created.url }, project);
         yield* linkToThread(thread, target);
         // Best effort: the PR is open either way, and a plain chain still merges layer by layer.
