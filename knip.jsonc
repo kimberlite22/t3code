@@ -110,7 +110,8 @@
       ],
       // The injected runtime resolves Playwright by string; release tooling runs
       // electron-builder from this workspace, outside its package scripts.
-      "ignoreDependencies": ["playwright-core", "electron-builder"],
+      // scripts/i18n-generate.ts and scripts/i18n-check.ts run gt by path.
+      "ignoreDependencies": ["playwright-core", "electron-builder", "gt"],
     },
     "apps/web": {
       // Worktree setup (scripts/setup-worktree.ts) runs this directly, and evidence

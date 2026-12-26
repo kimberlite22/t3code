@@ -28,9 +28,7 @@ const CONTINUATION_MESSAGE_TEXT = "Background task completed.";
 const USAGE_LIMIT_CONTINUATION_GRACE_MS = 15_000;
 
 const affectsUsageLimitDeferral = (event: OrchestrationV2DomainEvent): boolean =>
-  event.type === "run.created" ||
-  event.type === "run.updated" ||
-  event.type.startsWith("thread.");
+  event.type === "run.created" || event.type === "run.updated" || event.type.startsWith("thread.");
 
 function activeUsageLimitReset(
   shell: Pick<
@@ -293,13 +291,11 @@ export const layer = Layer.effectDiscard(
             const blockedRunProviderInstanceId =
               shell?.latestRunId == null
                 ? null
-                : ((
-                    yield* threads
-                      .getThreadRecords(request.threadId, ["runs"], {
-                        runIds: [shell.latestRunId],
-                      })
-                      .pipe(Effect.onError(() => unregister))
-                  ).runs[0]?.providerInstanceId ?? null);
+                : ((yield* threads
+                    .getThreadRecords(request.threadId, ["runs"], {
+                      runIds: [shell.latestRunId],
+                    })
+                    .pipe(Effect.onError(() => unregister))).runs[0]?.providerInstanceId ?? null);
             const activeLimit = activeUsageLimitReset(
               shell,
               blockedRunProviderInstanceId,
