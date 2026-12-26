@@ -12,40 +12,12 @@ import * as Path from "effect/Path";
 
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
-import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
-import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
-import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
-import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import * as LayoutCommandApprovals from "../workspace/LayoutCommandApprovals.ts";
 import * as WorktreeRestore from "../workspace/restoreMissingWorktree.ts";
-import * as TaskFolders from "../workspace/TaskFolders.ts";
-import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
-import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { withTurnStartLease } from "../workspace/workspaceLease.ts";
 import * as ProjectStore from "./ProjectStore.ts";
-import * as ProjectionStore from "./ProjectionStore.ts";
-import { layerRealGit } from "../../testkit/ProviderTurnStartFixtures.ts";
-import * as RuntimeLayer from "./runtimeLayer.ts";
-
-const layerProjectMetadata = ProjectEnrichmentService.layer.pipe(
-  Layer.provide(RepositoryIdentityResolver.layer),
-  Layer.provide(ProjectFaviconResolver.layer.pipe(Layer.provide(T3ProjectFileLoader.layer))),
-  Layer.provideMerge(WorkspacePaths.layer),
-);
-const layerRestore = WorktreeRestore.layerThreadWorktreeRestore.pipe(
-  Layer.provideMerge(RuntimeLayer.layerProjectService.pipe(Layer.provide(layerProjectMetadata))),
-  Layer.provideMerge(
-    TaskFolders.layer.pipe(
-      Layer.provide(
-        Layer.mergeAll(TaskFolderStore.layer, ProjectionStore.layer, LayoutCommandApprovals.layer),
-      ),
-      Layer.provide(ManagedPolicy.layerTest()),
-    ),
-  ),
-);
+import { layerRealGit, layerRestore } from "../../testkit/ProviderTurnStartFixtures.ts";
 
 const layerTest = layerRestore.pipe(
   Layer.provideMerge(ProjectStore.layer),

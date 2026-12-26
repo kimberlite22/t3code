@@ -22,6 +22,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Support from "../../testkit/McpToolkitSupport.ts";
+import * as ProviderTurnStartFixtures from "../../testkit/ProviderTurnStartFixtures.ts";
 import * as Providers from "../provider/testUtils/providerRegistryMock.ts";
 import { ProjectService } from "../project/ProjectService.ts";
 import * as Service from "./SwarmService.ts";
@@ -1343,7 +1344,6 @@ it.live(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const cwd = yield* fs.makeTempDirectoryScoped();
-      const worktreesDirectory = yield* fs.makeTempDirectoryScoped();
       const driver = ProviderDriverKind.make("claudeAgent");
       const instanceId = ProviderInstanceId.make("claudeAgent");
       const model = "reviewer";
@@ -1373,8 +1373,7 @@ it.live(
       const services = Service.layer.pipe(
         Layer.provideMerge(
           Support.makeMcpTestBaseLayer({
-            useWorktreeRestore: true,
-            settings: { worktreesDirectory },
+            worktreeRestore: ProviderTurnStartFixtures.layerRestore,
             providerRegistry: Providers.layer([
               {
                 instanceId,
@@ -1566,8 +1565,13 @@ it.live(
         expect((yield* threads.getThreadRecords(threadId, [])).thread.archivedAt).not.toBeNull();
         expect(yield* fs.exists(worktree)).toBe(false);
         expect(yield* git.listLocalBranchNames(cwd)).toEqual(["main"]);
-        yield* service.post("user", { swarmId, text: "Review again", wake: ["dev"] });
-        expect((yield* service.details(swarmId)).swarm.status).toBe("active");
+        const wake = yield* service.post("user", { swarmId, text: "Review again", wake: ["dev"] });
+        const reopened = yield* service.details(swarmId);
+        expect(reopened.swarm.status).toBe("active");
+        expect(reopened.peers.find((p) => p.threadId === threadId)).toMatchObject({
+          lastReadSeq: wake.seq,
+          lastError: null,
+        });
         expect((yield* threads.getThreadShell(threadId))?.archivedAt).toBeNull();
         expect(yield* fs.exists(worktree)).toBe(true);
         expect(yield* git.readCurrentBranch(worktree)).toBe(branchName(swarmId, "dev"));

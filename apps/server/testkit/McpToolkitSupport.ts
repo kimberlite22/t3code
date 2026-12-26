@@ -79,6 +79,7 @@ import * as TaskFolders from "../src/workspace/TaskFolders.ts";
 import * as TaskFolderStore from "../src/workspace/TaskFolderStore.ts";
 import * as WorkspacePaths from "../src/workspace/WorkspacePaths.ts";
 import * as ProviderReplayHarness from "./ProviderReplayHarness.ts";
+import * as ProviderTurnStartFixtures from "./ProviderTurnStartFixtures.ts";
 
 const layerTerminalManager = Layer.effect(
   TerminalManager.TerminalManager,
@@ -185,7 +186,7 @@ export const makeMcpTestBaseLayer = (options?: {
   readonly managedPolicy?: Parameters<typeof ManagedPolicy.layerTest>[0];
   readonly runEffectWorker?: boolean;
   readonly recoverOnStartup?: boolean;
-  readonly useWorktreeRestore?: boolean;
+  readonly worktreeRestore?: typeof ProviderTurnStartFixtures.layerRestore;
   readonly databaseLayer?: ProviderReplayHarness.ProviderReplayLayerOptions["databaseLayer"];
   readonly adapterRegistry?: Layer.Layer<ProviderAdapterRegistry.ProviderAdapterRegistryV2>;
   readonly providerRegistry?: Layer.Layer<ProviderRegistry.ProviderRegistry>;
@@ -226,8 +227,17 @@ export const makeMcpTestBaseLayer = (options?: {
     Layer.provide(layerManagedPolicy),
   );
   const layerThreads = (
-    options?.useWorktreeRestore
-      ? ThreadManagementService.layerWithWorktreeRestore
+    options?.worktreeRestore
+      ? ThreadManagementService.layerWithWorktreeRestore.pipe(
+          // The replay layer has its own empty project database and worktree root.
+          Layer.provide(
+            Layer.fresh(options.worktreeRestore).pipe(
+              Layer.provide(ProjectStore.layer),
+              Layer.provide(layerConfig),
+              Layer.provide(ProviderTurnStartFixtures.layerRealGit),
+            ),
+          ),
+        )
       : ThreadManagementService.layer
   ).pipe(
     Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),

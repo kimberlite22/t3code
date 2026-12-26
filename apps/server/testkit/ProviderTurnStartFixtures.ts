@@ -19,6 +19,7 @@ import * as EventStore from "../src/orchestration-v2/EventStore.ts";
 import * as LegacyV1ThreadImporter from "../src/orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
 import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../src/orchestration-v2/ProjectStore.ts";
+import * as RuntimeLayer from "../src/orchestration-v2/runtimeLayer.ts";
 import * as ThreadCommandExecutor from "../src/orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadViewers from "../src/orchestration-v2/ThreadViewers.ts";
 import * as TurnItemPositionStore from "../src/orchestration-v2/TurnItemPositionStore.ts";
@@ -45,6 +46,7 @@ import * as VcsDriverRegistry from "../src/vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../src/vcs/VcsProcess.ts";
 import * as VcsProjectConfig from "../src/vcs/VcsProjectConfig.ts";
 import * as LayoutCommandApprovals from "../src/workspace/LayoutCommandApprovals.ts";
+import * as WorktreeRestore from "../src/workspace/restoreMissingWorktree.ts";
 import * as TaskFolders from "../src/workspace/TaskFolders.ts";
 import * as TaskFolderStore from "../src/workspace/TaskFolderStore.ts";
 import * as WorkspacePaths from "../src/workspace/WorkspacePaths.ts";
@@ -230,6 +232,23 @@ export const layerRealGit = isolateMemoMap(
       );
     }),
   ).pipe(Layer.orDie),
+);
+
+const layerProjectMetadata = ProjectEnrichmentService.layer.pipe(
+  Layer.provide(RepositoryIdentityResolver.layer),
+  Layer.provide(ProjectFaviconResolver.layer.pipe(Layer.provide(T3ProjectFileLoader.layer))),
+  Layer.provideMerge(WorkspacePaths.layer),
+);
+export const layerRestore = WorktreeRestore.layerThreadWorktreeRestore.pipe(
+  Layer.provideMerge(RuntimeLayer.layerProjectService.pipe(Layer.provide(layerProjectMetadata))),
+  Layer.provideMerge(
+    TaskFolders.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(TaskFolderStore.layer, ProjectionStore.layer, LayoutCommandApprovals.layer),
+      ),
+      Layer.provide(ManagedPolicy.layerTest()),
+    ),
+  ),
 );
 
 // Real TaskFolders over an empty isolated SQLite store: no project tracks folders unless created.
