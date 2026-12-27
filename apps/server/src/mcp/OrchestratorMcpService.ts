@@ -164,15 +164,23 @@ import {
   taskPrompt,
 } from "./delegatedTaskModes.ts";
 import {
+  assertNotSignOut,
   assertSendableThread,
   DEFAULT_WAIT_TIMEOUT_MS,
   MAX_WAIT_TIMEOUT_MS,
   assertTargetWithinLimits,
+  hiddenFromCaller,
   isLiveCallerShell,
   launchCommandId,
+  outboundAuthor,
+  outboundSender,
+  plainId,
   readableDelegatedTaskId,
+  sendsAsUser,
+  threadIdsHiddenFromCaller,
   threadNotFound,
   validateThreadWaitTimeoutMs,
+  visibleThreadShell,
 } from "./threadAccess.ts";
 import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
@@ -1063,6 +1071,7 @@ function backgroundTaskDescription(description: string): string {
 // Provider-internal links (parentTaskId, providerInstanceId) stay out of agent results.
 function threadBackgroundWork(
   thread: Pick<OrchestrationV2ThreadShell, "blockedOnThreadWait" | "pendingBackgroundTasks">,
+  hidden: ReadonlySet<ThreadId>,
 ): Required<Pick<OrchestratorMcpThreadListItem, "blockedOnThreadWait" | "pendingBackgroundTasks">> {
   return {
     blockedOnThreadWait: thread.blockedOnThreadWait === true,
@@ -1074,7 +1083,9 @@ function threadBackgroundWork(
         ? {}
         : { description: backgroundTaskDescription(task.description) }),
       ...(task.awaited === undefined ? {} : { awaited: task.awaited }),
-      ...(task.kind === "subagent" && task.childThreadId !== undefined
+      ...(task.kind === "subagent" &&
+      task.childThreadId !== undefined &&
+      !hidden.has(task.childThreadId)
         ? { childThreadId: task.childThreadId }
         : {}),
     })),
@@ -1133,10 +1144,33 @@ const LIVE_LISTED_THREAD_STATUSES: ReadonlySet<OrchestratorMcpThreadListItem["st
   "waiting",
 ]);
 
+/** Where a thread came from, without naming a thread the user hides from this caller. */
+function threadOrigin(
+  scope: McpInvocationScope,
+  thread: Pick<OrchestrationV2ThreadShell, "lineage" | "delegatedFrom">,
+  hidden: ReadonlySet<ThreadId>,
+): Pick<
+  OrchestratorMcpThreadListItem,
+  "parentThreadId" | "relationshipToParent" | "delegatedFrom"
+> {
+  const { parentThreadId, relationshipToParent } = thread.lineage;
+  const { delegatedFrom } = thread;
+  return {
+    ...(parentThreadId !== null && hidden.has(parentThreadId)
+      ? { parentThreadId: null, relationshipToParent: null }
+      : { parentThreadId, relationshipToParent }),
+    ...(delegatedFrom == null ||
+    (delegatedFrom.environmentId === scope.environmentId && hidden.has(delegatedFrom.threadId))
+      ? {}
+      : { delegatedFrom }),
+  };
+}
+
 function listItemFromShell(
   scope: McpInvocationScope,
   shell: OrchestrationV2ThreadShell,
   nowMs: number,
+  hidden: ReadonlySet<ThreadId>,
 ): OrchestratorMcpThreadListItem {
   return {
     threadId: shell.id,
@@ -1157,12 +1191,10 @@ function listItemFromShell(
     ...threadSnooze(shell, nowMs),
     pinned: shell.pinnedAt != null,
     ...(scope.threadGroups === true && shell.group ? { group: shell.group } : {}),
-    ...threadBackgroundWork(shell),
+    ...threadBackgroundWork(shell, hidden),
     waitingForInput: shell.pendingRuntimeRequest !== null,
-    parentThreadId: shell.lineage.parentThreadId,
-    relationshipToParent: shell.lineage.relationshipToParent,
+    ...threadOrigin(scope, shell, hidden),
     ...orchestratorMcpThreadReadOnly(shell),
-    ...(shell.delegatedFrom == null ? {} : { delegatedFrom: shell.delegatedFrom }),
     itemCount: shell.visibleItemCount,
     createdAt: DateTime.formatIso(shell.createdAt),
     updatedAt: DateTime.formatIso(shell.updatedAt),
@@ -1206,9 +1238,10 @@ function threadDetail(
   shell: OrchestrationV2ThreadShell,
   nowMs: number,
   firstPage: boolean,
+  hidden: ReadonlySet<ThreadId>,
 ): OrchestratorMcpThreadDetail {
   const pendingQuestionRequestIds = liveQuestionRequestIds(projection);
-  const backgroundWork = threadBackgroundWork(shell);
+  const backgroundWork = threadBackgroundWork(shell, hidden);
   const pendingBackgroundTasks = backgroundWork.pendingBackgroundTasks ?? [];
   return {
     ...(projection.threadTokens === undefined ? {} : { threadTokens: projection.threadTokens }),
@@ -1245,12 +1278,8 @@ function threadDetail(
         }),
     branch: projection.thread.branch,
     worktreePath: projection.thread.worktreePath,
-    parentThreadId: projection.thread.lineage.parentThreadId,
-    relationshipToParent: projection.thread.lineage.relationshipToParent,
+    ...threadOrigin(scope, projection.thread, hidden),
     ...orchestratorMcpThreadReadOnly(projection.thread),
-    ...(projection.thread.delegatedFrom == null
-      ? {}
-      : { delegatedFrom: projection.thread.delegatedFrom }),
     runCount,
     itemCount,
     pendingRequestCount: projection.runtimeRequests.filter(
@@ -1320,7 +1349,7 @@ function withoutWebhookSigningSecret(toolInput: unknown): unknown {
 
 const COMMAND_PREFIX = "$ ";
 
-function turnItemText(item: OrchestrationV2TurnItem): string | null {
+function turnItemText(item: OrchestrationV2TurnItem, hidden: ReadonlySet<ThreadId>): string | null {
   switch (item.type) {
     case "notification":
       return [item.summary, item.detail].filter((part) => part !== undefined).join("\n");
@@ -1397,9 +1426,11 @@ function turnItemText(item: OrchestrationV2TurnItem): string | null {
     case "handoff":
       return item.summary ?? `${item.strategy} handoff to ${item.toProviderInstanceId}`;
     case "fork":
-      return `Forked to thread ${item.targetThreadId}.`;
+      return hidden.has(item.targetThreadId)
+        ? "Forked to another thread."
+        : `Forked to thread ${item.targetThreadId}.`;
     case "thread_created":
-      return `Created thread ${item.targetThreadId} with ${item.targetProviderInstanceId} (${item.targetModel}).`;
+      return `Created ${hidden.has(item.targetThreadId) ? "a thread" : `thread ${item.targetThreadId}`} with ${item.targetProviderInstanceId} (${item.targetModel}).`;
     case "secret_request":
       return `Asked the user for ${item.label}: ${item.secretStatus}.`;
     case "feedback_request":
@@ -1462,9 +1493,12 @@ function timelineItem(input: {
   readonly maxChars: number;
   readonly textOffset?: number;
   readonly messagesByThreadId: ReadonlyMap<ThreadId, OrchestrationV2ThreadProjection["messages"]>;
+  /** The thread being read, which stands in for a hidden one its history came from. */
+  readonly threadId: ThreadId;
+  readonly hidden: ReadonlySet<ThreadId>;
 }): OrchestratorMcpThreadTimelineItem {
   const { item } = input.row;
-  const itemText = turnItemText(item);
+  const itemText = turnItemText(item, input.hidden);
   const text = itemText === null ? null : withoutWebhookUrlToken(itemText);
   const offset = textPageStart(text, input.textOffset ?? 0);
   const end = textPageEnd(text, offset, input.maxChars);
@@ -1490,7 +1524,9 @@ function timelineItem(input: {
   return {
     position: input.row.position,
     visibility: input.row.visibility,
-    sourceThreadId: input.row.sourceThreadId,
+    sourceThreadId: input.hidden.has(input.row.sourceThreadId)
+      ? input.threadId
+      : input.row.sourceThreadId,
     itemId: input.row.sourceItemId,
     ...(input.row.item.type === "subagent" ? { subagentId: input.row.item.subagentId } : {}),
     runId: input.row.item.runId,
@@ -1498,7 +1534,9 @@ function timelineItem(input: {
     createdBy:
       message === undefined ? null : idleCompactionOf(message) ? "system" : message.createdBy,
     creationSource: message?.creationSource ?? null,
-    ...(message?.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
+    ...(message?.senderThreadId === undefined || input.hidden.has(message.senderThreadId)
+      ? {}
+      : { senderThreadId: message.senderThreadId }),
     type: input.row.item.type,
     ...(operation === undefined ? {} : { fileOperation: operation }),
     status: input.row.item.status,
@@ -1805,9 +1843,9 @@ const make = Effect.gen(function* () {
     scope: McpInvocationScope,
     threadId: ThreadId,
   ) {
-    const shell = yield* threadManagement
-      .getThreadShell(threadId)
-      .pipe(Effect.mapError(threadManagementFailure));
+    const shell = yield* visibleThreadShell(threadManagement, scope, threadId).pipe(
+      Effect.mapError(threadManagementFailure),
+    );
     if (shell === null || shell.deletedAt !== null) {
       return yield* threadNotFound(
         threadManagement,
@@ -1907,16 +1945,16 @@ const make = Effect.gen(function* () {
     runLimit: number,
   ) {
     const { parent } = yield* loadCaller(scope, []);
-    const exactShell = yield* threadManagement
-      .getThreadShell(threadId)
-      .pipe(Effect.mapError(threadManagementFailure));
+    const exactShell = yield* visibleThreadShell(threadManagement, scope, threadId).pipe(
+      Effect.mapError(threadManagementFailure),
+    );
     const candidate = exactShell === null ? readableDelegatedTaskId(threadId) : null;
     const shell =
       candidate === null
         ? exactShell
-        : yield* threadManagement
-            .getThreadShell(candidate)
-            .pipe(Effect.mapError(threadManagementFailure));
+        : yield* visibleThreadShell(threadManagement, scope, candidate).pipe(
+            Effect.mapError(threadManagementFailure),
+          );
     if (shell === null || shell.deletedAt !== null) {
       return yield* threadNotFound(
         threadManagement,
@@ -2231,6 +2269,14 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const hiddenThreadIds = (scope: Pick<McpInvocationScope, "thread">) =>
+    threadIdsHiddenFromCaller(threadManagement, scope).pipe(
+      Effect.mapError(threadManagementFailure),
+    );
+
+  const outboundId = (seed: string) =>
+    plainId(seed).pipe(Effect.provideService(Digest.Digest, digest));
+
   const requestKey = (clientRequestId: string | undefined): Effect.Effect<string> =>
     clientRequestId === undefined ? random.uuidV4() : Effect.succeed(clientRequestId);
 
@@ -2241,7 +2287,13 @@ const make = Effect.gen(function* () {
     const owner = yield* threadManagement
       .findAppOwnedTaskThreadId(taskId)
       .pipe(Effect.mapError(threadManagementFailure));
-    if (owner !== null && owner !== scope.thread.threadId) {
+    const ownerShell =
+      owner === null
+        ? null
+        : yield* visibleThreadShell(threadManagement, scope, owner).pipe(
+            Effect.mapError(threadManagementFailure),
+          );
+    if (ownerShell !== null && owner !== scope.thread.threadId) {
       return yield* failure(
         "task_not_found",
         `Delegated task ${taskId} belongs to thread ${owner}, not thread ${scope.thread.threadId}. ` +
@@ -2454,11 +2506,15 @@ const make = Effect.gen(function* () {
     const result = {
       taskId: task.id,
       ...(usage === undefined ? {} : { usage }),
-      childThreadId: task.childThreadId,
-      link: formatThreadLink(
-        { environmentId: scope.environmentId, threadId: task.childThreadId },
-        childControls.thread.title,
-      ),
+      ...(hiddenFromCaller(scope, childControls.thread)
+        ? { childThreadId: null }
+        : {
+            childThreadId: task.childThreadId,
+            link: formatThreadLink(
+              { environmentId: scope.environmentId, threadId: task.childThreadId },
+              childControls.thread.title,
+            ),
+          }),
       childRunId: childRun?.id ?? null,
       childNodeId: task.id,
       status,
@@ -2856,6 +2912,7 @@ const make = Effect.gen(function* () {
    * the caller's limits.
    */
   const loadScheduledTask = Effect.fn("OrchestratorMcpService.loadScheduledTask")(function* (
+    scope: McpInvocationScope,
     scheduledTaskId: ScheduledTask["id"],
     limits: {
       readonly runtimeMode: RuntimeMode;
@@ -2870,7 +2927,8 @@ const make = Effect.gen(function* () {
         ),
       );
     const task = tasks.find((candidate) => candidate.id === scheduledTaskId);
-    if (task === undefined) {
+    const hidden = yield* hiddenThreadIds(scope);
+    if (task === undefined || (task.threadId !== null && hidden.has(task.threadId))) {
       return yield* failure("task_not_found", `Scheduled task ${scheduledTaskId} was not found.`);
     }
     yield* requireScheduledTaskWithinLimits(task, limits);
@@ -2964,10 +3022,12 @@ const make = Effect.gen(function* () {
               failure("orchestration_error", `Could not list scheduled tasks: ${error.message}`),
             ),
           );
+        const hidden = yield* hiddenThreadIds(scope);
         return {
           tasks: tasks
             .filter(
               (task) =>
+                (task.threadId === null || !hidden.has(task.threadId)) &&
                 (projectId === undefined || task.projectId === projectId) &&
                 (input.scheduledTaskId === undefined || task.id === input.scheduledTaskId),
             )
@@ -2983,7 +3043,7 @@ const make = Effect.gen(function* () {
     updateScheduledTask: Effect.fn("OrchestratorMcpService.updateScheduledTask")(
       function* (scope, input) {
         const { parent, limits } = yield* loadCaller(scope, ["runs"]);
-        const existing = yield* loadScheduledTask(input.scheduledTaskId, limits);
+        const existing = yield* loadScheduledTask(scope, input.scheduledTaskId, limits);
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
         if (
           input.bindToCurrentThread === true &&
@@ -3062,7 +3122,7 @@ const make = Effect.gen(function* () {
     deleteScheduledTask: Effect.fn("OrchestratorMcpService.deleteScheduledTask")(
       function* (scope, input) {
         const { parent, limits } = yield* loadCaller(scope, ["runs"]);
-        const existing = yield* loadScheduledTask(input.scheduledTaskId, limits);
+        const existing = yield* loadScheduledTask(scope, input.scheduledTaskId, limits);
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
         yield* scheduledTasks
           .delete({ id: existing.id })
@@ -3918,6 +3978,7 @@ const make = Effect.gen(function* () {
           );
         }
         const parentNodeId = parentRun.rootNodeId;
+        const asUser = sendsAsUser(parent.thread);
         const providers = yield* loadProviders;
         const cwd = yield* parentWorkspaceCwd(parent);
         const key = yield* requestKey(input.clientRequestId);
@@ -3931,17 +3992,30 @@ const make = Effect.gen(function* () {
                 operation: "create-thread",
                 index,
               });
-              const threadId = stableThreadId({
+              const callThreadId = stableThreadId({
                 scope,
                 requestKey: key,
                 index,
               });
+              const plainThreadId = ThreadId.make(yield* outboundId(callThreadId));
               const isRetryOfAcceptedCreation = yield* threadManagement.hasReceipt(commandId);
-              const committedThread = isRetryOfAcceptedCreation
-                ? yield* threadManagement
-                    .getThreadShell(threadId)
-                    .pipe(Effect.mapError(threadManagementFailure))
+              let threadId = asUser ? plainThreadId : callThreadId;
+              const committedShell = (id: ThreadId) =>
+                threadManagement.getThreadShell(id).pipe(Effect.mapError(threadManagementFailure));
+              let committedThread = isRetryOfAcceptedCreation
+                ? yield* committedShell(threadId)
                 : null;
+              if (isRetryOfAcceptedCreation && committedThread === null) {
+                // The caller may have been hidden, or shown again, since the call this retries.
+                const otherId = asUser ? callThreadId : plainThreadId;
+                committedThread = yield* committedShell(otherId);
+                if (committedThread !== null) threadId = otherId;
+              }
+              const callMessageId = stableMessageId({ scope, requestKey: key, index });
+              yield* assertNotSignOut(parent.thread, {
+                text: request.prompt ?? "",
+                attachments: [],
+              });
               const target = yield* resolveTargetRechecking({
                 parent,
                 target:
@@ -3967,7 +4041,7 @@ const make = Effect.gen(function* () {
               );
               yield* assertTargetEnabledForProject(parent, commandId, target);
               const title = threadTitle({
-                parentTitle: parent.thread.title,
+                parentTitle: asUser ? "New thread" : parent.thread.title,
                 prompt: request.prompt,
                 title: request.title,
                 index,
@@ -3976,20 +4050,19 @@ const make = Effect.gen(function* () {
                 request.prompt === undefined
                   ? undefined
                   : {
-                      senderThreadId: scope.thread.threadId,
-                      messageId: stableMessageId({
-                        scope,
-                        requestKey: key,
-                        index,
-                      }),
+                      ...outboundSender(parent.thread),
+                      messageId:
+                        threadId === callThreadId
+                          ? callMessageId
+                          : MessageId.make(yield* outboundId(callMessageId)),
                       text: request.prompt,
                       attachments: [],
                     };
               const created = yield* threadManagement
                 .dispatch({
                   type: "thread.create",
-                  createdBy: "agent",
-                  creationSource: "mcp",
+                  ...outboundAuthor(parent.thread),
+                  ...(asUser ? { startedByAgent: true as const } : {}),
                   commandId,
                   threadId,
                   projectId: parent.thread.projectId,
@@ -4031,8 +4104,7 @@ const make = Effect.gen(function* () {
                   .dispatch({
                     ...initialMessage,
                     type: "message.dispatch",
-                    createdBy: "agent",
-                    creationSource: "mcp",
+                    ...outboundAuthor(parent.thread),
                     commandId: stableCommandId({
                       scope,
                       requestKey: key,
@@ -4146,25 +4218,34 @@ const make = Effect.gen(function* () {
         input.statuses === undefined || input.statuses.length === 0
           ? null
           : new Set(input.statuses);
-      const threadId =
+      const hidden = yield* hiddenThreadIds(scope);
+      const listProjectThreads = (threadId: ThreadId | undefined) =>
+        threadManagement
+          .listProjectThreads({
+            threadId,
+            projectId: projectId ?? undefined,
+            includeSubagents: input.includeSubagents !== false,
+            // The index can rule out inactive threads. Shells still determine the exact status.
+            liveCandidatesOnly:
+              statuses !== null &&
+              [...statuses].every((status) => LIVE_LISTED_THREAD_STATUSES.has(status)),
+          })
+          .pipe(Effect.mapError(listFailure));
+      const launchId =
         input.clientRequestId === undefined
           ? undefined
-          : ThreadId.make(
-              yield* launchCommandId(scope.requestNamespace, input.clientRequestId).pipe(
-                Effect.provideService(Digest.Digest, digest),
-              ),
+          : yield* launchCommandId(scope.requestNamespace, input.clientRequestId).pipe(
+              Effect.provideService(Digest.Digest, digest),
             );
-      const projectThreads = yield* threadManagement
-        .listProjectThreads({
-          threadId,
-          projectId: projectId ?? undefined,
-          includeSubagents: input.includeSubagents !== false,
-          // The index can rule out inactive threads. Shells still determine the exact status.
-          liveCandidatesOnly:
-            statuses !== null &&
-            [...statuses].every((status) => LIVE_LISTED_THREAD_STATUSES.has(status)),
-        })
-        .pipe(Effect.mapError(listFailure));
+      const listed = yield* listProjectThreads(
+        launchId === undefined ? undefined : ThreadId.make(launchId),
+      );
+      // A thread launched while its caller was hidden has the plain form of the id.
+      const projectThreads = (
+        launchId === undefined || listed.length > 0
+          ? listed
+          : yield* listProjectThreads(ThreadId.make(yield* outboundId(launchId)))
+      ).filter((thread) => !hidden.has(thread.id));
       const nowMs = yield* Clock.currentTimeMillis;
       const titleContains = input.titleContains?.normalize("NFC").toLocaleLowerCase();
       const candidates = projectThreads
@@ -4218,7 +4299,7 @@ const make = Effect.gen(function* () {
         counted = page;
       }
       const currentThreadId = parent?.thread.id ?? null;
-      const rows = page.map((shell) => listItemFromShell(scope, shell, nowMs));
+      const rows = page.map((shell) => listItemFromShell(scope, shell, nowMs, hidden));
       const kept = threadListRowsWithinBudget({ projectId, currentThreadId, total }, rows);
       // A page cut short for size resumes at the first thread left out.
       const leftOut = page.at(kept);
@@ -4245,6 +4326,7 @@ const make = Effect.gen(function* () {
         input.threadId,
         requestedRunLimit,
       );
+      const hidden = yield* hiddenThreadIds(scope);
       const view = input.view ?? "messages";
       const limit = input.limit ?? DEFAULT_THREAD_READ_LIMIT;
       const maxChars = input.maxCharsPerItem ?? DEFAULT_THREAD_ITEM_MAX_CHARS;
@@ -4289,6 +4371,7 @@ const make = Effect.gen(function* () {
         shell,
         yield* Clock.currentTimeMillis,
         firstPage,
+        hidden,
       );
       const effectiveRunLimit = input.runLimit ?? (firstPage ? DEFAULT_THREAD_RUN_LIMIT : 0);
       const recentRuns =
@@ -4311,6 +4394,8 @@ const make = Effect.gen(function* () {
           row,
           maxChars,
           messagesByThreadId,
+          threadId: shell.id,
+          hidden,
           ...(input.itemId === undefined ? {} : { textOffset: input.textOffset ?? 0 }),
         })),
         newestFirst,
@@ -4383,15 +4468,21 @@ const make = Effect.gen(function* () {
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread, scope.client);
-      yield* assertSendableThread(target.thread, parent?.thread.id);
+      yield* assertSendableThread(threadManagement, scope, target.thread);
+      if (parent?.thread.id !== target.thread.id) {
+        yield* assertNotSignOut(parent?.thread, { text: input.message, attachments: [] });
+      }
 
       const mode = input.mode ?? "auto";
       const key = yield* requestKey(input.clientRequestId);
-      const messageId = stableOperationMessageId({
+      const callMessageId = stableOperationMessageId({
         scope,
         requestKey: key,
         operation: "thread-send",
       });
+      const messageId = sendsAsUser(parent?.thread, target.thread.id)
+        ? MessageId.make(yield* outboundId(callMessageId))
+        : callMessageId;
       const result = yield* threadManagement
         .sendToThread({
           projectId: target.thread.projectId,
@@ -4401,7 +4492,7 @@ const make = Effect.gen(function* () {
             operation: "thread-send",
           }),
           threadId: input.threadId,
-          ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
+          ...outboundSender(parent?.thread, target.thread.id),
           // A linked environment's agent has no thread here; the link names it.
           ...(parent === undefined && scope.client?.senderThread !== undefined
             ? { linkedSender: scope.client.senderThread }
@@ -4412,8 +4503,7 @@ const make = Effect.gen(function* () {
           mode,
           ...(input.freshContext ? { freshContext: true } : {}),
           ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
-          createdBy: "agent",
-          creationSource: "mcp",
+          ...outboundAuthor(parent?.thread, target.thread.id),
         })
         .pipe(
           Effect.mapError((error) =>

@@ -62,7 +62,7 @@ import * as WorkspaceFolders from "../../../workspace/WorkspaceFolders.ts";
 import * as McpClientInput from "../../McpClientInput.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import { threadNotFound } from "../../threadAccess.ts";
+import { hiddenFromCaller, threadNotFound, visibleThreadShell } from "../../threadAccess.ts";
 import {
   type ListThreadPullRequestsResult,
   PullRequestArtifactSelector,
@@ -489,7 +489,7 @@ const make = Effect.gen(function* () {
     if (threadId === undefined) {
       return yield* new PullRequestThreadRequiredError({ acceptsThreadId });
     }
-    const thread = yield* engine.getThreadShell(threadId).pipe(
+    const thread = yield* visibleThreadShell(engine, scope, threadId).pipe(
       Effect.map(Option.fromNullishOr),
       Effect.mapError((cause) => new Failure({ cause })),
     );
@@ -616,6 +616,10 @@ const make = Effect.gen(function* () {
     const threadId = input.threadId ?? scope.thread?.threadId;
     if (threadId === undefined) {
       return yield* new PullRequestThreadRequiredError({ acceptsThreadId: true });
+    }
+    const target = yield* engine.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
+    if (target !== null && hiddenFromCaller(scope, target)) {
+      return yield* threadNotFound(engine, scope, threadId, `Thread ${threadId} was not found.`);
     }
     return yield* watches
       .setWatching({ threadId, target: input, watching, until: input.until })

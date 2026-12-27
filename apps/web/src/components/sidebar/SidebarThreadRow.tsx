@@ -53,6 +53,7 @@ import {
   CircleDashedIcon,
   CircleDotDashedIcon,
   ClockIcon,
+  EyeOffIcon,
   FolderGit2Icon,
   GitBranchIcon,
   PinIcon,
@@ -1546,6 +1547,25 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     )
   ) : null;
 
+  const hiddenFromAgentsIndicator = thread.hiddenFromAgents ? (
+    <SharedTooltipTrigger
+      render={
+        <span
+          role="img"
+          aria-label={gt`Hidden from agents`}
+          className="inline-flex shrink-0 items-center"
+        />
+      }
+      label={
+        <>
+          <T>Hidden from agents</T>
+        </>
+      }
+    >
+      <EyeOffIcon aria-hidden className="size-3 shrink-0 text-muted-foreground/65" />
+    </SharedTooltipTrigger>
+  ) : null;
+
   const hostPressureIcon = (
     <SidebarThreadHostPressureIcon environmentId={thread.environmentId} threadId={thread.id} />
   );
@@ -2010,6 +2030,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             ) : multiline ? (
               titleLineItems
             ) : null}
+            {hiddenFromAgentsIndicator}
             {pinIndicator}
             {hostPressureIcon}
             {multiline || !shows("terminals") ? null : terminalStatusIcon}
@@ -2234,6 +2255,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               {renderLine("top", topTokens.slice(0, leadingTopTokens))}
               {/* Left of the status slot, the pin would slide when hover swaps the
                   label for the wider row controls. */}
+              {hiddenFromAgentsIndicator}
               {pinIndicator}
               {hostPressureIcon}
               {renderLine("top", topTokens.slice(leadingTopTokens))}

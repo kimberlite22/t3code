@@ -13,6 +13,7 @@ import {
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
@@ -22,8 +23,11 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
   dispatchFailure,
   newCommandId,
+  outboundAuthor,
   readCaller,
   readThread,
+  sendsAsUser,
+  threadIdsHiddenFromCaller,
   unavailable,
 } from "../../threadAccess.ts";
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
@@ -200,7 +204,16 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     Effect.gen(function* () {
       const scheduler = yield* ScheduledTasks.ScheduledTaskService;
       const { tasks } = yield* scheduler.list().pipe(Effect.mapError(unavailable));
-      if (!tasks.some((task) => task.id === input.taskId))
+      const { scope, threads } = yield* readCaller();
+      const hidden = yield* threadIdsHiddenFromCaller(threads, scope).pipe(
+        Effect.mapError(unavailable),
+      );
+      if (
+        !tasks.some(
+          (task) =>
+            task.id === input.taskId && (task.threadId === null || !hidden.has(task.threadId)),
+        )
+      )
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
           message: "The scheduled task was not found.",
@@ -213,7 +226,6 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
           ),
         );
-      const scope = yield* McpInvocationContext.McpInvocationContext;
       return {
         taskId: task.id,
         threadId,
@@ -239,7 +251,11 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const threadSearch = yield* ThreadSearch.ThreadSearch;
       const { matches } = yield* threadSearch
-        .searchThreads({ ...input, projectId: input.projectId ?? caller?.projectId })
+        .searchThreads({
+          ...input,
+          projectId: input.projectId ?? caller?.projectId,
+          callerThreadId: caller?.id,
+        })
         .pipe(Effect.mapError(unavailable));
       return {
         currentThreadId: scope.thread?.threadId ?? null,
@@ -254,16 +270,23 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     (input) => input.action === "status",
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {
-        const { projection } = yield* readThread(input.threadId, ["contextTransfers"]);
+        const { projection, scope, threads } = yield* readThread(input.threadId, [
+          "contextTransfers",
+        ]);
+        const hidden = yield* threadIdsHiddenFromCaller(threads, scope).pipe(
+          Effect.mapError(unavailable),
+        );
+        const transfers = projection.contextTransfers.filter(
+          (transfer) =>
+            !hidden.has(transfer.sourceThreadId) && !hidden.has(transfer.targetThreadId),
+        );
         return {
-          transfers: projection.contextTransfers.map(
-            ({ id, sourceThreadId, targetThreadId, status }) => ({
-              id,
-              sourceThreadId,
-              targetThreadId,
-              status,
-            }),
-          ),
+          transfers: transfers.map(({ id, sourceThreadId, targetThreadId, status }) => ({
+            id,
+            sourceThreadId,
+            targetThreadId,
+            status,
+          })),
         };
       }),
     ),
@@ -272,7 +295,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       (input) =>
         Effect.gen(function* () {
           const sourcePoint = input.sourcePoint ?? { type: "latest_stable" as const };
-          const { threads, projection } = yield* readThread(input.threadId);
+          const { threads, projection, caller } = yield* readThread(input.threadId);
           const commandId = yield* newCommandId();
           if (input.action === "merge_back") {
             const targetThreadId = yield* required(input.targetThreadId, "targetThreadId");
@@ -284,13 +307,16 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                 sourceThreadId: projection.thread.id,
                 targetThreadId,
                 sourcePoint,
-                createdBy: "agent",
-                creationSource: "mcp",
+                ...outboundAuthor(caller, targetThreadId),
               })
               .pipe(Effect.mapError(dispatchFailure));
             return { sequence: result.sequence, targetThreadId };
           }
-          const targetThreadId = ThreadId.make(`${commandId}:fork`);
+          const targetThreadId = ThreadId.make(
+            sendsAsUser(caller)
+              ? yield* (yield* SecureRandom.SecureRandom).uuidV4()
+              : `${commandId}:fork`,
+          );
           const title = firstLineTitle(input.title);
           const result = yield* threads
             .dispatch({
@@ -300,8 +326,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               targetThreadId,
               sourcePoint,
               ...(title === undefined ? {} : { title }),
-              createdBy: "agent",
-              creationSource: "mcp",
+              ...outboundAuthor(caller),
             })
             .pipe(Effect.mapError(dispatchFailure));
           return { sequence: result.sequence, targetThreadId };
@@ -371,7 +396,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       Effect.gen(function* () {
         const requestId = yield* required(input.requestId, "requestId");
         const answers = yield* required(input.answers, "answers");
-        const { threads, projection, item } = yield* readQuestion({
+        const { threads, projection, item, caller } = yield* readQuestion({
           threadId: input.threadId,
           requestId,
         });
@@ -383,8 +408,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             commandId: yield* newCommandId(),
             requestId,
             answers: normalizeAnswerKeys(answers, questionIds),
-            createdBy: "agent",
-            creationSource: "mcp",
+            ...outboundAuthor(caller, projection.thread.id),
           })
           .pipe(Effect.mapError(dispatchFailure));
         return { sequence: result.sequence };

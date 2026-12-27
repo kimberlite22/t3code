@@ -161,6 +161,7 @@ import {
   useProjects,
   useServerConfigEnvironmentIds,
   useQuietThreadShells,
+  readEnvironmentSupportsHideFromAgents,
   readEnvironmentThreadGroupsEnabled,
 } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
@@ -1047,6 +1048,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     requestThreadGroupUnpinConfirmation,
     requestThreadsUnpinConfirmation,
     turnThreadIntoProject,
+    setThreadHiddenFromAgents,
     reorderPinnedThread,
     reorderActiveThread,
     markThreadUnread,
@@ -3393,6 +3395,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 isPinned,
                 isSettled,
                 isSnoozed,
+                hiddenFromAgents: thread.hiddenFromAgents === true,
                 canSnoozeNow: canSnooze(thread, { now: new Date().toISOString() }),
                 isRegeneratingTitle,
                 isRunning: !threadRuntimeCanArchive(thread.runtime),
@@ -3417,6 +3420,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   snooze: configLoaded,
                   pinning: configLoaded,
                   titleRegeneration: configLoaded,
+                  hideFromAgents: readEnvironmentSupportsHideFromAgents(thread.environmentId),
                 },
                 snoozePresets,
                 confirmsDelete: confirmThreadDelete,
@@ -3474,6 +3478,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           case "unpin":
             attemptUnpin(threadRef);
             return;
+          case "hide-from-agents":
+          case "show-to-agents": {
+            const hidden = clicked.value === "hide-from-agents";
+            const result = await setThreadHiddenFromAgents(threadRef, hidden);
+            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+              const error = squashAtomCommandFailure(result);
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: hidden
+                    ? gt`Failed to hide thread from agents`
+                    : gt`Failed to show thread to agents`,
+                  description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
+                }),
+              );
+            }
+            return;
+          }
           case "turn-into-project": {
             const result = await turnThreadIntoProject(threadRef);
             if (result._tag === "Success") {

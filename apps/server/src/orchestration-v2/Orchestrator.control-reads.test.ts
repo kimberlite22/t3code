@@ -726,6 +726,29 @@ it.effect(
         assert.ok(shell);
         assert.equal(shell.autoSettleDisabledAt == null, enabled);
       }
+      const eventCount = sql<{
+        readonly count: number;
+      }>`SELECT COUNT(*) AS count FROM orchestration_events`.pipe(
+        Effect.map((rows) => rows[0]!.count),
+      );
+      const { updatedAt } = (yield* projections.getThreadProjection(threadId)).thread;
+      for (const hidden of [true, false]) {
+        const setHidden = (key: string) =>
+          orchestrator.dispatch({
+            type: "thread.agent-visibility.set",
+            commandId: CommandId.make(`agent-visibility-${hidden}-${key}`),
+            threadId,
+            hidden,
+          });
+        yield* setHidden("first");
+        const shell = yield* projections.getThreadShell(threadId);
+        assert.equal(shell?.hiddenFromAgents === true, hidden);
+        assert.deepEqual(shell?.updatedAt, updatedAt);
+        assert.equal((yield* projections.listHiddenThreadIds()).has(threadId), hidden);
+        const recorded = yield* eventCount;
+        yield* setHidden("again");
+        assert.equal(yield* eventCount, recorded);
+      }
       yield* sql`INSERT INTO orchestration_v2_projection_messages
       (message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json)
       VALUES ('obsolete', ${threadId}, NULL, NULL, 'assistant', 0, ${DateTime.formatIso(now)}, ${DateTime.formatIso(now)}, '{"obsolete":true}')`;

@@ -374,7 +374,8 @@ const make = Effect.gen(function* () {
       // the forwarder scopes the launch's, and the record's names it.
       const key = input.clientRequestId ?? (yield* random.uuidV4());
       const task = taskPrompt(input);
-      const title = input.title ?? parent.thread.title;
+      const parentHidden = parent.thread.hiddenFromAgents === true;
+      const title = input.title ?? (parentHidden ? "Delegated task" : parent.thread.title);
       const launched = yield* forwarding
         .call(scope, ProjectToolkit.tools.t3_thread_launch, target.environmentId, {
           projectId,
@@ -392,7 +393,8 @@ const make = Effect.gen(function* () {
           delegatedFrom: {
             environmentId: hereId,
             threadId: parent.thread.id,
-            title: parent.thread.title,
+            // Agents there read this, so a thread hidden from agents goes unnamed.
+            title: parentHidden ? "Another thread" : parent.thread.title,
           },
         })
         .pipe(

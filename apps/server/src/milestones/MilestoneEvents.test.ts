@@ -4,6 +4,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  EventId,
   type MilestoneEvent,
   MilestoneId,
   ProjectId,
@@ -38,7 +39,9 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
 import * as McpWebhookTransport from "../mcp/McpWebhookTransport.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as MilestoneHub from "./MilestoneHub.ts";
@@ -105,14 +108,14 @@ interface Answer {
 
 const settled = (
   id: string,
-  options: { readonly project?: string; readonly at?: string } = {},
+  options: { readonly project?: string; readonly at?: string; readonly parent?: ThreadId } = {},
 ): MilestoneEvent => ({
   id: MilestoneId.make(id),
   type: "thread.run_settled",
   occurredAt: options.at ?? "1970-01-01T00:00:00.000Z",
   projectId: ProjectId.make(options.project ?? "project:a"),
   threadId: ThreadId.make(`thread:${id}`),
-  parentThreadId: null,
+  parentThreadId: options.parent ?? null,
   actor: { type: "agent" },
   isSubagentChild: false,
   runId: RunId.make(`run:${id}`),
@@ -330,8 +333,14 @@ const layerSessionStore = SessionStore.layer.pipe(
   Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 
+const hiddenThreadId = ThreadId.make("thread:hidden");
+
 const layerTest = Layer.mergeAll(
   MilestoneHub.layer,
+  ProjectionStore.layer.pipe(
+    Layer.provide(SqlitePersistence.layerMemory),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  ),
   layerSessionStore,
   NodeHttpServer.layerTest,
   NodeCrypto.layerMac,
@@ -371,6 +380,41 @@ it.effect("polls from now, then pages forward and says when a cursor fell behind
     expect(yield* poll({ cursor: bootstrap.cursor, maxAgeMs: 60_000 })).toMatchObject({
       ids: ["fresh"],
       truncated: true,
+    });
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("tells no client about a thread the user hides from agents", () =>
+  Effect.gen(function* () {
+    const hub = yield* MilestoneHub.MilestoneHub;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const { thread } = McpToolAccessTestkit.idleThreadProjection(
+      McpToolAccessTestkit.liveThreadShell(hiddenThreadId),
+    );
+    yield* projections.apply({
+      id: EventId.make("event:hidden"),
+      type: "thread.created",
+      threadId: hiddenThreadId,
+      occurredAt: thread.createdAt,
+      payload: { ...thread, hiddenFromAgents: true },
+    });
+    const { poll, stream } = yield* serve;
+    const { cursor } = yield* poll({ cursor: null });
+    yield* hub.publish(settled("hidden"));
+    yield* hub.publish(settled("child", { parent: hiddenThreadId }));
+
+    const polled = yield* poll({ cursor });
+    expect(polled.ids).toEqual(["child"]);
+    // A page with nothing to show still moves on.
+    const page = yield* poll({ cursor, maxEvents: 1 });
+    expect(page).toMatchObject({ ids: [], hasMore: true });
+    expect(yield* poll({ cursor: page.cursor })).toMatchObject({ ids: ["child"], hasMore: false });
+
+    const replay = yield* stream({ cursor });
+    yield* Queue.take(replay);
+    expect(yield* Queue.take(replay)).toMatchObject({
+      method: "notifications/events/event",
+      params: { data: { id: "child", parentThreadId: null } },
     });
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );

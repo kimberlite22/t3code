@@ -17,10 +17,15 @@ import {
   threadManagementFailure,
 } from "../../OrchestratorMcpService.ts";
 import {
+  assertNotSignOut,
   assertSendableThread,
   dispatchFailure,
   newCommandId,
+  outboundAuthor,
+  outboundSender,
+  plainId,
   readThread,
+  sendsAsUser,
   unavailable,
 } from "../../threadAccess.ts";
 import { AttachmentToolkit } from "./tools.ts";
@@ -118,14 +123,14 @@ export const layer = McpToolAccess.toLayer(
         (input) => [input.threadId],
         (input) =>
           Effect.gen(function* () {
-            const { caller, projection, scope } = yield* readThread(
+            const { caller, projection, scope, threads } = yield* readThread(
               input.threadId,
               ["messages"],
               input.attachments.every(Claims.attachmentIsPendingUpload)
                 ? { messageIds: [] }
                 : undefined,
             );
-            yield* assertSendableThread(projection.thread, caller?.id);
+            yield* assertSendableThread(threads, scope, projection.thread);
             if (projection.thread.archivedAt !== null)
               return yield* new OrchestratorMcpFailure({
                 code: "invalid_request",
@@ -135,23 +140,23 @@ export const layer = McpToolAccess.toLayer(
               input.attachments,
               projection.messages.flatMap((message) => message.attachments),
             );
-            const { commandId, messageId } = yield* attachmentSendIds(
-              scope,
-              projection.thread.id,
-              input,
-            );
+            yield* assertNotSignOut(caller, { text: input.message ?? "", attachments });
+            const ids = yield* attachmentSendIds(scope, projection.thread.id, input);
+            const { commandId } = ids;
+            const messageId = sendsAsUser(caller, projection.thread.id)
+              ? MessageId.make(yield* plainId(ids.messageId))
+              : ids.messageId;
             const result = yield* sendToThread({
               retryable: input.clientRequestId !== undefined,
               projectId: projection.thread.projectId,
               threadId: projection.thread.id,
               commandId,
               messageId,
-              ...(caller === undefined ? {} : { senderThreadId: caller.id }),
+              ...outboundSender(caller, projection.thread.id),
               text: input.message ?? "",
               attachments,
               mode: "auto",
-              createdBy: "agent",
-              creationSource: "mcp",
+              ...outboundAuthor(caller, projection.thread.id),
             }).pipe(
               Effect.mapError((error) => {
                 switch (error._tag) {

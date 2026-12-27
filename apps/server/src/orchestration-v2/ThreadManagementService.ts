@@ -113,6 +113,7 @@ export function withCreationProvenance(
         reviewPullRequest: _reviewPullRequest,
         workflowRun: _workflowRun,
         swarm: _swarm,
+        startedByAgent: _startedByAgent,
         ...rest
       } = command;
       return { ...rest, ...provenance };
@@ -528,6 +529,8 @@ export interface ThreadManagementServiceShape {
   readonly getThreadShell: Orchestrator.OrchestratorV2["Service"]["getThreadShell"];
   readonly listAppOwnedChildThreadIds: Orchestrator.OrchestratorV2["Service"]["listAppOwnedChildThreadIds"];
   readonly findAppOwnedTaskThreadId: Orchestrator.OrchestratorV2["Service"]["findAppOwnedTaskThreadId"];
+  /** Threads the user hid from agents. */
+  readonly listHiddenThreadIds: Orchestrator.OrchestratorV2["Service"]["listHiddenThreadIds"];
   readonly getThreadLinkMetadata: Orchestrator.OrchestratorV2["Service"]["getThreadLinkMetadata"];
   readonly getThreadTitles: Orchestrator.OrchestratorV2["Service"]["getThreadTitles"];
   /** Omit `projectId` to list every project's threads. Side chats are never listed. */
@@ -2416,6 +2419,7 @@ const make = Effect.gen(function* () {
     readShellSnapshot: orchestrator.readShellSnapshot,
     getThreadShell: orchestrator.getThreadShell,
     findAppOwnedTaskThreadId: orchestrator.findAppOwnedTaskThreadId,
+    listHiddenThreadIds: orchestrator.listHiddenThreadIds,
     listAppOwnedChildThreadIds: Effect.fn("ThreadManagementService.listAppOwnedChildThreadIds")(
       function (threadId) {
         return ensureProjectionTranscript(threadId).pipe(

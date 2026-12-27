@@ -57,6 +57,13 @@ function environmentSupportsAutoSettleOptOut(
   );
 }
 
+function environmentSupportsHideFromAgents(environmentId: EnvironmentThreadShell["environmentId"]) {
+  return (
+    appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities
+      .threadHideFromAgents === true
+  );
+}
+
 type ThreadListAction = "archive" | "unarchive" | "delete" | "settle" | "unsettle";
 
 const ACTION_FAILURES: Record<ThreadListAction, string> = {
@@ -284,6 +291,10 @@ export function useThreadListActions(): {
     thread: EnvironmentThreadShell,
     enabled: boolean,
   ) => Promise<boolean>;
+  readonly setThreadHiddenFromAgents: (
+    thread: EnvironmentThreadShell,
+    hidden: boolean,
+  ) => Promise<boolean>;
   readonly moveThread: (
     thread: EnvironmentThreadShell,
     direction: ThreadMoveDestination,
@@ -322,6 +333,9 @@ export function useThreadListActions(): {
   const pinMutation = useAtomCommand(threadEnvironment.pin, { reportFailure: false });
   const unpinMutation = useAtomCommand(threadEnvironment.unpin, { reportFailure: false });
   const markUnreadMutation = useAtomCommand(threadEnvironment.markUnread, { reportFailure: false });
+  const setHiddenFromAgentsMutation = useAtomCommand(threadEnvironment.setHiddenFromAgents, {
+    reportFailure: false,
+  });
   const setAutoSettleMutation = useAtomCommand(threadEnvironment.setAutoSettle, {
     reportFailure: false,
   });
@@ -733,6 +747,39 @@ export function useThreadListActions(): {
         error instanceof Error && errorDisplayMessage(error, m) !== null
           ? (errorDisplayMessage(error, m) ?? error.message)
           : m(msg("The auto-settle setting could not be changed.")),
+      );
+      return false;
+    }
+    return true;
+  };
+  const setThreadHiddenFromAgents = async (thread: EnvironmentThreadShell, hidden: boolean) => {
+    const title = hidden
+      ? m(msg("Could not hide thread from agents"))
+      : m(msg("Could not show thread to agents"));
+    if (!checkThreadOperationPermission(m, thread, title)) return false;
+    if (!environmentSupportsHideFromAgents(thread.environmentId)) {
+      Dialog.alert(
+        title,
+        m(
+          msg(
+            "This environment's server does not support hiding threads from agents yet. Update the server to use it.",
+          ),
+        ),
+      );
+      return false;
+    }
+    selectionHaptic();
+    const result = await setHiddenFromAgentsMutation({
+      environmentId: thread.environmentId,
+      input: { threadId: thread.id, hidden },
+    });
+    if (result._tag === "Failure") {
+      const error = Cause.squash(result.cause);
+      Dialog.alert(
+        title,
+        error instanceof Error && errorDisplayMessage(error, m) !== null
+          ? (errorDisplayMessage(error, m) ?? error.message)
+          : m(msg("The thread could not be changed.")),
       );
       return false;
     }
@@ -1769,6 +1816,10 @@ export function useThreadListActions(): {
     ),
     setThreadAutoSettle: useStableCallback((thread: EnvironmentThreadShell, enabled: boolean) =>
       setThreadAutoSettle(liveThread(thread), enabled),
+    ),
+    setThreadHiddenFromAgents: useStableCallback(
+      (thread: EnvironmentThreadShell, hidden: boolean) =>
+        setThreadHiddenFromAgents(liveThread(thread), hidden),
     ),
     moveThread: useStableCallback(moveThread),
     renameThread: useStableCallback((thread: EnvironmentThreadShell) =>

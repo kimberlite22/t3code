@@ -7991,6 +7991,8 @@
   ],
   "fda0450ccea561e4": "Cela efface définitivement l’historique de conversation de ces fils.",
   "2f1902bea5d4da3c": "Échec de la suppression des fils",
+  "6dd1472137d1bab3": "Impossible de masquer le fil aux agents",
+  "23c1ee24e3e801e0": "Impossible de montrer le fil aux agents",
   "d8110806b37e275e": "Impossible de créer le fil",
   "d83ad0e030e11756": "Projet créé",
   "34a59f5a86403a52": "Impossible de transformer le fil en projet",
@@ -8740,6 +8742,8 @@
   "b342eb56e62beedd": "Suivre les paramètres",
   "8f769eaef1b7d7e8": "Jamais",
   "53f81ff92ff07943": "ID du fil",
+  "a331ae2adf92d6f1": "Montrer aux agents",
+  "8f8e91dab01b6658": "Masquer aux agents",
   "875235e18aff9e7e": "Archiver le fil",
   "22cdd22bba830acc": "Supprimer",
   "6ac6617c5cc58099": "Échec de la génération du titre.",
@@ -21842,6 +21846,7 @@
   "615d2fdc0a93bb24": "Réveillé",
   "3289313a9cc92802": "Terminé",
   "915c92ecde05b381": "En attente",
+  "bf9fdec7dce76820": "Masqué aux agents",
   "231c9f85d96ddef0": ["Ticket ", ["key"], " : ", ["title"], ", ", ["state"]],
   "aa39617918698ec0": [
     [
@@ -21883,6 +21888,7 @@
   "5c3e33c17a1c7cf2": "Réveiller",
   "f8fec76a8dea38d4": "Brouillon non envoyé",
   "b0b811c800c8af57": "Désépingler le fil",
+  "9d81af925bc805b0": "Masqué aux agents",
   "4851fe12e61ec84b": "Ignorer la notification Réveillé",
   "4fca00950ff1db87": "Régénération du titre",
   "467c8192b9726ba6": "Rouvrir le fil",

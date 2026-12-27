@@ -45,12 +45,23 @@ export function useThreadTitleMenu(
           : m(msg({ context: "verb, thread action" })`Settle`),
   };
   const snooze = { id: "snooze", title: m(msg("Snooze until")) };
-  const items = menu.snooze ? [pin, snooze, primary] : [pin, primary];
+  const hidden = thread.hiddenFromAgents === true;
+  const visibility = {
+    id: "agent-visibility",
+    title: hidden ? m(msg("Show to agents")) : m(msg("Hide from agents")),
+  };
+  const items = [
+    pin,
+    ...(menu.snooze ? [snooze] : []),
+    primary,
+    ...(config.environment.capabilities.threadHideFromAgents ? [visibility] : []),
+  ];
   return {
     items: items.map(({ id, title }) => ({ id, title, group: "thread", on: false })),
     onSelect: async (id: string) => {
       if (id === pin.id) return void Actions[pin.id](thread);
       if (id === primary.id) return void Actions[primary.id](thread);
+      if (id === visibility.id) return void Actions.setThreadHiddenFromAgents(thread, !hidden);
       if (id !== snooze.id || !menu.snooze) return;
       const choices = threadTitleSnoozes(new Date(), config.settings.snoozePresets, m);
       const index = await chooseOption(snooze.title, [

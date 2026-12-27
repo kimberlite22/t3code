@@ -8,6 +8,7 @@ import {
   ThreadId,
   OrchestratorMcpFailure,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
+  type OrchestrationV2ThreadShell,
   ProjectId,
   type TaskFolderError,
   type Project as ProjectRecord,
@@ -59,11 +60,16 @@ import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
 import {
+  assertNotSignOut,
   launchCommandId,
   loadCaller,
   newCommandId,
+  outboundAuthor,
+  outboundSender,
+  plainId,
   readCaller,
   resolveProjectId,
+  sendsAsUser,
   unavailable,
 } from "../../threadAccess.ts";
 import { ThreadToolkit } from "../thread/tools.ts";
@@ -377,9 +383,11 @@ const launchesThread = McpToolAccess.startsThreads(
         input.clientRequestId === undefined
           ? yield* newCommandId()
           : yield* launchCommandId(scope.requestNamespace, input.clientRequestId);
-      const threadId = ThreadId.make(commandId);
-      const messageId = MessageId.make(commandId);
       const attachments = input.attachments ?? [];
+      yield* assertNotSignOut(caller, { text: input.message ?? "", attachments });
+      const asUser = sendsAsUser(caller);
+      const plainThreadId = ThreadId.make(yield* plainId(commandId));
+      const callThreadId = ThreadId.make(commandId);
       if (input.generateTitle === true && !input.message?.trim() && attachments.length === 0)
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
@@ -427,10 +435,24 @@ const launchesThread = McpToolAccess.startsThreads(
       // A retry of an accepted launch replays it: it keeps the model it started
       // with and skips the checks only a new launch needs, which the project
       // may no longer pass, such as a base branch deleted since.
-      const launched =
-        input.clientRequestId === undefined
-          ? null
-          : yield* context.threads.getThreadShell(threadId).pipe(Effect.mapError(unavailable));
+      let threadId = asUser ? plainThreadId : callThreadId;
+      let launched: OrchestrationV2ThreadShell | null = null;
+      if (input.clientRequestId !== undefined) {
+        launched = yield* context.threads
+          .getThreadShell(threadId)
+          .pipe(Effect.mapError(unavailable));
+        if (launched === null) {
+          // The caller may have been hidden, or shown again, since the launch this retries.
+          const otherId = asUser ? callThreadId : plainThreadId;
+          launched = yield* context.threads
+            .getThreadShell(otherId)
+            .pipe(Effect.mapError(unavailable));
+          if (launched !== null) threadId = otherId;
+        }
+      }
+      const messageId = MessageId.make(
+        threadId === callThreadId ? commandId : yield* plainId(`${commandId}:message`),
+      );
       const launchedModel =
         launched === null || launched.deletedAt !== null ? undefined : launched.modelSelection;
       const replaying = launchedModel !== undefined;
@@ -677,7 +699,7 @@ const launchesThread = McpToolAccess.startsThreads(
           : {
               initialMessage: {
                 messageId,
-                ...(caller === undefined ? {} : { senderThreadId: caller.id }),
+                ...outboundSender(caller),
                 // A linked environment's agent has no thread here; the link names it.
                 ...(caller === undefined && scope.client?.senderThread !== undefined
                   ? { linkedSender: scope.client.senderThread }
@@ -687,8 +709,8 @@ const launchesThread = McpToolAccess.startsThreads(
                 ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
               },
             }),
-        createdBy: "agent",
-        creationSource: "mcp",
+        ...outboundAuthor(caller),
+        ...(asUser ? { startedByAgent: true as const } : {}),
         ...(linkOrigin === undefined ? {} : { linkOrigin }),
         // Kept only alongside linkOrigin: thread.create drops it otherwise.
         ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),

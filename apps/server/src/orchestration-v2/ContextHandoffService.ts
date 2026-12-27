@@ -62,6 +62,8 @@ export interface ContextHandoffServiceV2Shape {
   }) => Effect.Effect<OrchestrationV2ContextHandoff, ContextHandoffServiceV2Error>;
   readonly prepareForkDelta: (input: {
     readonly sourceThreadId: ThreadId;
+    /** The user hides the source from agents, so the summary does not name it. */
+    readonly sourceHidden?: boolean;
     readonly targetThreadId: ThreadId;
     readonly targetRunId: RunId;
     readonly transferId: OrchestrationV2ContextHandoff["transferId"];
@@ -249,6 +251,7 @@ function summarizeDeltaItem(item: OrchestrationV2TurnItem): string | null {
 
 function makeForkDeltaSummary(input: {
   readonly sourceThreadId: ThreadId;
+  readonly sourceHidden?: boolean;
   readonly targetThreadId: ThreadId;
   readonly coveredRunOrdinals: OrchestrationV2ContextHandoff["coveredRunOrdinals"];
   readonly deltaItems: ReadonlyArray<OrchestrationV2TurnItem>;
@@ -259,7 +262,7 @@ function makeForkDeltaSummary(input: {
   });
   return [
     "Merge-back context from forked conversation.",
-    `Source thread: ${input.sourceThreadId}`,
+    ...(input.sourceHidden === true ? [] : [`Source thread: ${input.sourceThreadId}`]),
     `Target thread: ${input.targetThreadId}`,
     `Covered fork runs: ${input.coveredRunOrdinals.from}-${input.coveredRunOrdinals.to}`,
     "",
@@ -537,6 +540,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
     const prepareForkDelta = Effect.fn("orchestrationV2.contextHandoff.prepareForkDelta")(
       function* (input: {
         readonly sourceThreadId: ThreadId;
+        readonly sourceHidden?: boolean;
         readonly targetThreadId: ThreadId;
         readonly targetRunId: RunId;
         readonly transferId: OrchestrationV2ContextHandoff["transferId"];

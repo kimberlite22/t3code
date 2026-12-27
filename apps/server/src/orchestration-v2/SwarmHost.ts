@@ -251,7 +251,12 @@ export const makeLocalHost = Effect.gen(function* () {
       interactionMode: parent.interactionMode,
       ...(parent.toolOverrides ? { toolOverrides: parent.toolOverrides } : {}),
       workspaceStrategy,
-      initialMessage: { text, senderThreadId: parent.id, attachments: [] },
+      initialMessage: {
+        text,
+        // A peer must not learn of a hidden coordinator's thread.
+        ...(parent.hiddenFromAgents === true ? {} : { senderThreadId: parent.id }),
+        attachments: [],
+      },
       createdBy: "agent",
       creationSource: "mcp",
       ...(parent.linkOrigin ? { linkOrigin: parent.linkOrigin } : {}),

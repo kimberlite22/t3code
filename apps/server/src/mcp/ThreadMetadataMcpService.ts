@@ -17,7 +17,7 @@ import * as Layer from "effect/Layer";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
-import { threadNotFound } from "./threadAccess.ts";
+import { threadNotFound, visibleThreadShell } from "./threadAccess.ts";
 
 export class ThreadMetadataMcpService extends Context.Service<
   ThreadMetadataMcpService,
@@ -132,16 +132,14 @@ const make = Effect.gen(function* () {
         "Pass threadId: this MCP client is not running inside a T3 thread.",
       );
     }
-    const shell = yield* threadManagement
-      .getThreadShell(threadId)
-      .pipe(
-        Effect.mapError((error) =>
-          failure(
-            "orchestration_error",
-            `Unable to locate thread ${threadId}: ${errorMessage(error)}`,
-          ),
+    const shell = yield* visibleThreadShell(threadManagement, scope, threadId).pipe(
+      Effect.mapError((error) =>
+        failure(
+          "orchestration_error",
+          `Unable to locate thread ${threadId}: ${errorMessage(error)}`,
         ),
-      );
+      ),
+    );
     if (shell === null || shell.deletedAt !== null) {
       return yield* threadNotFound(
         threadManagement,

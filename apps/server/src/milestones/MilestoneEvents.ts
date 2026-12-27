@@ -17,6 +17,7 @@ import { McpSchema, type McpServer } from "effect/ai";
 
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as MilestoneHub from "./MilestoneHub.ts";
 
 // Matches the hub's buffer, so a poll can drain everything it keeps at once.
@@ -73,7 +74,19 @@ const DESCRIPTIONS: Record<MilestoneEventValue["type"], string> = {
  */
 export const make = Effect.gen(function* () {
   const hub = yield* MilestoneHub.MilestoneHub;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
+  // Checked at delivery, so hiding a thread also withholds what the hub already kept of it. A
+  // failed read ends the delivery, and the client asks again from the cursor it has.
+  const visible = Effect.fnUntraced(function* (milestone: MilestoneHub.PositionedMilestone) {
+    const { event } = milestone;
+    if (event.threadId === null) return milestone;
+    const hidden = yield* projections.listHiddenThreadIds().pipe(Effect.orDie);
+    if (hidden.has(event.threadId)) return null;
+    return event.parentThreadId !== null && hidden.has(event.parentThreadId)
+      ? { ...milestone, event: { ...event, parentThreadId: null } }
+      : milestone;
+  });
   // A webhook subscription outlives its request, so it ends itself when the client's session does.
   const untilRevoked = Effect.fnUntraced(function* <A>(items: Stream.Stream<A>) {
     const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
@@ -102,7 +115,7 @@ export const make = Effect.gen(function* () {
       timestamp: event.occurredAt,
       data: event,
     }));
-  const context = { hub, untilRevoked, occurrence };
+  const context = { hub, untilRevoked, occurrence, visible };
   const isWorkflow = (payload: (typeof MilestoneEvent.members)[number]) =>
     payload.fields.type.literal.startsWith("workflow.");
   return {
@@ -120,6 +133,7 @@ const eventOf = <P extends typeof Parameters | typeof WorkflowParameters>(
     hub,
     untilRevoked,
     occurrence,
+    visible,
   }: {
     readonly hub: MilestoneHub.MilestoneHub["Service"];
     readonly occurrence: (milestone: MilestoneHub.PositionedMilestone) => Effect.Effect<{
@@ -127,6 +141,10 @@ const eventOf = <P extends typeof Parameters | typeof WorkflowParameters>(
       readonly timestamp: string;
       readonly data: MilestoneEventValue;
     }>;
+    /** The milestone as an agent may read it, or null when its thread is hidden from agents. */
+    readonly visible: (
+      milestone: MilestoneHub.PositionedMilestone,
+    ) => Effect.Effect<MilestoneHub.PositionedMilestone | null>;
     readonly untilRevoked: <A>(
       items: Stream.Stream<A>,
     ) => Effect.Effect<Stream.Stream<A, McpSchema.Forbidden>>;
@@ -151,10 +169,15 @@ const eventOf = <P extends typeof Parameters | typeof WorkflowParameters>(
         })
         .pipe(
           Effect.flatMap((page) =>
-            Effect.map(Effect.forEach(page.events, occurrence), (events) => ({
-              ...page,
-              events,
-            })),
+            Effect.forEach(page.events, visible).pipe(
+              Effect.flatMap((events) =>
+                Effect.forEach(
+                  events.filter((event) => event !== null),
+                  occurrence,
+                ),
+              ),
+              Effect.map((events) => ({ ...page, events })),
+            ),
           ),
         ),
     stream: Effect.fn("MilestoneEvents.stream")(function* (
@@ -172,14 +195,14 @@ const eventOf = <P extends typeof Parameters | typeof WorkflowParameters>(
         items: yield* untilRevoked(
           items.pipe(
             Stream.mapEffect(
-              (item): Effect.Effect<McpServer.EventStreamItem<MilestoneEventValue>> =>
-                item._tag === "Milestone"
-                  ? Effect.map(occurrence(item), (event) => ({
-                      _tag: "Event" as const,
-                      cursor: item.cursor,
-                      ...event,
-                    }))
-                  : Effect.succeed(item),
+              Effect.fnUntraced(function* (item) {
+                if (item._tag !== "Milestone") return item;
+                const { cursor } = item;
+                const shown = yield* visible(item);
+                return shown === null
+                  ? { _tag: "Position" as const, cursor }
+                  : { _tag: "Event" as const, cursor, ...(yield* occurrence(shown)) };
+              }),
             ),
           ),
         ),

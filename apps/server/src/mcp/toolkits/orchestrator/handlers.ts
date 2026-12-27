@@ -1,4 +1,4 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure, type ThreadId } from "@t3tools/contracts";
 import { SwarmService } from "../../../orchestration-v2/SwarmService.ts";
 import { OrchestratorToolkit, OrchestratorSwarmToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
@@ -8,7 +8,12 @@ import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
-import { readCaller } from "../../threadAccess.ts";
+import {
+  readCaller,
+  readThread,
+  threadIdsHiddenFromCaller,
+  unavailable,
+} from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ToolFailures from "../../ToolFailures.ts";
@@ -34,7 +39,20 @@ const swarmCaller = Effect.gen(function* () {
 export const swarmLayer = McpToolAccess.toLayer(OrchestratorSwarmToolkit, {
   swarm_manage: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      return yield* (yield* SwarmService).manage(yield* swarmCaller, input);
+      const { scope, threads } = yield* readCaller();
+      const details = yield* (yield* SwarmService).manage(yield* swarmCaller, input);
+      const hidden = yield* threadIdsHiddenFromCaller(threads, scope).pipe(
+        Effect.mapError(unavailable),
+      );
+      const visible = (id: ThreadId) => (hidden.has(id) ? null : id);
+      return {
+        ...details,
+        swarm: {
+          ...details.swarm,
+          coordinatorThreadId: visible(details.swarm.coordinatorThreadId),
+        },
+        peers: details.peers.map((peer) => ({ ...peer, threadId: visible(peer.threadId) })),
+      };
     }),
   ),
   swarm_post: McpToolAccess.actsAsCaller((input) =>
@@ -81,7 +99,7 @@ const handlers = {
     (input) => [input.threadId],
     (input) =>
       Effect.gen(function* () {
-        const { threads } = yield* readCaller();
+        const { threads } = yield* readThread(input.threadId);
         return yield* threads.stopWorkflow(input).pipe(
           Effect.as({}),
           Effect.mapError(

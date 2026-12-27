@@ -1191,6 +1191,7 @@ function ChatsContent() {
         pinningSupported: listEnvironments.pinningEnvironmentIds.has(environmentId),
         autoSettleOptOutSupported:
           listEnvironments.autoSettleOptOutEnvironmentIds.has(environmentId),
+        hideFromAgentsSupported: listEnvironments.hideFromAgentsEnvironmentIds.has(environmentId),
         titleRegenerationSupported:
           listEnvironments.titleRegenerationEnvironmentIds.has(environmentId),
         reorderSupported: pinned

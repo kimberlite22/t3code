@@ -641,6 +641,38 @@ export async function setThreadAutoSettle(input: Thread, enabled: boolean) {
   return true;
 }
 
+export async function setThreadHiddenFromAgents(input: Thread, hidden: boolean) {
+  const thread = liveThread(input);
+  const title = hidden
+    ? m(msg("Could not hide thread from agents"))
+    : m(msg("Could not show thread to agents"));
+  const capabilities = appAtomRegistry.get(environmentServerConfigsAtom).get(thread.environmentId)
+    ?.environment.capabilities;
+  if (capabilities?.threadHideFromAgents !== true) {
+    alert(
+      title,
+      m(
+        msg(
+          "This environment's server does not support hiding threads from agents yet. Update the server to use it.",
+        ),
+      ),
+    );
+    return false;
+  }
+  impactHaptic();
+  const result = await runAtomCommand(
+    appAtomRegistry,
+    threadEnvironment.setHiddenFromAgents,
+    { environmentId: thread.environmentId, input: { threadId: thread.id, hidden } },
+    { reportFailure: false },
+  );
+  if (result._tag === "Failure") {
+    alert(title, failureText(result.cause, m(msg("The thread could not be changed."))));
+    return false;
+  }
+  return true;
+}
+
 const titleRegenerationsInFlight = new Set<string>();
 
 export async function regenerateThreadTitle(input: Thread) {
