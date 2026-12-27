@@ -450,7 +450,10 @@ jobs:
   build-windows:
     name: Build Windows x64 installer
     needs: [check-and-test]
-    if: github.repository != 'pingdotgg/t3code' && github.event_name == 'workflow_dispatch' && inputs.build_windows == true
+    if: >-
+      github.repository != 'pingdotgg/t3code' &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && inputs.build_windows == true))
     runs-on: windows-latest
     timeout-minutes: 45
     defaults:
