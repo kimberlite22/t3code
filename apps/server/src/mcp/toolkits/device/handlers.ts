@@ -20,6 +20,7 @@ import * as ThreadManagementService from "../../../orchestration-v2/ThreadManage
 import { threadWorkspaceRoot } from "../../../project/threadWorkspaceRoot.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import { hiddenFromCaller } from "../../threadAccess.ts";
 import { DeviceScreenshotToolkit, DeviceStandardToolkit, DeviceToolkit } from "./tools.ts";
 
 function agentDeviceTargetArgs(device: DeviceSummary): ReadonlyArray<string> {
@@ -253,6 +254,7 @@ const settleClaims = Effect.fn("handlers.settleClaims")(function* (opened: {
 }) {
   const devices = yield* DeviceService.DeviceService;
   const threads = yield* ThreadManagementService.ThreadManagementService;
+  const scope = yield* McpInvocationContext.McpInvocationContext;
   const holders: Array<string> = [];
   for (const claim of yield* devices.agentClaims(opened)) {
     let holder: string | undefined;
@@ -262,7 +264,12 @@ const settleClaims = Effect.fn("handlers.settleClaims")(function* (opened: {
       Effect.option,
       Effect.map((shell) => {
         const thread = Option.getOrUndefined(shell);
-        holder = thread ? `'${slicePrefix(thread.title, 64)}' (${thread.id})` : claim.threadId;
+        holder =
+          thread == null
+            ? claim.threadId
+            : hiddenFromCaller(scope, thread)
+              ? "another session"
+              : `'${slicePrefix(thread.title, 64)}' (${thread.id})`;
         return (
           Option.isSome(shell) &&
           (!thread ||

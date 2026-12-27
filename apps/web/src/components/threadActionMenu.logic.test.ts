@@ -14,6 +14,7 @@ const baseState: ThreadActionMenuState = {
   isPinned: false,
   isSettled: false,
   autoSettleEnabled: true,
+  hiddenFromAgents: false,
   isSnoozed: false,
   canSnoozeNow: true,
   isRegeneratingTitle: false,
@@ -22,6 +23,7 @@ const baseState: ThreadActionMenuState = {
   supports: {
     settlement: true,
     autoSettleOptOut: true,
+    hideFromAgents: true,
     snooze: true,
     pinning: true,
     titleRegeneration: true,
@@ -41,6 +43,7 @@ describe("buildThreadActionMenuItems", () => {
         isPinned: reversed,
         isSettled: reversed,
         isSnoozed: reversed,
+        hiddenFromAgents: reversed,
       });
       const expected = reversed
         ? [
@@ -50,6 +53,7 @@ describe("buildThreadActionMenuItems", () => {
             "rename",
             "regenerate-title",
             "auto-settle",
+            "show-to-agents",
             "archive",
             "delete",
           ]
@@ -60,6 +64,7 @@ describe("buildThreadActionMenuItems", () => {
             "rename",
             "regenerate-title",
             "auto-settle",
+            "hide-from-agents",
             "archive",
             "delete",
           ];
@@ -106,6 +111,7 @@ describe("buildSidebarThreadMenuItems", () => {
       "pin",
       "rename",
       "regenerate-title",
+      "hide-from-agents",
       "organize",
       "group",
       "move-workspace",
@@ -113,5 +119,35 @@ describe("buildSidebarThreadMenuItems", () => {
       "archive",
       "delete",
     ]);
+  });
+});
+
+describe("agent visibility", () => {
+  const visibilityItems = (state: Partial<ThreadActionMenuState>) =>
+    [
+      buildThreadActionMenuItems({ ...baseState, ...state }),
+      buildSidebarThreadMenuItems({
+        ...baseState,
+        grouped: false,
+        canMoveWorkspace: false,
+        confirmsDelete: true,
+        ...state,
+      }),
+    ].map((items) =>
+      items.map((item) => item.id).filter((id) => /^(?:hide-from|show-to)-agents$/.test(id)),
+    );
+
+  it("offers the opposite of the current state in both menus, where the server can do it", () => {
+    expect(visibilityItems({ hiddenFromAgents: false })).toEqual([
+      ["hide-from-agents"],
+      ["hide-from-agents"],
+    ]);
+    expect(visibilityItems({ hiddenFromAgents: true })).toEqual([
+      ["show-to-agents"],
+      ["show-to-agents"],
+    ]);
+    expect(visibilityItems({ supports: { ...baseState.supports, hideFromAgents: false } })).toEqual(
+      [[], []],
+    );
   });
 });

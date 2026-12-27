@@ -3,6 +3,8 @@ import {
   SwarmPost,
   SwarmRead,
   SwarmDetails,
+  SwarmPeer,
+  ThreadId,
   SwarmMessage,
   SwarmPage,
   OrchestratorMcpCapabilitiesInput,
@@ -418,7 +420,17 @@ export const OrchestratorSwarmToolkit = Toolkit.make(
     description:
       "Create a message swarm, add or kill peers, check status, configure stall alerts or settle with a worktree and usage report.",
     parameters: SwarmManage,
-    success: SwarmDetails,
+    // Null for a thread the user hides from agents.
+    success: Schema.Struct({
+      ...SwarmDetails.fields,
+      swarm: Schema.Struct({
+        ...SwarmDetails.fields.swarm.fields,
+        coordinatorThreadId: Schema.NullOr(ThreadId),
+      }),
+      peers: Schema.Array(
+        Schema.Struct({ ...SwarmPeer.fields, threadId: Schema.NullOr(ThreadId) }),
+      ),
+    }),
   })
     .annotate(Tool.Title, "Manage a swarm")
     .annotate(Tool.Destructive, true)

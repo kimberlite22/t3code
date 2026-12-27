@@ -12,6 +12,7 @@ const forkMigrationEntries = [
   [3, "SwarmDelivery", () => import("./ForkMigrations/003_SwarmDelivery.ts")],
   [4, "SwarmSteering", () => import("./ForkMigrations/004_SwarmSteering.ts")],
   [5, "SwarmPeerLineage", () => import("./ForkMigrations/005_SwarmPeerLineage.ts")],
+  [6, "HiddenThreads", () => import("./ForkMigrations/006_HiddenThreads.ts")],
 ] as const;
 
 export const forkMigrationManifest = forkMigrationEntries.map(([id, name]) => [id, name] as const);

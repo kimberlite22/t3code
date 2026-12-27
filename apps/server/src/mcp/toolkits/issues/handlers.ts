@@ -16,6 +16,7 @@ import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ThreadIssueService from "../../../orchestration-v2/ThreadIssueService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import { visibleThreadShell } from "../../threadAccess.ts";
 import {
   IssueLinkFailedError,
   IssueProjectNotFoundError,
@@ -78,7 +79,7 @@ const make = Effect.gen(function* () {
     const scope = yield* McpInvocationContext.requireMcpCapability("issues");
     const threadId = requested ?? scope.thread?.threadId;
     if (threadId === undefined) return yield* new IssueThreadRequiredError();
-    const thread = yield* engine.getThreadShell(threadId).pipe(
+    const thread = yield* visibleThreadShell(engine, scope, threadId).pipe(
       Effect.map(Option.fromNullishOr),
       Effect.mapError((cause) => new IssueLinkFailedError({ cause })),
     );

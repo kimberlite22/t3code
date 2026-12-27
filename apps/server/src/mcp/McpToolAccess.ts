@@ -43,6 +43,7 @@ import {
   loadCaller,
   readCaller,
   unavailable,
+  visibleThreadShell,
 } from "./threadAccess.ts";
 
 /** Private constructors only enforce types; the token also blocks runtime construction. */
@@ -246,9 +247,10 @@ export const writesThreads = <P, A, E, R>(
         const caller = yield* writingCaller;
         for (const threadId of threads(params)) {
           if (threadId === undefined || threadId === caller.scope.thread?.threadId) continue;
-          const target = yield* caller.threads
-            .getThreadShell(threadId)
-            .pipe(Effect.mapError(unavailable));
+          // A refusal here would tell the agent a hidden thread exists; the handler answers not found.
+          const target = yield* visibleThreadShell(caller.threads, caller.scope, threadId).pipe(
+            Effect.mapError(unavailable),
+          );
           if (target !== null && target.deletedAt === null) {
             yield* assertTargetWithinLimits(caller.limits, target, caller.scope.client);
             yield* assertSameLink(caller, target);

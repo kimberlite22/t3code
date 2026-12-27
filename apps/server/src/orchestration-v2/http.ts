@@ -427,7 +427,18 @@ export const layer = HttpApiBuilder.group(
             }
           }
           const environmentId = yield* environment.getEnvironmentId;
+          // Agents run `t3 thread list`, so it leaves out what the user hides from them.
+          const hidden = yield* threadManagement
+            .listHiddenThreadIds()
+            .pipe(
+              Effect.catch((cause) =>
+                failEnvironmentInternal("orchestration_snapshot_failed", cause),
+              ),
+            );
+          const visibleParent = ({ lineage }: OrchestrationV2ThreadShell) =>
+            lineage.parentThreadId === null || !hidden.has(lineage.parentThreadId);
           const threads = [...byId.values()]
+            .filter((shell) => !hidden.has(shell.id))
             .toSorted(
               (left, right) =>
                 DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt),
@@ -440,8 +451,10 @@ export const layer = HttpApiBuilder.group(
               status: shell.status,
               branch: shell.branch,
               worktreePath: shell.worktreePath,
-              parentThreadId: shell.lineage.parentThreadId,
-              relationshipToParent: shell.lineage.relationshipToParent,
+              parentThreadId: visibleParent(shell) ? shell.lineage.parentThreadId : null,
+              relationshipToParent: visibleParent(shell)
+                ? shell.lineage.relationshipToParent
+                : null,
               archived: shell.archivedAt !== null,
               settled: shell.settledOverride === "settled" || shell.settledAt !== null,
               updatedAt: DateTime.formatIso(shell.updatedAt),

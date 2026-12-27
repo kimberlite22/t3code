@@ -122,6 +122,16 @@ export function ThreadHeader(props: {
             }
           : { title: gt({ context: "verb, thread action" })`Settle`, icon: "checkmark" };
     titleMenu.push({ id, ...action, onPress: () => void triage[id](thread) });
+    if (serverConfig.environment.capabilities.threadHideFromAgents) {
+      const hidden = thread.hiddenFromAgents === true;
+      titleMenu.push({
+        id: "agent-visibility",
+        ...(hidden
+          ? { title: gt`Show to agents`, icon: "eye" }
+          : { title: gt`Hide from agents`, icon: "eye.slash" }),
+        onPress: () => void triage.setThreadHiddenFromAgents(thread, !hidden),
+      });
+    }
   }
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });

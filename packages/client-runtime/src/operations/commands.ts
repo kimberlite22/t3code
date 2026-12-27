@@ -713,6 +713,20 @@ export const setThreadAutoSettle = Effect.fn("EnvironmentCommands.setThreadAutoS
   });
 });
 
+export interface SetThreadHiddenFromAgentsInput extends ThreadCommandInput {
+  readonly hidden: boolean;
+}
+export const setThreadHiddenFromAgents = Effect.fn("EnvironmentCommands.setThreadHiddenFromAgents")(
+  function* (input: SetThreadHiddenFromAgentsInput) {
+    return yield* dispatch({
+      type: "thread.agent-visibility.set",
+      commandId: yield* allocateCommandId(input),
+      threadId: input.threadId,
+      hidden: input.hidden,
+    });
+  },
+);
+
 export const reorderPinnedThread = Effect.fn("EnvironmentCommands.reorderPinnedThread")(function* (
   input: ReorderPinnedThreadInput,
 ) {

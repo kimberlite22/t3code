@@ -7944,6 +7944,8 @@
   ],
   "fda0450ccea561e4": "Isso apaga permanentemente o histórico de conversa dessas threads.",
   "2f1902bea5d4da3c": "Falha ao excluir as threads",
+  "6dd1472137d1bab3": "Não foi possível ocultar a thread dos agentes",
+  "23c1ee24e3e801e0": "Não foi possível mostrar a thread aos agentes",
   "d8110806b37e275e": "Não foi possível criar a thread",
   "d83ad0e030e11756": "Projeto criado",
   "34a59f5a86403a52": "Não foi possível transformar a thread em projeto",
@@ -8721,6 +8723,8 @@
   "b342eb56e62beedd": "Seguir as configurações",
   "8f769eaef1b7d7e8": "Nunca",
   "53f81ff92ff07943": "ID da thread",
+  "a331ae2adf92d6f1": "Mostrar aos agentes",
+  "8f8e91dab01b6658": "Ocultar dos agentes",
   "875235e18aff9e7e": "Arquivar thread",
   "22cdd22bba830acc": "Excluir",
   "6ac6617c5cc58099": "Falha ao gerar o título.",
@@ -21750,6 +21754,7 @@
   "615d2fdc0a93bb24": "Despertou",
   "3289313a9cc92802": "Pronta",
   "915c92ecde05b381": "Pendente",
+  "bf9fdec7dce76820": "Oculta dos agentes",
   "231c9f85d96ddef0": ["Issue ", ["key"], ": ", ["title"], ", ", ["state"]],
   "aa39617918698ec0": [
     [
@@ -21791,6 +21796,7 @@
   "5c3e33c17a1c7cf2": "Despertar",
   "f8fec76a8dea38d4": "Rascunho não enviado",
   "b0b811c800c8af57": "Desafixar thread",
+  "9d81af925bc805b0": "Oculta dos agentes",
   "4851fe12e61ec84b": "Dispensar notificação de despertar",
   "4fca00950ff1db87": "Regenerando título",
   "467c8192b9726ba6": "Reabrir thread",

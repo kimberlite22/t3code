@@ -376,6 +376,7 @@ export interface ThreadRowContext {
   readonly snoozePresets: ReadonlyArray<SnoozePresetSetting> | undefined;
   readonly pinningSupported: boolean;
   readonly autoSettleOptOutSupported: boolean;
+  readonly hideFromAgentsSupported: boolean;
   readonly titleRegenerationSupported: boolean;
   readonly reorderSupported: boolean;
   readonly searchMatch: EnvironmentThreadSearchMatch | undefined;
@@ -554,6 +555,7 @@ function preloadRowIcons(theme: Theme, tone: ThreadRowTone) {
     { name: "exclamationmark.triangle", size: 11, color: attention },
     { name: "tray.and.arrow.up", size: 12, color: tone.muted },
     { name: "pin", size: 11, color: tone.muted },
+    { name: "eye.slash", size: 11, color: tone.muted },
     ...[theme.muted, theme.online, theme.closed, theme.merged].map((color) => ({
       name: "square.3.layers.3d",
       size: 12,
@@ -922,10 +924,16 @@ export function threadCardLines(props: ThreadCardProps, theme: Theme, m: Message
         ) : undefined
       }
       topTrailing={
-        props.hasQueuedMessages || props.pinned || hostPressure !== null ? (
+        props.hasQueuedMessages ||
+        thread.hiddenFromAgents ||
+        props.pinned ||
+        hostPressure !== null ? (
           <>
             {props.hasQueuedMessages ? (
               <Icon name="tray.and.arrow.up" size={12} color={tone.muted} opacity={fadeOpacity} />
+            ) : null}
+            {thread.hiddenFromAgents ? (
+              <Icon name="eye.slash" size={11} color={tone.muted} opacity={fadeOpacity} />
             ) : null}
             {props.pinned ? (
               <Icon name="pin" size={11} color={tone.muted} opacity={fadeOpacity} />
@@ -1084,6 +1092,9 @@ function defaultThreadCard(
         <View layout={STATUS_CLUSTER_LAYOUT}>
           {props.hasQueuedMessages ? (
             <Icon name="tray.and.arrow.up" size={12} color={tone.muted} opacity={fadeOpacity} />
+          ) : null}
+          {thread.hiddenFromAgents ? (
+            <Icon name="eye.slash" size={11} color={tone.muted} opacity={fadeOpacity} />
           ) : null}
           {props.pinned ? (
             <Icon name="pin" size={11} color={tone.muted} opacity={fadeOpacity} />
@@ -1355,6 +1366,12 @@ function ThreadListRowView(props: ThreadRowData) {
         return;
       case "auto-settle:disabled":
         void Actions.setThreadAutoSettle(thread, false);
+        return;
+      case "hide-from-agents":
+        void Actions.setThreadHiddenFromAgents(thread, true);
+        return;
+      case "show-to-agents":
+        void Actions.setThreadHiddenFromAgents(thread, false);
         return;
       case "move-up":
         void Actions.moveThread(thread, "up");
@@ -2052,6 +2069,13 @@ function threadRowMenu(input: {
         },
       ]
     : [];
+  const agentVisibility: RowMenuAction[] = context.hideFromAgentsSupported
+    ? [
+        thread.hiddenFromAgents
+          ? { id: "show-to-agents", title: m(msg("Show to agents")), image: "eye" }
+          : { id: "hide-from-agents", title: m(msg("Hide from agents")), image: "eye.slash" },
+      ]
+    : [];
   const secondaryMeta: RowMenuAction[] = [
     ...(canMarkThreadUnread(thread)
       ? [{ id: "mark-unread", title: m(msg("Mark unread")), image: "envelope.badge" }]
@@ -2162,7 +2186,7 @@ function threadRowMenu(input: {
     handOff,
     destructive: [DELETE],
   };
-  const trailingWithArchive = [...copy, ...autoSettle, ARCHIVE];
+  const trailingWithArchive = [...copy, ...autoSettle, ...agentVisibility, ARCHIVE];
   const layout = (parts: Parameters<typeof layoutThreadListRowMenuActions<RowMenuAction>>[0]) =>
     layoutThreadListRowMenuActions<RowMenuAction>(parts, m).map(toMenuEntry);
   if (input.snoozed) {
@@ -2178,7 +2202,7 @@ function threadRowMenu(input: {
       ...shared,
       direct: [ARCHIVE, ...pin, ...quickTail],
       organize: [...organizeBase, ...reorder],
-      trailing: copy,
+      trailing: [...copy, ...agentVisibility],
     });
   }
   if (input.variant === "slim") {

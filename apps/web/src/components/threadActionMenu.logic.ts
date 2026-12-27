@@ -17,6 +17,8 @@ export type ThreadActionMenuId =
   | "auto-settle"
   | "auto-settle:enabled"
   | "auto-settle:disabled"
+  | "hide-from-agents"
+  | "show-to-agents"
   | "snooze"
   | `snooze:${string}`
   | "unsnooze"
@@ -118,6 +120,7 @@ export interface ThreadActionMenuState {
   readonly isPinned: boolean;
   readonly isSettled: boolean;
   readonly autoSettleEnabled: boolean;
+  readonly hiddenFromAgents: boolean;
   readonly isSnoozed: boolean;
   readonly canSnoozeNow: boolean;
   readonly isRegeneratingTitle: boolean;
@@ -128,6 +131,7 @@ export interface ThreadActionMenuState {
   readonly supports: {
     readonly settlement: boolean;
     readonly autoSettleOptOut: boolean;
+    readonly hideFromAgents: boolean;
     readonly snooze: boolean;
     readonly pinning: boolean;
     readonly titleRegeneration: boolean;
@@ -317,6 +321,16 @@ function copyChildren(
   ];
 }
 
+/** The header menu shows the icon; the text-only sidebar menu drops it. */
+function agentVisibilityItem(
+  state: Pick<ThreadActionMenuState, "hiddenFromAgents">,
+  resolve: MessageResolver,
+): ContextMenuItem<ThreadActionMenuId> {
+  return state.hiddenFromAgents
+    ? { id: "show-to-agents", label: resolve(msg("Show to agents")), icon: "eye" }
+    : { id: "hide-from-agents", label: resolve(msg("Hide from agents")), icon: "eye-off" };
+}
+
 /** Joins groups of items with a separator before each group after the first non-empty one. */
 export function joinMenuGroups<T extends string>(
   groups: ReadonlyArray<ReadonlyArray<ContextMenuItem<T>>>,
@@ -480,6 +494,9 @@ export function buildSidebarThreadMenuItems(
               disabled: state.isRegeneratingTitle,
             },
           ]
+        : []),
+      ...(state.supports.hideFromAgents
+        ? [agentVisibilityItem(state, resolve)].map(({ icon: _icon, ...item }) => item)
         : []),
       ...submenuOrSingle(
         {
@@ -680,6 +697,7 @@ export function buildThreadActionMenuItems(
           },
         ]
       : []),
+    ...(state.supports.hideFromAgents ? [agentVisibilityItem(state, resolve)] : []),
     {
       id: "copy-thread",
       label: resolve(msg("Copy link")),

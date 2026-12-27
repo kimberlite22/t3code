@@ -621,6 +621,7 @@ export interface OrchestratorV2Shape {
   readonly findAppOwnedTaskThreadId: (
     taskId: NodeId,
   ) => Effect.Effect<ThreadId | null, OrchestratorV2Error>;
+  readonly listHiddenThreadIds: () => Effect.Effect<ReadonlySet<ThreadId>, OrchestratorV2Error>;
   readonly getThreadProjection: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2ThreadProjection, OrchestratorV2Error>;
@@ -805,6 +806,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.snooze":
     case "thread.unsnooze":
     case "thread.auto-settle.set":
+    case "thread.agent-visibility.set":
     case "thread.pin":
     case "thread.unpin":
     case "thread.pin.reorder":
@@ -4864,6 +4866,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : { delegatedFrom: command.delegatedFrom }),
       ...(command.workflowRun === undefined ? {} : { workflowRun: command.workflowRun }),
       ...(swarm === undefined ? {} : { swarm }),
+      ...(command.startedByAgent === true ? { startedByAgent: true } : {}),
       lineage: {
         parentThreadId: coordinatorThreadId,
         relationshipToParent: null,
@@ -5227,6 +5230,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.snooze"
           | "thread.unsnooze"
           | "thread.auto-settle.set"
+          | "thread.agent-visibility.set"
           | "thread.pin"
           | "thread.unpin"
           | "thread.pin.reorder"
@@ -5328,6 +5332,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Thread ${command.threadId} was stopped.`,
         });
       }
+    }
+    if (
+      command.type === "thread.agent-visibility.set" &&
+      command.hidden === (thread.hiddenFromAgents === true)
+    ) {
+      return;
     }
     if (command.type === "thread.group.set") {
       // Older clients drop the icon, so the membership check reads only id and name.
@@ -6057,6 +6067,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             updatedAt: unchanged ? thread.updatedAt : now,
           };
         }
+        case "thread.agent-visibility.set":
+          return { ...thread, hiddenFromAgents: command.hidden };
         case "thread.pin": {
           const alreadyPinned = thread.pinnedAt != null;
           const promotes = thread.settledOverride === "settled" || thread.snoozedUntil != null;
@@ -6665,8 +6677,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return "thread.active-reordered" as const;
         case "thread.tag.set":
           return "thread.tags-updated" as const;
-        // Like a tag, a group is organization and not activity. Older clients decode this event.
+        // Like a tag, these are organization and not activity. Older clients decode this event.
         case "thread.group.set":
+        case "thread.agent-visibility.set":
           return "thread.tags-updated" as const;
         case "thread.tool-overrides.set":
           return "thread.tool-overrides-updated" as const;
@@ -10946,6 +10959,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : yield* contextHandoffService
             .prepareForkDelta({
               sourceThreadId: pendingMergeBackTransfer.sourceThreadId,
+              sourceHidden: mergeBackSourceProjection.thread.hiddenFromAgents === true,
               targetThreadId: command.threadId,
               targetRunId: runId,
               transferId: pendingMergeBackTransfer.id,
@@ -11759,7 +11773,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         creationSource: command.creationSource,
         commandId: command.commandId,
         threadId: childThreadId,
-        senderThreadId: command.parentThreadId,
+        // The child must not learn of a hidden parent; its lineage still routes the result back.
+        ...(parentProjection.thread.hiddenFromAgents === true
+          ? {}
+          : { senderThreadId: command.parentThreadId }),
         messageId: childMessageId,
         text: command.task,
         attachments: [],
@@ -18887,6 +18904,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.snooze":
       case "thread.unsnooze":
       case "thread.auto-settle.set":
+      case "thread.agent-visibility.set":
       case "thread.pin":
       case "thread.unpin":
       case "thread.pin.reorder":
@@ -19467,6 +19485,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "queued-run.reorder" ||
           // A group the thread already has changes nothing; a launch claims its command id this way.
           command.type === "thread.group.set" ||
+          command.type === "thread.agent-visibility.set" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>
           new OrchestratorDispatchError({
@@ -20933,6 +20952,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .pipe(Effect.mapError(shellProjectionError));
       },
     ),
+    listHiddenThreadIds: Effect.fn("OrchestratorV2.listHiddenThreadIds")(function () {
+      return projectionStore.listHiddenThreadIds().pipe(Effect.mapError(shellProjectionError));
+    }),
     getThreadProjection: Effect.fn("OrchestratorV2.getThreadProjection")(function (threadId) {
       return projectionStore
         .getThreadProjection(threadId)

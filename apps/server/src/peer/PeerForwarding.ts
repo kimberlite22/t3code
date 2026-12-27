@@ -192,8 +192,9 @@ const make = Effect.gen(function* () {
       args.clientRequestId = yield* scopedRequestId(scope.requestNamespace, args.clientRequestId);
     }
     // So a message sent there names the thread that sent it, even to a client that cannot reach here.
+    // One from a thread the user hides from agents goes unnamed, since agents there read the name.
     const sender =
-      caller === undefined
+      caller === undefined || caller.hiddenFromAgents === true
         ? undefined
         : {
             environmentId: scope.environmentId,

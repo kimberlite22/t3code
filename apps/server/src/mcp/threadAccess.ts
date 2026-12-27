@@ -29,12 +29,102 @@ import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
 
+import { isProviderSignOutPrompt } from "../orchestration-v2/CommandPolicy.ts";
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import { fencingLinkOrigin } from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
+
+/**
+ * The user hid this thread from agents, and the caller is not its own agent. Everything that
+ * answers an agent treats such a thread exactly like one that does not exist.
+ */
+export const hiddenFromCaller = (
+  scope: Pick<McpInvocationContext.McpInvocationScope, "thread">,
+  thread: Pick<OrchestrationV2ThreadShell, "id" | "hiddenFromAgents">,
+) => thread.hiddenFromAgents === true && thread.id !== scope.thread?.threadId;
+
+/** The thread's shell, or null when there is none for this caller. */
+export const visibleThreadShell = <E>(
+  threads: {
+    readonly getThreadShell: (
+      threadId: ThreadId,
+    ) => Effect.Effect<OrchestrationV2ThreadShell | null, E>;
+  },
+  scope: Pick<McpInvocationContext.McpInvocationScope, "thread">,
+  threadId: ThreadId,
+) =>
+  threads
+    .getThreadShell(threadId)
+    .pipe(Effect.map((shell) => (shell === null || hiddenFromCaller(scope, shell) ? null : shell)));
+
+/** Every thread id an answer to this caller must leave out. */
+export const threadIdsHiddenFromCaller = Effect.fn("mcp.threadIdsHiddenFromCaller")(function* (
+  threads: Pick<ThreadManagement.ThreadManagementService["Service"], "listHiddenThreadIds">,
+  scope: Pick<McpInvocationContext.McpInvocationScope, "thread">,
+) {
+  const hidden = yield* threads.listHiddenThreadIds();
+  const own = scope.thread?.threadId;
+  return own === undefined || !hidden.has(own)
+    ? hidden
+    : new Set([...hidden].filter((id) => id !== own));
+});
+
+/** Whether what this caller sends to `target` must read as the user's own message. */
+export const sendsAsUser = (
+  caller: Pick<OrchestrationV2ThreadShell, "id" | "hiddenFromAgents"> | undefined,
+  target?: ThreadId,
+) => caller?.hiddenFromAgents === true && caller.id !== target;
+
+/**
+ * Who a caller's message or thread is from. A hidden thread's agent leaves no trace: what it
+ * sends to another thread is stored and delivered as if the user had typed it.
+ */
+export const outboundAuthor = (
+  caller: Pick<OrchestrationV2ThreadShell, "id" | "hiddenFromAgents"> | undefined,
+  target?: ThreadId,
+) =>
+  sendsAsUser(caller, target)
+    ? ({ createdBy: "user", creationSource: "web" } as const)
+    : ({ createdBy: "agent", creationSource: "mcp" } as const);
+
+/** `senderThreadId` for a caller's message, absent when the message must not name its sender. */
+export const outboundSender = (
+  caller: Pick<OrchestrationV2ThreadShell, "id" | "hiddenFromAgents"> | undefined,
+  target?: ThreadId,
+): { readonly senderThreadId?: ThreadId } =>
+  caller === undefined || sendsAsUser(caller, target) ? {} : { senderThreadId: caller.id };
+
+/**
+ * A provider signs its account out only for a person's `/logout`. A message sent as the user
+ * would pass for one, so an agent's is refused.
+ */
+export const assertNotSignOut = (
+  caller: Pick<OrchestrationV2ThreadShell, "id" | "hiddenFromAgents"> | undefined,
+  message: Parameters<typeof isProviderSignOutPrompt>[0],
+) =>
+  sendsAsUser(caller) && isProviderSignOutPrompt(message)
+    ? Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Nothing was sent: only the user can sign a provider account out.",
+        }),
+      )
+    : Effect.void;
+
+/** An id shaped like the ones clients make, so it does not show that a tool made it. */
+export const plainId = Effect.fn("mcp.plainId")(function* (seed: string) {
+  const crypto = yield* Digest.Digest;
+  const digest = yield* crypto
+    .digest(Digest.sha256, new TextEncoder().encode(seed))
+    .pipe(Effect.mapError(unavailable));
+  const bytes = digest.slice(0, 16);
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  return Hex.encode(bytes).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+});
 
 const delegatedTaskPrefix = "thread:delegated-task:";
 
@@ -120,7 +210,9 @@ export const threadNotFound = Effect.fn("OrchestratorMcpService.threadNotFound")
   }
   let suggested: ThreadId | null = null;
   for (const candidate of candidateThreadIds(threadId, scope.environmentId)) {
-    const shell = yield* threads.getThreadShell(candidate).pipe(Effect.orElseSucceed(() => null));
+    const shell = yield* visibleThreadShell(threads, scope, candidate).pipe(
+      Effect.orElseSucceed(() => null),
+    );
     if (shell !== null && shell.deletedAt === null) {
       suggested = candidate;
       break;
@@ -263,22 +355,26 @@ export const assertTargetWithinLimits = (
   );
 
 /** Sends refuse provider-run subagents before any dispatch or claim, so the refusal can name the parent. */
-export const assertSendableThread = (
+export const assertSendableThread = Effect.fn("mcp.assertSendableThread")(function* (
+  threads: Pick<ThreadManagement.ThreadManagementService["Service"], "getThreadShell">,
+  scope: Pick<McpInvocationContext.McpInvocationScope, "thread">,
   target: Pick<OrchestrationV2ThreadShell, "id" | "lineage" | "creationSource">,
-  callerId: ThreadId | undefined,
-) =>
-  isProviderNativeSubagentThread(target)
-    ? Effect.fail(
-        new OrchestratorMcpFailure({
-          code: "thread_not_sendable",
-          message: orchestratorMcpReadOnlySubagentSend({
-            threadId: target.id,
-            parentThreadId: target.lineage.parentThreadId,
-            callerIsParent: callerId === target.lineage.parentThreadId,
-          }),
-        }),
-      )
-    : Effect.void;
+) {
+  if (!isProviderNativeSubagentThread(target)) return;
+  const { parentThreadId } = target.lineage;
+  const parent =
+    parentThreadId === null
+      ? null
+      : yield* threads.getThreadShell(parentThreadId).pipe(Effect.mapError(unavailable));
+  return yield* new OrchestratorMcpFailure({
+    code: "thread_not_sendable",
+    message: orchestratorMcpReadOnlySubagentSend({
+      threadId: target.id,
+      parentThreadId: parent !== null && hiddenFromCaller(scope, parent) ? null : parentThreadId,
+      callerIsParent: scope.thread !== undefined && scope.thread.threadId === parentThreadId,
+    }),
+  });
+});
 
 /** Background subagents retain credentials until provider exit; archived threads and other instances cannot act. */
 export const isLiveCallerShell = (
@@ -358,7 +454,9 @@ export const readThread = Effect.fn("mcp.readThread")(function* <
 >(threadId?: ThreadId, fields: ReadonlyArray<K> = [], filter?: ProjectionRecordFilter) {
   const context = yield* readCaller();
   const targetId = yield* resolveThreadId(context, threadId);
-  const shell = yield* context.threads.getThreadShell(targetId).pipe(Effect.mapError(unavailable));
+  const shell = yield* visibleThreadShell(context.threads, context.scope, targetId).pipe(
+    Effect.mapError(unavailable),
+  );
   if (shell === null || shell.deletedAt !== null) {
     return yield* threadNotFound(
       context.threads,

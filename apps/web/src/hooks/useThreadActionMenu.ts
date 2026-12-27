@@ -49,6 +49,7 @@ import { readEnvironmentScope } from "../state/session";
 import {
   readEnvironmentServerConfigLoaded,
   readEnvironmentSupportsAutoSettleOptOut,
+  readEnvironmentSupportsHideFromAgents,
   readProjects,
   readThreadShell,
 } from "../state/entities";
@@ -101,6 +102,7 @@ export function useThreadActionMenu(input: {
     pinThread,
     confirmAndUnpinThread,
     setThreadAutoSettle,
+    setThreadHiddenFromAgents,
     archiveThread,
     deleteThread,
     markThreadUnread,
@@ -140,6 +142,7 @@ export function useThreadActionMenu(input: {
     const supports = {
       settlement: configLoaded,
       autoSettleOptOut: readEnvironmentSupportsAutoSettleOptOut(threadRef.environmentId),
+      hideFromAgents: readEnvironmentSupportsHideFromAgents(threadRef.environmentId),
       snooze: configLoaded,
       pinning: configLoaded,
       titleRegeneration: configLoaded,
@@ -163,6 +166,7 @@ export function useThreadActionMenu(input: {
         isPinned: thread.pinnedAt != null,
         isSettled: supports.settlement && thread.settledOverride === "settled",
         autoSettleEnabled: thread.autoSettleDisabledAt == null,
+        hiddenFromAgents: thread.hiddenFromAgents === true,
         isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
         canSnoozeNow: canSnooze(thread, { now: now.toISOString() }),
         isRegeneratingTitle,
@@ -311,6 +315,15 @@ export function useThreadActionMenu(input: {
         case "auto-settle:disabled":
           await reportFailure(m(msg("Failed to update auto-settle")), () =>
             setThreadAutoSettle(threadRef, action === "auto-settle:enabled"),
+          );
+          return;
+        case "hide-from-agents":
+        case "show-to-agents":
+          await reportFailure(
+            action === "hide-from-agents"
+              ? m(msg("Failed to hide thread from agents"))
+              : m(msg("Failed to show thread to agents")),
+            () => setThreadHiddenFromAgents(threadRef, action === "hide-from-agents"),
           );
           return;
         case "rename":

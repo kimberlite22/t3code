@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Workflows from "../../../workflows/Workflows.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import { readCaller, threadIdsHiddenFromCaller, unavailable } from "../../threadAccess.ts";
 import { WORKFLOW_READ_ACTIONS, WorkflowToolkit } from "./tools.ts";
 
 const invalid = (message: string) =>
@@ -17,6 +18,28 @@ const refused = (error: Workflows.WorkflowError) => invalid(error.message);
 const isRead = (action: string): action is (typeof WORKFLOW_READ_ACTIONS)[number] =>
   (WORKFLOW_READ_ACTIONS as ReadonlyArray<string>).includes(action);
 
+const hiddenThreads = Effect.gen(function* () {
+  const { scope, threads } = yield* readCaller();
+  const hidden: ReadonlySet<string> = yield* threadIdsHiddenFromCaller(threads, scope).pipe(
+    Effect.mapError(unavailable),
+  );
+  return (threadId: string | null, environmentId: string | null) =>
+    threadId !== null && environmentId === null && hidden.has(threadId);
+});
+
+/** A run whose steps do not name a thread the user hides from this caller. */
+const getRun = Effect.fn("mcp.getWorkflowRun")(function* (runId: string) {
+  const workflows = yield* Workflows.Workflows;
+  const run = yield* workflows.get(runId).pipe(Effect.mapError(refused));
+  const isHidden = yield* hiddenThreads;
+  return {
+    ...run,
+    steps: run.steps.map((step) =>
+      isHidden(step.threadId, step.environmentId) ? { ...step, threadId: null } : step,
+    ),
+  };
+});
+
 export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
   t3_workflow: McpToolAccess.either(
     (input) => isRead(input.action),
@@ -24,7 +47,14 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
       Effect.gen(function* () {
         const workflows = yield* Workflows.Workflows;
         if (input.action === "questions") {
-          const questions = yield* workflows.questions.pipe(Effect.mapError(refused));
+          const isHidden = yield* hiddenThreads;
+          const questions = (yield* workflows.questions.pipe(Effect.mapError(refused))).map(
+            (question) =>
+              question.thread !== null &&
+              isHidden(question.thread.threadId, question.thread.environmentId)
+                ? { ...question, thread: null }
+                : question,
+          );
           return {
             questions:
               input.kind === undefined
@@ -53,7 +83,7 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
           return paged ? { runs: runs.slice(0, limit), more: runs.length > limit } : { runs };
         }
         const runId = yield* required(input.runId, "runId");
-        return yield* workflows.get(runId).pipe(Effect.mapError(refused));
+        return yield* getRun(runId);
       }),
     ),
     McpToolAccess.writesOwnerWork("start or change workflow runs, or read hook paths", (input) =>
@@ -69,7 +99,7 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
           const { runId } = yield* workflows
             .start(name, input.input === undefined ? {} : input.input, { idempotencyKey })
             .pipe(Effect.mapError(refused));
-          return yield* workflows.get(runId).pipe(Effect.mapError(refused));
+          return yield* getRun(runId);
         }
         if (input.action === "signal") {
           const value = yield* required(input.value, "value");
@@ -115,7 +145,7 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
           const withdrawal = yield* workflows
             .withdraw(runId, wait, { by, reason: input.reason })
             .pipe(Effect.mapError(refused));
-          return { withdrawal, ...(yield* workflows.get(runId).pipe(Effect.mapError(refused))) };
+          return { withdrawal, ...(yield* getRun(runId)) };
         }
         if (input.action === "store_set" || input.action === "store_delete") {
           const key = yield* required(input.key, "key");
@@ -132,7 +162,7 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
             ? workflows.resume(runId)
             : workflows.cancel(runId, input.reason)
         ).pipe(Effect.mapError(refused));
-        return yield* workflows.get(runId).pipe(Effect.mapError(refused));
+        return yield* getRun(runId);
       }),
     ),
   ),

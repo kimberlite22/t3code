@@ -7805,6 +7805,8 @@
   ],
   "fda0450ccea561e4": "This permanently clears conversation history for these threads.",
   "2f1902bea5d4da3c": "Failed to delete threads",
+  "6dd1472137d1bab3": "Failed to hide thread from agents",
+  "23c1ee24e3e801e0": "Failed to show thread to agents",
   "d8110806b37e275e": "Could not create thread",
   "d83ad0e030e11756": "Project created",
   "34a59f5a86403a52": "Could not turn thread into a project",
@@ -8543,6 +8545,8 @@
   "b342eb56e62beedd": "Follow settings",
   "8f769eaef1b7d7e8": "Never",
   "53f81ff92ff07943": "Thread ID",
+  "a331ae2adf92d6f1": "Show to agents",
+  "8f8e91dab01b6658": "Hide from agents",
   "875235e18aff9e7e": "Archive thread",
   "22cdd22bba830acc": "Delete",
   "6ac6617c5cc58099": "Title generation failed.",
@@ -21457,6 +21461,7 @@
   "615d2fdc0a93bb24": "Woke",
   "3289313a9cc92802": "Done",
   "915c92ecde05b381": "Pending",
+  "bf9fdec7dce76820": "Hidden from agents",
   "231c9f85d96ddef0": ["Issue ", ["key"], ": ", ["title"], ", ", ["state"]],
   "aa39617918698ec0": [
     [
@@ -21498,6 +21503,7 @@
   "5c3e33c17a1c7cf2": "Wake",
   "f8fec76a8dea38d4": "Unsent draft",
   "b0b811c800c8af57": "Unpin thread",
+  "9d81af925bc805b0": "Hidden from agents",
   "4851fe12e61ec84b": "Dismiss Woke notification",
   "4fca00950ff1db87": "Regenerating title",
   "467c8192b9726ba6": "Un-settle thread",
