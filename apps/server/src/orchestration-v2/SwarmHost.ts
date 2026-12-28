@@ -134,7 +134,10 @@ export const makeLocalHost = Effect.gen(function* () {
     };
   }, Effect.mapError(asFailure));
   const launch: Host["launch"] = Effect.fn("SwarmHost.launch")(function* (scope, s, input, from) {
-    const { thread: parent } = yield* threads.getThreadRecords(scope.thread.threadId, []);
+    const { thread: parent } = yield* threads.getThreadRecords(
+      scope === "user" ? s.coordinatorThreadId : scope.thread.threadId,
+      [],
+    );
     const coordinator = yield* shell(s.coordinatorThreadId);
     const { target, name, brief } = input;
     const environmentId = target?.environmentId ?? here;
@@ -183,6 +186,11 @@ export const makeLocalHost = Effect.gen(function* () {
           : branch,
     };
     if (linked) {
+      // Forwarding needs the calling agent's MCP scope, and a request from the UI has none.
+      if (scope === "user")
+        return yield* invalid(
+          "Adding agents on a linked machine from the UI is not supported yet.",
+        );
       const projectId = yield* remote.resolveRemoteProject(
         scope,
         environmentId,
@@ -225,12 +233,13 @@ export const makeLocalHost = Effect.gen(function* () {
       inheritedPath ?? (yield* root(s.projectId)),
     ).find((p) => p.instanceId === instanceId);
     if (!provider) return yield* invalid("Unknown provider instance.");
-    yield* refuseAgentModePick({
-      callerRuntimeMode: parent.runtimeMode,
-      picked: options,
-      held: instanceId === inherited.instanceId ? inherited.options : undefined,
-      descriptors: providerOptionDescriptors(provider),
-    });
+    if (scope !== "user")
+      yield* refuseAgentModePick({
+        callerRuntimeMode: parent.runtimeMode,
+        picked: options,
+        held: instanceId === inherited.instanceId ? inherited.options : undefined,
+        descriptors: providerOptionDescriptors(provider),
+      });
     const catalog = modelCatalogSwitchedByOptions(provider, model, options);
     if (target?.model && !catalog) yield* requireAdvertisedModel(provider, model);
     const validated = yield* validateModelOptions(provider, model, options, catalog);
@@ -251,14 +260,22 @@ export const makeLocalHost = Effect.gen(function* () {
       interactionMode: parent.interactionMode,
       ...(parent.toolOverrides ? { toolOverrides: parent.toolOverrides } : {}),
       workspaceStrategy,
-      initialMessage: {
-        text,
-        // A peer must not learn of a hidden coordinator's thread.
-        ...(parent.hiddenFromAgents === true ? {} : { senderThreadId: parent.id }),
-        attachments: [],
-      },
-      createdBy: "agent",
-      creationSource: "mcp",
+      ...(scope === "user"
+        ? {
+            initialMessage: { text, attachments: [] },
+            createdBy: "user" as const,
+            creationSource: "web" as const,
+          }
+        : {
+            initialMessage: {
+              text,
+              // A peer must not learn of a hidden coordinator's thread.
+              ...(parent.hiddenFromAgents === true ? {} : { senderThreadId: parent.id }),
+              attachments: [],
+            },
+            createdBy: "agent" as const,
+            creationSource: "mcp" as const,
+          }),
       ...(parent.linkOrigin ? { linkOrigin: parent.linkOrigin } : {}),
       swarm: {
         environmentId: here,

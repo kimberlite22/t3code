@@ -65,11 +65,14 @@ shows a placeholder for a popped-out thread, so a thread has one editor, one ter
 panel.
 
 A pop-out shows one thread's whole workspace: header, thread details, terminal and right panel.
-`ChatView` has three cases. The main window's chat follows the route and takes app-wide actions. A
+`ChatView` has four cases. The main window's chat follows the route and takes app-wide actions. A
 pop-out's chat is pinned to its thread and draws the same workspace. A side chat leaves its panels
-to its parent. A pop-out's panel leaves out the tabs that hold another conversation; they stay
-stored for the thread's return. Code that opens such a tab checks `isThreadPoppedOut()` first and
-opens the conversation's own page instead, or the click shows nothing.
+to its parent. While a coordinator thread shows its Swarm in the main column, its own chat can open
+in the right panel (`coordinator-chat`) with Swarm promotion disabled, and switching the main view
+back to the coordinator chat closes that side pane so a thread still keeps one mounted editor. A
+pop-out's panel leaves out the tabs that hold another conversation; they stay stored for the
+thread's return. Code that opens such a tab checks `isThreadPoppedOut()` first and opens the
+conversation's own page instead, or the click shows nothing.
 
 A link to a side chat that has its own window depends on where the click was, so
 `resolveThreadOpenRoute` takes that origin and never guesses it from focus. From a pop-out the

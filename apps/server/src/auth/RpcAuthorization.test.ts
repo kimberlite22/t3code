@@ -22,6 +22,7 @@ import {
   CommandId,
   mcpClientScopes,
   MessageId,
+  OrchestratorMcpFailure,
   ORCHESTRATION_V2_WS_METHODS,
   RunId,
   WS_METHODS,
@@ -826,6 +827,44 @@ it.effect("requires task permission before attaching a prepared worktree to a th
       }).pipe(Effect.flip),
     ).toMatchObject({ requiredPermission: AuthOrchestrationOperateScope });
     expect(handled).toBe(false);
+  }),
+);
+
+it.effect("adding a swarm agent needs source control only when it creates a worktree", () =>
+  Effect.gen(function* () {
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, typeof WS_METHODS.swarmControl> =>
+          tag !== WS_METHODS.swarmControl,
+      ),
+    );
+    const handled: Array<string | undefined> = [];
+    const client = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(
+        Layer.merge(
+          group.toLayerHandler(WS_METHODS.swarmControl, ({ workspace }) =>
+            Effect.sync(() => {
+              handled.push(workspace);
+            }).pipe(
+              Effect.andThen(
+                new OrchestratorMcpFailure({ code: "invalid_request", message: "handled" }),
+              ),
+            ),
+          ),
+          RpcAuthorization.layer([AuthOrchestrationOperateScope]),
+        ),
+      ),
+    );
+    const input = { swarmId: "swarm", action: "add", name: "dev", brief: "Review" } as const;
+    expect(
+      yield* client[WS_METHODS.swarmControl]({ ...input, workspace: "worktree" }).pipe(Effect.flip),
+    ).toMatchObject({ requiredPermission: AuthSourceControlWriteScope });
+    expect(handled).toEqual([]);
+    for (const action of [input, { ...input, workspace: "inherit" as const }])
+      expect(yield* client[WS_METHODS.swarmControl](action).pipe(Effect.flip)).toMatchObject({
+        message: "handled",
+      });
+    expect(handled).toEqual([undefined, "inherit"]);
   }),
 );
 

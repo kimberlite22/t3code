@@ -699,6 +699,92 @@ it.effect("serializes posts against an in-flight settle so wakes are not silentl
   }).pipe(Effect.provide(layer)),
 );
 
+it.effect("unsettling reopens a swarm for its live peers without replaying old wakes", () =>
+  Effect.gen(function* () {
+    const { engine, swarmId, add, finish, sent, archived, messages, snapshots } = yield* setup(0);
+    const sql = yield* SqlClient.SqlClient;
+    for (const name of ["one", "two", "gone"]) {
+      yield* add(name);
+      yield* finish(name);
+    }
+    yield* engine.manage(owner, { swarmId, action: "kill", name: "gone" });
+    snapshots.set("coordinator", { busy: true });
+    yield* engine.post(actor("one"), { swarmId, text: "old result", wake: ["coordinator"] });
+    const settled = yield* engine.manage(owner, { swarmId, action: "settle" });
+    expect(settled.swarm.settledAt).not.toBeNull();
+    expect(archived).toEqual(["one", "two", "gone"]);
+    expect(yield* engine.manage(owner, { swarmId, action: "settle" })).toEqual(settled);
+
+    for (const outsider of [actor("one"), actor("stranger")])
+      expect(
+        (yield* Effect.result(engine.manage(outsider, { swarmId, action: "unsettle" })))._tag,
+      ).toBe("Failure");
+    const reopened = yield* engine.manage("user", { swarmId, action: "unsettle" });
+    expect(reopened.swarm).toMatchObject({ status: "active", settledAt: null });
+    expect((yield* messages()).at(-1)).toMatchObject({
+      author: "user",
+      kind: "system",
+      text: "Unsettled.",
+    });
+    expect(yield* sql`SELECT status FROM message_swarms WHERE id=${swarmId}`).toEqual([
+      { status: "active" },
+    ]);
+    expect(yield* engine.manage(owner, { swarmId, action: "unsettle" })).toEqual(reopened);
+
+    snapshots.set("coordinator", { busy: false });
+    yield* engine.tick();
+    expect(sent).toEqual([]);
+    yield* engine.post("user", { swarmId, text: "go on", wake: ["coordinator"] });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.text).toMatch(/old result[^]*go on/);
+
+    // A restored worktree belongs to the swarm again, so the next settle removes it too.
+    yield* finish("one");
+    expect((yield* engine.details(swarmId)).peers[0]?.worktreePath).toBeNull();
+    snapshots.set("one", { worktreePath: "/one" });
+    yield* finish("one");
+    expect((yield* engine.details(swarmId)).peers[0]?.worktreePath).toBe("/one");
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("changing a settled swarm reopens it only for a valid add or configure", () =>
+  Effect.gen(function* () {
+    const { engine, host, swarmId, add, finish, snapshots } = yield* setup(0);
+    yield* add("one");
+    yield* finish("one");
+    yield* engine.manage(owner, { swarmId, action: "settle" });
+    const status = engine.details(swarmId).pipe(Effect.map(({ swarm }) => swarm.status));
+    expect((yield* Effect.result(add("one")))._tag).toBe("Failure");
+    expect(
+      (yield* Effect.result(engine.manage(owner, { swarmId, action: "configure" })))._tag,
+    ).toBe("Failure");
+    expect(yield* status).toBe("settled");
+
+    snapshots.set("one", { worktreePath: "/one" });
+    const { launch } = host;
+    let shared: string | null | undefined;
+    host.launch = (scope, s, input, from) => {
+      shared = from?.worktreePath;
+      return launch(scope, s, input, from);
+    };
+    const added = yield* add("late", owner, "one");
+    expect(added.swarm.status).toBe("active");
+    expect(added.peers.map((p) => p.name)).toEqual(["one", "late"]);
+    expect(shared).toBe("/one");
+    yield* finish("late");
+
+    yield* engine.manage(owner, { swarmId, action: "settle" });
+    yield* engine.manage(owner, { swarmId, action: "kill", name: "late" });
+    expect(yield* status).toBe("settled");
+    const configured = yield* engine.manage(owner, {
+      swarmId,
+      action: "configure",
+      stallTimeoutSeconds: 30,
+    });
+    expect(configured.swarm).toMatchObject({ status: "active", stallTimeoutSeconds: 30 });
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect(
   "reconciles real state when a persisted outgoing wake with zero retry_at replays after restart",
   () =>
@@ -899,6 +985,34 @@ it.effect("defaults new peers to workspace inherit unless worktree is requested"
     const settled = yield* engine.manage(owner, { action: "settle", swarmId });
     expect(settled.swarm.status).toBe("settled");
     expect(removed).toEqual([]);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("lets the user add a uniquely named peer, also after the swarm settles", () =>
+  Effect.gen(function* () {
+    const { engine, host, swarmId, finish, messages, sent, snapshots } = yield* setup(0);
+    const scopes: Array<Parameters<Host["launch"]>[0]> = [];
+    const { launch } = host;
+    host.launch = (scope, s, input, from) => {
+      scopes.push(scope);
+      return launch(scope, s, input, from);
+    };
+    const add = (name?: string, brief?: string) =>
+      engine.manage("user", { action: "add", swarmId, name, brief });
+    const added = yield* add("helper", "Check the docs");
+    expect(added.peers).toMatchObject([
+      { name: "helper", brief: "Check the docs", spawnedBy: "user", state: "working" },
+    ]);
+    expect((yield* messages()).at(-1)).toMatchObject({ author: "user", kind: "system" });
+    for (const refused of [add("helper", "Again"), add(undefined, "No name"), add("quiet")])
+      expect((yield* Effect.flip(refused)).message).toBe("Add requires a unique name and brief.");
+    expect(scopes).toEqual(["user"]);
+    snapshots.set("helper", { failure: "Quota exhausted" });
+    yield* finish("helper");
+    expect(sent.map(({ name }) => name)).toEqual(["coordinator"]);
+    yield* engine.manage("user", { action: "settle", swarmId });
+    expect((yield* add("late", "One more thing")).swarm.status).toBe("active");
+    expect(scopes).toEqual(["user", "user"]);
   }).pipe(Effect.provide(layer)),
 );
 
@@ -1526,7 +1640,34 @@ it.live(
           (yield* threads.getThreadRecords(owner.thread.threadId, ["runs"])).runs.length,
         ).toBeGreaterThanOrEqual(1);
 
-        for (const id of [threadId, startingPeer.threadId])
+        const addedByUser = yield* service.manage("user", {
+          action: "add",
+          name: "helper",
+          brief: "Help",
+          swarmId,
+        });
+        const helper = addedByUser.peers.find((candidate) => candidate.name === "helper")!;
+        expect(helper).toMatchObject({ spawnedBy: "user", model, workspaceMode: "inherit" });
+        const helperRecords = yield* threads.getThreadRecords(helper.threadId, ["messages"]);
+        expect(helperRecords.thread).toMatchObject({
+          createdBy: "user",
+          runtimeMode: "full-access",
+          lineage: { parentThreadId: owner.thread.threadId, swarmPeer: true },
+        });
+        expect(helperRecords.messages[0]).toMatchObject({ createdBy: "user" });
+        expect(helperRecords.messages[0]?.senderThreadId).toBeUndefined();
+        const linked = service.manage("user", {
+          action: "add",
+          name: "remote",
+          brief: "Help",
+          swarmId,
+          target: { environmentId: EnvironmentId.make("elsewhere") },
+        });
+        expect((yield* Effect.flip(linked)).message).toBe(
+          "Adding agents on a linked machine from the UI is not supported yet.",
+        );
+
+        for (const id of [threadId, startingPeer.threadId, helper.threadId])
           yield* threads.dispatch({
             type: "thread.stop",
             threadId: id,

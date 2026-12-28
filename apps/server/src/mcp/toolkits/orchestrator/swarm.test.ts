@@ -25,6 +25,7 @@ it("accepts explicit routes and rejects unsafe or reserved roster names", () => 
     value: { target: { options: [{ id: "effort", value: "high" }] } },
   });
   expect(decode({ action: "configure", stallTimeoutSeconds: 0 })._tag).toBe("Some");
+  expect(decode({ action: "unsettle", swarmId: "s" })._tag).toBe("Some");
   expect(decode({ action: "create", stallTimeoutSeconds: -1 })._tag).toBe("None");
 });
 it("advertises explicit delivery arrays and keeps references out of swarm_post input", () => {

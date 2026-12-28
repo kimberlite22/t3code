@@ -418,7 +418,7 @@ export const OrchestratorSwarmToolkit = Toolkit.make(
   Tool.make("swarm_manage", {
     ...swarm,
     description:
-      "Create a message swarm, add or kill peers, check status, configure stall alerts or settle with a worktree and usage report.",
+      "Create a message swarm, add or kill peers, check status, configure stall alerts, settle with a worktree and usage report, or unsettle to reopen.",
     parameters: SwarmManage,
     // Null for a thread the user hides from agents.
     success: Schema.Struct({

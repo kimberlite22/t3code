@@ -5,6 +5,8 @@ import type {
   SwarmMessage,
   SwarmPeer,
 } from "@t3tools/contracts";
+import { SwarmAgentName } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 
 import { markdownText } from "./state/subagentDisplay.ts";
 import { subagentRequest } from "./state/threadShell.ts";
@@ -122,7 +124,9 @@ export function swarmMember(
 export function swarmRecipients(
   message: Pick<SwarmMessage, "author" | "mentions" | "wake" | "steer">,
 ): ReadonlyArray<string> {
-  const names = new Set([...(message.steer ?? []), ...(message.wake ?? []), ...message.mentions]);
+  const delivery = [...(message.steer ?? []), ...(message.wake ?? [])];
+  // Older records have empty delivery lists and only stored `@mentions`.
+  const names = new Set(delivery.length > 0 ? delivery : message.mentions);
   names.delete(message.author);
   return [...names];
 }
@@ -152,6 +156,7 @@ export type SwarmEvent =
   | { readonly type: "joined"; readonly name: string; readonly model: string }
   | { readonly type: "stopped"; readonly name: string }
   | { readonly type: "ended" }
+  | { readonly type: "reopened" }
   /** `name` is null when no agent was working at all. */
   | { readonly type: "quiet"; readonly name: string | null; readonly minutes: number }
   | { readonly type: "other"; readonly text: string };
@@ -167,6 +172,7 @@ export function swarmEvent(message: Pick<SwarmMessage, "text">): SwarmEvent {
   const stopped = /^(\S+) was stopped\.$/.exec(text);
   if (stopped) return { type: "stopped", name: stopped[1]! };
   if (text.startsWith("Settled. ")) return { type: "ended" };
+  if (text === "Unsettled.") return { type: "reopened" };
   const quiet =
     /(?:(\S+) is working without new run activity|No peers are working and the board has been quiet) for (\d+) seconds\./.exec(
       text,
@@ -358,4 +364,76 @@ export function swarmDraftMentions(
 ): ReadonlyArray<string> {
   const named = new Set(swarmMentions(text).map((mention) => mention.name));
   return named.has(SWARM_EVERYONE) ? members : members.filter((name) => named.has(name));
+}
+
+export const isValidSwarmAgentName: (name: string) => boolean = Schema.is(SwarmAgentName);
+
+/** Turns typed text into an agent name. The result can still be empty or reserved. */
+export function normalizeSwarmAgentName(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^@+/, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, (run) => (/^-+$/.test(run) ? run : "-"))
+    .replace(/^-+/, "")
+    .slice(0, 24)
+    .replace(/-+$/, "");
+}
+
+/** The `@name` being typed right before `cursor`; `query` is what follows the `@`, lowercased. */
+export function detectSwarmMentionTrigger(
+  text: string,
+  cursor: number,
+): { readonly query: string; readonly start: number; readonly end: number } | null {
+  const match = /(?<![a-z0-9_@-])@([a-z0-9_-]*)$/i.exec(text.slice(0, cursor));
+  return match === null
+    ? null
+    : { query: match[1]!.toLowerCase(), start: match.index, end: cursor };
+}
+
+/**
+ * Who a draft addresses. `liveMembers` includes the coordinator. Names inside quoted lines belong
+ * to the message being answered, so they address no one.
+ */
+export function swarmMentionTargets(
+  text: string,
+  liveMembers: ReadonlyArray<string>,
+): {
+  readonly mentioned: ReadonlyArray<string>;
+  readonly unknown: ReadonlyArray<string>;
+  readonly everyone: boolean;
+} {
+  const named = new Set(
+    swarmMentions(text.replace(/^ {0,3}>.*$/gm, "")).map((mention) => mention.name),
+  );
+  const mentioned = [...new Set(liveMembers)].filter((name) => named.has(name));
+  const unknown = [...named].filter(
+    (name) => isValidSwarmAgentName(name) && !liveMembers.includes(name),
+  );
+  return {
+    mentioned,
+    unknown,
+    everyone: named.has(SWARM_EVERYONE) || (mentioned.length === 0 && unknown.length === 0),
+  };
+}
+
+/** What a reply starts with: the quoted text, if any, then an `@name` for everyone it goes to. */
+export function formatSwarmReplyPrefix(input: {
+  readonly author: string;
+  readonly recipients: ReadonlyArray<string>;
+  readonly liveMembers: ReadonlyArray<string>;
+  readonly mode: "author" | "all";
+  readonly quote?: string;
+}): string {
+  const { author, recipients, liveMembers, mode } = input;
+  const others = recipients.includes(SWARM_EVERYONE) ? liveMembers : recipients;
+  const names = new Set(mode === "all" ? [author, ...others] : [author]);
+  const mentions = [...names]
+    .filter((name) => name !== SWARM_USER && liveMembers.includes(name))
+    .map((name) => `@${name} `)
+    .join("");
+  const quote = input.quote?.trim();
+  if (!quote) return mentions;
+  const quoted = quote.split(/\r?\n/).map((line) => (line.trim() === "" ? ">" : `> ${line}`));
+  return `${quoted.join("\n")}\n\n${mentions}`;
 }

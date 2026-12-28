@@ -16,12 +16,13 @@ import { OrchestratorMcpTargetOptions } from "./orchestratorMcp.ts";
 import { OrchestrationV2UsageLimits } from "./orchestrationV2.ts";
 
 const id = TrimmedNonEmptyString;
-const name = Schema.String.check(
+export const SwarmAgentName = Schema.String.check(
   Schema.isPattern(/^[a-z0-9_-]{1,24}$/),
   Schema.makeFilter(
     (value) => !["coordinator", "user", "everyone"].includes(value) || "Reserved swarm name",
   ),
 );
+const name = SwarmAgentName;
 const workspace = Schema.Literals(["worktree", "inherit"]);
 const goal = Schema.Struct({
   summary: Schema.optional(TrimmedNonEmptyString),
@@ -144,7 +145,7 @@ export const SwarmPage = Schema.Struct({
   hasMore: Schema.Boolean,
 });
 export const SwarmManage = Schema.Struct({
-  action: Schema.Literals(["create", "add", "status", "kill", "settle", "configure"]),
+  action: Schema.Literals(["create", "add", "status", "kill", "settle", "unsettle", "configure"]),
   swarmId: Schema.optional(id).annotate({ description: "Required except on create." }),
   title: Schema.optional(TrimmedNonEmptyString).annotate({ description: "Required on create." }),
   goal: Schema.optional(goal),
@@ -211,8 +212,12 @@ export const SwarmDetails = Schema.Struct({
 export type SwarmDetails = typeof SwarmDetails.Type;
 export const SwarmControl = Schema.Struct({
   swarmId: id,
-  action: Schema.Literals(["kill", "settle", "configure"]),
-  name: Schema.optional(name),
+  action: Schema.Literals(["add", "kill", "settle", "unsettle", "configure"]),
+  name: SwarmManage.fields.name,
+  brief: SwarmManage.fields.brief,
+  target: SwarmManage.fields.target,
+  workspace: SwarmManage.fields.workspace,
+  inheritFrom: SwarmManage.fields.inheritFrom,
   force: Schema.optional(Schema.Boolean),
   stallTimeoutSeconds: Schema.optional(NonNegativeInt),
 });

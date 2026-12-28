@@ -17,6 +17,7 @@ import {
   type LinkedThreadSurface,
 } from "./linkedThreadSurface";
 import type { ThreadPanelPresentation } from "./rightPanelLayout";
+import { type SwarmMainViewMode, useSwarmViewStore } from "./state/swarmViewStore";
 import type { ChatFileAttachment } from "./types";
 
 const RIGHT_PANEL_KINDS = [
@@ -30,6 +31,7 @@ const RIGHT_PANEL_KINDS = [
   "pull-requests",
   "subagents",
   "swarm",
+  "coordinator-chat",
   "issue",
   "thread",
   "linked-thread",
@@ -94,8 +96,10 @@ export type RightPanelSurface =
     }
   | { id: "pull-requests"; kind: "pull-requests" }
   | { id: "subagents"; kind: "subagents" }
-  /** The swarm the panel's thread coordinates. */
+  /** The swarm the panel's thread coordinates, while its chat is the main view. */
   | { id: "swarm"; kind: "swarm" }
+  /** The panel's own thread, beside the swarm it coordinates while that is the main view. */
+  | { id: "coordinator-chat"; kind: "coordinator-chat" }
   /**
    * An issue opened in the issues list's shared panel, or beside a thread. Like `pull-request`,
    * the reference lives in the id so several issues can stay open as peer tabs.
@@ -146,7 +150,7 @@ export function decodeThreadSurface(surface: object): ThreadSurface | null {
 }
 
 const RIGHT_PANEL_STORAGE_KEY = "t3code:right-panel-state:v2";
-const RIGHT_PANEL_STORAGE_VERSION = 17;
+const RIGHT_PANEL_STORAGE_VERSION = 18;
 
 export const PULL_REQUESTS_PANEL_REF = scopeThreadRef(
   EnvironmentId.make("pull-requests-panel"),
@@ -177,7 +181,6 @@ export interface ThreadRightPanelState {
   proactiveDiffTurnId?: RunId;
   proactiveSubagentsKey?: string;
   proactivePullRequestsKey?: string;
-  proactiveSwarmId?: string;
 }
 
 export interface ThreadPanelVisibility {
@@ -209,7 +212,6 @@ interface RightPanelStoreState {
           /** The active thread tab shows no composer (read-only, or hidden by a pop-out), so it yields like any other tab. */
           activeThreadYields?: boolean;
         }
-      | { kind: "swarm"; swarmId: string }
       | { kind: "diff"; turnId: RunId },
     expectedUserActionRevision: number,
     activateExisting?: boolean,
@@ -223,6 +225,9 @@ interface RightPanelStoreState {
   ) => void;
   /** Opens a side chat or subagent of `ref`'s environment as a tab; `ref` itself has no tab. */
   openThread: (ref: ScopedThreadRef, threadId: ThreadId) => void;
+  /** Opens `ref`'s own chat beside its swarm. Refused while that chat is the main view. */
+  openCoordinatorChat: (ref: ScopedThreadRef) => void;
+  closeCoordinatorChat: (ref: ScopedThreadRef) => void;
   openLinkedThread: (ref: ScopedThreadRef, target: LinkedThreadTarget) => void;
   /** Records the title the linked environment gave, so the tab and a reopened one show it. */
   setLinkedThreadTitle: (ref: ScopedThreadRef, surfaceId: string, title: string) => void;
@@ -339,6 +344,12 @@ const EMPTY_THREAD_STATE: ThreadRightPanelState = {
   surfaces: [],
 };
 
+/** The tab that would repeat a coordinator's main view. */
+const SURFACE_SHOWN_BY_MAIN_VIEW = {
+  swarm: "swarm",
+  chat: "coordinator-chat",
+} as const satisfies Record<SwarmMainViewMode, RightPanelKind>;
+
 const DEFAULT_THREAD_PANEL_VISIBILITY: ThreadPanelVisibility = {
   inlineOpen: true,
   popoverOpen: false,
@@ -368,6 +379,8 @@ const singletonSurface = (
       return { id: "subagents", kind };
     case "swarm":
       return { id: "swarm", kind };
+    case "coordinator-chat":
+      return { id: "coordinator-chat", kind };
     case "device":
       return { id: "device", kind };
   }
@@ -547,8 +560,7 @@ const updateThreadStateMap = (
     !next.dismissedDeviceSurfaceIds?.length &&
     next.proactiveDiffTurnId === undefined &&
     next.proactiveSubagentsKey === undefined &&
-    next.proactivePullRequestsKey === undefined &&
-    next.proactiveSwarmId === undefined
+    next.proactivePullRequestsKey === undefined
   ) {
     if (!(threadKey in byThreadKey)) return byThreadKey;
     const { [threadKey]: _removed, ...rest } = byThreadKey;
@@ -805,6 +817,8 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                     }
                     // Also drops kinds this build does not know, such as one a newer build saved.
                     if (!(RIGHT_PANEL_KINDS as ReadonlyArray<unknown>).includes(kind)) return [];
+                    // The swarm is the coordinator's main view since version 18.
+                    if (kind === "swarm") return [];
                     if (surface.kind === "linked-thread") {
                       const decoded = decodeLinkedThreadSurface(surface);
                       return decoded === null ? [] : [decoded];
@@ -975,9 +989,6 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                   ...(typeof validThreadState?.proactivePullRequestsKey === "string"
                     ? { proactivePullRequestsKey: validThreadState.proactivePullRequestsKey }
                     : {}),
-                  ...(typeof validThreadState?.proactiveSwarmId === "string"
-                    ? { proactiveSwarmId: validThreadState.proactiveSwarmId }
-                    : {}),
                   ...(Array.isArray(validThreadState?.dismissedDeviceSurfaceIds)
                     ? {
                         dismissedDeviceSurfaceIds:
@@ -1081,21 +1092,6 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               proactiveDiffTurnId: request.turnId,
             }));
           }
-          if (request.kind === "swarm") {
-            const current = selectThreadRightPanelState(state.byThreadKey, ref);
-            if (current.proactiveSwarmId === request.swarmId) return state;
-            opened =
-              (state.userActionRevisionByThreadKey[threadKey] ?? 0) === expectedUserActionRevision;
-            // As with subagents, an open thread tab keeps its composer and the swarm joins behind it.
-            const activate =
-              !current.isOpen ||
-              current.surfaces.find((entry) => entry.id === current.activeSurfaceId)?.kind !==
-                "thread";
-            return automaticUpdate(state, threadKey, (thread) => ({
-              ...(opened ? upsertSurface(thread, singletonSurface("swarm"), activate) : thread),
-              proactiveSwarmId: request.swarmId,
-            }));
-          }
           if (request.kind === "subagents") {
             const current = selectThreadRightPanelState(state.byThreadKey, ref);
             if (subagentsKeyAlreadySeen(current.proactiveSubagentsKey, request.key)) {
@@ -1147,6 +1143,8 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
       open: (ref, kind) =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => {
+            const mainView = useSwarmViewStore.getState().getMainView(rightPanelHostRef(ref));
+            if (kind === SURFACE_SHOWN_BY_MAIN_VIEW[mainView]) return current;
             if (kind === "preview") {
               const existing = current.surfaces.find((surface) => surface.kind === "preview");
               return upsertSurface(current, existing ?? browserSurface(null));
@@ -1184,6 +1182,8 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
                 upsertSurface(current, threadSurface(threadId)),
               ),
         ),
+      openCoordinatorChat: (ref) => get().open(ref, "coordinator-chat"),
+      closeCoordinatorChat: (ref) => get().closeSurface(ref, "coordinator-chat"),
       openLinkedThread: (ref, target) =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => {
@@ -1862,6 +1862,30 @@ useRightPanelStore.subscribe((next, previous) => {
   }
 });
 
+// Every caller that changes the main view passes through here, so its tab never doubles it.
+useSwarmViewStore.subscribe((next, previous) => {
+  if (next.byThread === previous.byThread) return;
+  for (const [threadKey, { mainView }] of Object.entries(next.byThread)) {
+    if (mainView === (previous.byThread[threadKey]?.mainView ?? "swarm")) continue;
+    const closing = new Set([SURFACE_SHOWN_BY_MAIN_VIEW[mainView]]);
+    useRightPanelStore.setState((state) =>
+      automaticUpdate(state, threadKey, (current) => {
+        // A maximized panel would cover the view that was just asked for.
+        const { maximized: _maximized, ...rest } = withoutSurfaces(current, closing);
+        return rest;
+      }),
+    );
+  }
+});
+
+/** Brings the swarm `ref`'s thread coordinates to its main view, out from under the panel. */
+export function showSwarmMainView(ref: ScopedThreadRef, sheet: boolean): void {
+  useSwarmViewStore.getState().setMainView(ref, "swarm");
+  const panels = useRightPanelStore.getState();
+  panels.setMaximized(ref, false);
+  if (sheet && isRightPanelOpen(ref)) panels.close(ref);
+}
+
 function isConversationSurface(surface: RightPanelSurface) {
   return surface.kind === "thread" || surface.kind === "linked-thread";
 }
@@ -1871,7 +1895,22 @@ function isConversationSurface(surface: RightPanelSurface) {
  * pop-out has one conversation, and the stored tabs wait for the thread to return.
  */
 export function withoutConversationSurfaces(state: ThreadRightPanelState): ThreadRightPanelState {
-  const surfaces = state.surfaces.filter((surface) => !isConversationSurface(surface));
+  return hidingSurfaces(state, isConversationSurface);
+}
+
+/** A panel without the tab whose content the main view shows, such as while swarms still load. */
+export function withoutMainViewSurface(
+  state: ThreadRightPanelState,
+  mainView: SwarmMainViewMode,
+): ThreadRightPanelState {
+  return hidingSurfaces(state, (surface) => surface.id === SURFACE_SHOWN_BY_MAIN_VIEW[mainView]);
+}
+
+function hidingSurfaces(
+  state: ThreadRightPanelState,
+  hides: (surface: RightPanelSurface) => boolean,
+): ThreadRightPanelState {
+  const surfaces = state.surfaces.filter((surface) => !hides(surface));
   if (surfaces.length === state.surfaces.length) return state;
   if (
     state.activeSurfaceId === null ||

@@ -196,8 +196,10 @@ import {
   ISSUES_PANEL_REF,
   PULL_REQUESTS_PANEL_REF,
   selectActiveRightPanel,
+  showSwarmMainView,
   useRightPanelStore,
 } from "../rightPanelStore";
+import { useRightPanelSheetLayout } from "../hooks/useRightPanelSheetLayout";
 import { getLatestThreadForProject, sortThreads } from "@t3tools/client-runtime/state/thread-sort";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import {
@@ -656,6 +658,7 @@ function OpenCommandPaletteDialog(props: {
   const activeThreadHasSubagents = useThreadHasSubagents(
     activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null,
   );
+  const rightPanelIsSheet = useRightPanelSheetLayout();
   const activeThreadHasSwarm =
     useCoordinatedSwarms(
       activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null,
@@ -1880,7 +1883,7 @@ function OpenCommandPaletteDialog(props: {
       disabled: !activeThreadHasSwarm,
       icon: <NetworkIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
-        useRightPanelStore.getState().open(threadRef, "swarm");
+        showSwarmMainView(threadRef, rightPanelIsSheet);
       },
     });
   }

@@ -120,6 +120,77 @@ describe("buildSidebarThreadMenuItems", () => {
       "delete",
     ]);
   });
+
+  it("includes swarm view, settle, unsettle, and copy ID actions with proper operate gating", () => {
+    const readOnlyItems = buildSidebarThreadMenuItems({
+      ...baseState,
+      canOperate: false,
+      confirmsDelete: false,
+      swarm: { swarmId: "sw-1", active: true, canEnd: true, mainView: "swarm" },
+    });
+    expect(
+      readOnlyItems.slice(0, 3).map((item) => [item.id, item.label, Boolean(item.disabled)]),
+    ).toEqual([
+      ["open-swarm", "Open swarm", false],
+      ["open-coordinator-chat", "Open coordinator chat", false],
+      ["end-swarm", "Settle swarm", true],
+    ]);
+    const copyChildren = readOnlyItems.find((item) => item.id === "copy")?.children ?? [];
+    expect(copyChildren.find((item) => item.id === "copy-swarm-id")?.disabled).toBeFalsy();
+
+    const readOnlySettledItems = buildSidebarThreadMenuItems({
+      ...baseState,
+      canOperate: false,
+      confirmsDelete: false,
+      swarm: {
+        swarmId: "sw-1",
+        active: false,
+        canEnd: false,
+        canUnsettle: true,
+        mainView: "swarm",
+      },
+    });
+    expect(
+      readOnlySettledItems.slice(0, 3).map((item) => [item.id, item.label, Boolean(item.disabled)]),
+    ).toEqual([
+      ["open-swarm", "Open swarm", false],
+      ["open-coordinator-chat", "Open coordinator chat", false],
+      ["unsettle-swarm", "Unsettle swarm", true],
+    ]);
+
+    const headerSwarmView = buildThreadActionMenuItems({
+      ...baseState,
+      swarm: { swarmId: "sw-1", active: true, canEnd: false, mainView: "swarm" },
+    });
+    expect(headerSwarmView.some((item) => item.id === "open-swarm")).toBe(false);
+    expect(headerSwarmView.some((item) => item.id === "open-coordinator-chat")).toBe(true);
+    expect(headerSwarmView.some((item) => item.id === "end-swarm")).toBe(false);
+
+    const headerActiveSettle = buildThreadActionMenuItems({
+      ...baseState,
+      swarm: { swarmId: "sw-1", active: true, canEnd: true, mainView: "swarm" },
+    });
+    const settleItem = headerActiveSettle.find((item) => item.id === "end-swarm");
+    expect(settleItem?.label).toBe("Settle swarm");
+    expect(settleItem?.destructive).toBeUndefined();
+
+    const headerChatView = buildThreadActionMenuItems({
+      ...baseState,
+      swarm: {
+        swarmId: "sw-1",
+        active: false,
+        canEnd: false,
+        canUnsettle: true,
+        mainView: "chat",
+      },
+    });
+    expect(headerChatView.some((item) => item.id === "open-swarm")).toBe(true);
+    expect(headerChatView.some((item) => item.id === "open-coordinator-chat")).toBe(false);
+    expect(headerChatView.some((item) => item.id === "end-swarm")).toBe(false);
+    expect(headerChatView.find((item) => item.id === "unsettle-swarm")?.label).toBe(
+      "Unsettle swarm",
+    );
+  });
 });
 
 describe("agent visibility", () => {

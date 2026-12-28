@@ -28,6 +28,7 @@ import {
   selectSelectedRightPanelSurface,
   selectThreadPanelOpen,
   selectThreadRightPanelState,
+  showSwarmMainView,
   type FileTabMode,
   type RightPanelSurface,
   useRightPanelStore,
@@ -39,6 +40,7 @@ import { isBrowserSettingsReadError } from "../../browser/openFileInPreview";
 import { addBrowserSurface } from "../preview/addBrowserSurface";
 import { focusActivePanelTerminal, focusTerminal } from "../../lib/terminalFocus";
 import { useOwnerWindow } from "../../lib/ownerWindow";
+import { useRightPanelSheetLayout } from "../../hooks/useRightPanelSheetLayout";
 import { subscribePreviewAction } from "../preview/previewActionBus";
 import {
   dockFloatingPreviewInPanel,
@@ -125,6 +127,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
 
   // The window that shows this chat, whose panel and focus these actions move.
   const view = useOwnerWindow();
+  const sheet = useRightPanelSheetLayout();
   const openPreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
   const onToggleDiff = () => {
     if (!activeThreadRef) return false;
@@ -197,9 +200,14 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   const addSubagentsSurfaceStable = useStableCallback(addSubagentsSurface);
   const addSwarmSurface = () => {
     if (!activeThreadRef || !swarmSurfaceAvailable) return;
-    useRightPanelStore.getState().open(activeThreadRef, "swarm");
+    showSwarmMainView(activeThreadRef, sheet);
+    requestWorkspaceFocus({ area: "conversation" }, view.document);
   };
   const addSwarmSurfaceStable = useStableCallback(addSwarmSurface);
+  const addCoordinatorChatSurfaceStable = useStableCallback(() => {
+    if (!activeThreadRef || !swarmSurfaceAvailable) return;
+    useRightPanelStore.getState().openCoordinatorChat(activeThreadRef);
+  });
   const addDeviceSurface = () => {
     if (!activeThreadRef) return;
     if (needsDeviceSetup(readLoadedDeviceState(activeThreadRef.environmentId), serverSettings)) {
@@ -268,16 +276,21 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     if (surface.kind === "terminal") {
       focusTerminal(activeThreadRef, surface.activeTerminalId);
     }
-    if (surface.kind === "thread") {
-      const kind = sideThreadKindOf(
-        readThreadShell(scopeThreadRef(activeThreadRef.environmentId, surface.threadId)),
-      );
+    if (surface.kind === "thread" || surface.kind === "coordinator-chat") {
+      const threadId = surface.kind === "thread" ? surface.threadId : activeThreadRef.threadId;
+      const kind =
+        surface.kind === "thread"
+          ? sideThreadKindOf(
+              readThreadShell(scopeThreadRef(activeThreadRef.environmentId, threadId)),
+            )
+          : null;
       // A thread with no composer, or one not known yet, takes focus as any other tab does.
       requestWorkspaceFocus(
-        kind !== null && sideThreadComposer(kind) === "composer"
+        surface.kind === "coordinator-chat" ||
+          (kind !== null && sideThreadComposer(kind) === "composer")
           ? {
               area: "panel",
-              selector: `[data-side-chat-pane="${CSS.escape(surface.threadId)}"] [data-workspace-area="composer"] [contenteditable="true"]`,
+              selector: `[data-side-chat-pane="${CSS.escape(threadId)}"] [data-workspace-area="composer"] [contenteditable="true"]`,
             }
           : { area: "panel" },
       );
@@ -393,6 +406,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     addPullRequestsSurfaceStable,
     addSubagentsSurfaceStable,
     addSwarmSurfaceStable,
+    addCoordinatorChatSurfaceStable,
     closePreviewPanelStable,
     copyRightPanelFilePathStable,
     createBrowserSurface,

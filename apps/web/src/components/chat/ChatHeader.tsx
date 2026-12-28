@@ -16,7 +16,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, Var } from "gt-react";
-import { ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon, CircleAlertIcon } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -54,6 +54,8 @@ import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import type { SwarmMainViewMode } from "../../state/swarmViewStore";
 
 interface ChatHeaderProps {
   activeThreadEnvironmentId: EnvironmentId;
@@ -69,6 +71,15 @@ interface ChatHeaderProps {
   onNewThreadInProject?: (() => void) | undefined;
   onOpenProjectSettings?: (() => void) | undefined;
   onFindInThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
+  /** Present on a thread that coordinates a swarm: which of the two its main view shows. */
+  swarmView?:
+    | {
+        readonly mode: SwarmMainViewMode;
+        readonly onModeChange: (mode: SwarmMainViewMode) => void;
+        /** What waits for the user in the coordinator's chat, which the swarm does not show. */
+        readonly coordinatorRequest?: "approval" | "input" | null;
+      }
+    | undefined;
 }
 
 function resolveRenameCommit(input: {
@@ -94,6 +105,7 @@ export const ChatHeader = memo(function ChatHeader({
   onNewThreadInProject,
   onOpenProjectSettings,
   onFindInThread,
+  swarmView,
 }: ChatHeaderProps) {
   const gt = useGT();
   const projects = useProjects();
@@ -454,6 +466,34 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
+      {swarmView ? (
+        <ToggleGroup
+          aria-label={gt`Main view`}
+          className="shrink-0 [-webkit-app-region:no-drag]"
+          value={[swarmView.mode]}
+          onValueChange={([next]) => {
+            if (next === "swarm" || next === "chat") swarmView.onModeChange(next);
+          }}
+        >
+          <Toggle value="swarm">
+            <T>Swarm</T>
+          </Toggle>
+          <Toggle value="chat">
+            <T>Coordinator</T>
+            {swarmView.mode === "swarm" && swarmView.coordinatorRequest ? (
+              <CircleAlertIcon
+                role="img"
+                aria-label={
+                  swarmView.coordinatorRequest === "approval"
+                    ? gt`Needs your approval`
+                    : gt`Needs your answer`
+                }
+                className="size-3.5 text-info"
+              />
+            ) : null}
+          </Toggle>
+        </ToggleGroup>
+      ) : null}
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
     </div>
   );

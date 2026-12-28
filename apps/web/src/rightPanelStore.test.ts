@@ -1,4 +1,4 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
@@ -16,6 +16,7 @@ import {
   selectThreadRightPanelState,
   useRightPanelStore,
 } from "./rightPanelStore";
+import { useSwarmViewStore } from "./state/swarmViewStore";
 
 const refA = scopeThreadRef("env-1" as EnvironmentId, ThreadId.make("thread-A"));
 const refB = scopeThreadRef("env-1" as EnvironmentId, ThreadId.make("thread-B"));
@@ -1068,5 +1069,37 @@ describe("rightPanelStore", () => {
       "diff",
       "file:src/next.ts",
     ]);
+  });
+
+  it("never keeps a tab for what a coordinator's main view shows", () => {
+    const store = useRightPanelStore.getState();
+    const views = useSwarmViewStore.getState();
+    const surfaceIds = () =>
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).surfaces.map(
+        (surface) => surface.id,
+      );
+    views.setMainView(refA, "swarm");
+    store.open(refA, "diff");
+    store.open(refA, "swarm");
+    store.openCoordinatorChat(refA);
+    expect(surfaceIds()).toEqual(["diff", "coordinator-chat"]);
+
+    views.setMainView(refA, "chat");
+    store.openCoordinatorChat(refA);
+    expect(surfaceIds()).toEqual(["diff"]);
+
+    const migrated = migratePersistedRightPanelState({
+      byThreadKey: {
+        [scopedThreadKey(refA)]: {
+          isOpen: true,
+          activeSurfaceId: "swarm",
+          surfaces: [{ id: "swarm", kind: "swarm" }],
+        },
+      },
+    });
+    expect(migrated.byThreadKey[scopedThreadKey(refA)]).toMatchObject({
+      isOpen: false,
+      surfaces: [],
+    });
   });
 });

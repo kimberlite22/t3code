@@ -165,7 +165,10 @@ import {
   readEnvironmentThreadGroupsEnabled,
 } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
-import { primaryServerKeybindingsAtom } from "../state/server";
+import { primaryServerKeybindingsAtom, serverEnvironment } from "../state/server";
+import { swarmAtoms } from "../state/swarms";
+import { useSwarmViewStore } from "../state/swarmViewStore";
+import { currentSwarm } from "@t3tools/client-runtime/state/swarms";
 import { environmentProjects, projectIconFallbacksByKeyAtom } from "../state/projects";
 import { threadEnvironment } from "../state/threads";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
@@ -1097,6 +1100,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         stackedThreadToast({
           type: "error",
           title: gt`Failed to copy thread ID`,
+          description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
+        }),
+      );
+    },
+  });
+  const { copyToClipboard: copySwarmIdToClipboard } = useCopyToClipboard<{ swarmId: string }>({
+    onError: (error) => {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Failed to copy swarm ID`,
           description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
         }),
       );
@@ -3379,6 +3393,34 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
         // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
         const wasPoppedOut = isThreadPoppedOut(threadRef);
+        const swarm = currentSwarm(
+          appAtomRegistry.get(swarmAtoms.coordinatedSwarmsAtom(threadRef)),
+        );
+        const canEndSwarm =
+          swarm?.status === "active" &&
+          appAtomRegistry.get(
+            serverEnvironment.swarmControl.permissionAtom(threadRef.environmentId, {
+              action: "settle",
+              swarmId: swarm.swarmId,
+            }),
+          );
+        const canUnsettleSwarm =
+          swarm?.status === "settled" &&
+          appAtomRegistry.get(
+            serverEnvironment.swarmControl.permissionAtom(threadRef.environmentId, {
+              action: "unsettle",
+              swarmId: swarm.swarmId,
+            }),
+          );
+        const swarmMenuState = swarm
+          ? {
+              swarmId: swarm.swarmId,
+              active: swarm.status === "active",
+              canEnd: canEndSwarm,
+              canUnsettle: canUnsettleSwarm,
+              mainView: useSwarmViewStore.getState().getMainView(threadRef),
+            }
+          : undefined;
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             buildSidebarThreadMenuItems(
@@ -3408,6 +3450,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   threadCanStartHandoff(thread.handoff) &&
                   readCanMoveThreads(threadRef.environmentId),
                 canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+                ...(swarmMenuState ? { swarm: swarmMenuState } : {}),
                 canRename: !fromSearch,
                 // With Labs off, an open window still offers its way back.
                 canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
@@ -3453,6 +3496,47 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           return;
         }
         switch (clicked.value) {
+          case "open-swarm":
+            useSwarmViewStore.getState().setMainView(threadRef, "swarm");
+            if (threadKey !== routeThreadKey) void navigateToThread(threadRef);
+            return;
+          case "open-coordinator-chat":
+            useSwarmViewStore.getState().setMainView(threadRef, "chat");
+            if (threadKey !== routeThreadKey) void navigateToThread(threadRef);
+            return;
+          case "end-swarm":
+            if (
+              !swarmMenuState?.active ||
+              !appAtomRegistry.get(
+                serverEnvironment.swarmControl.permissionAtom(threadRef.environmentId, {
+                  action: "settle",
+                  swarmId: swarmMenuState.swarmId,
+                }),
+              )
+            ) {
+              return;
+            }
+            useSwarmViewStore.getState().requestEndSwarm(threadRef, swarmMenuState.swarmId);
+            if (threadKey !== routeThreadKey) void navigateToThread(threadRef);
+            return;
+          case "unsettle-swarm":
+            if (
+              !swarmMenuState ||
+              swarmMenuState.active ||
+              !appAtomRegistry.get(
+                serverEnvironment.swarmControl.permissionAtom(threadRef.environmentId, {
+                  action: "unsettle",
+                  swarmId: swarmMenuState.swarmId,
+                }),
+              )
+            ) {
+              return;
+            }
+            useSwarmViewStore
+              .getState()
+              .requestEndSwarm(threadRef, swarmMenuState.swarmId, "unsettle");
+            if (threadKey !== routeThreadKey) void navigateToThread(threadRef);
+            return;
           case "group":
             openThreadGroupDialog({ kind: "add", threads: [thread] });
             return;
@@ -3570,6 +3654,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return;
           case "copy-thread-id":
             copyThreadIdToClipboard(thread.id, { threadId: thread.id });
+            return;
+          case "copy-swarm-id":
+            if (swarmMenuState) {
+              copySwarmIdToClipboard(swarmMenuState.swarmId, { swarmId: swarmMenuState.swarmId });
+            }
             return;
           case "archive": {
             if (confirmThreadArchive) {
