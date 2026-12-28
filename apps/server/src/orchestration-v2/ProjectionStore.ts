@@ -2579,6 +2579,7 @@ export function threadShellFromProjection(
     ...(projection.thread.toolOverrides === undefined
       ? {}
       : { toolOverrides: projection.thread.toolOverrides }),
+    ...(projection.thread.attention == null ? {} : { attention: projection.thread.attention }),
     lastVisitedAt: projection.thread.lastVisitedAt,
     opens: projection.thread.opens ?? null,
     titleRegeneration: projection.thread.titleRegeneration ?? null,
@@ -2864,6 +2865,7 @@ function shellFromState(input: {
     ...(input.state.thread.toolOverrides === undefined
       ? {}
       : { toolOverrides: input.state.thread.toolOverrides }),
+    ...(input.state.thread.attention == null ? {} : { attention: input.state.thread.attention }),
     lastVisitedAt: input.state.thread.lastVisitedAt,
     opens: input.state.thread.opens ?? null,
     titleRegeneration: input.state.thread.titleRegeneration ?? null,
@@ -13813,6 +13815,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 : { delegatedFrom: state.thread.delegatedFrom }),
               modelSelection: state.thread.modelSelection,
               settledOverride: state.thread.settledOverride,
+              ...(state.thread.attention == null ? {} : { attention: state.thread.attention }),
+              lastVisitedAt: state.thread.lastVisitedAt,
               updatedAt: state.updatedAt,
               status: state.latestRunStatus,
               activityRunStatus: state.activityRunStatus,

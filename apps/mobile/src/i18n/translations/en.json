@@ -5794,6 +5794,26 @@
       }
     ]
   ],
+  "f2453a01686d6c1b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Notified the user",
+        "other": ["Notified the user ", ["count"], " times"]
+      }
+    ]
+  ],
+  "bc33479d3057a6f5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Tried to notify the user",
+        "other": ["Tried to notify the user ", ["count"], " times"]
+      }
+    ]
+  ],
   "8c1d2bab52241228": [
     [
       "count",
@@ -7939,6 +7959,7 @@
   "f5655e9e3559a718": "Working",
   "8f87dd57633cf866": "Needs approval",
   "775c4a4f12684201": "Needs your input",
+  "969c6dfdfacd5f51": "Needs attention",
   "7648cd8201317d85": "Failed",
   "cfc3f175863ddf0f": "Stopped",
   "914c456caa0095e0": ["Loading ", ["provider"], " plugins"],
@@ -8005,6 +8026,7 @@
     }
   ],
   "3e1325a7c4923f84": "Needs you",
+  "e19006571150b3df": "Attention",
   "94d9357656f20c22": ["Waiting on you · ", ["tasks"]],
   "d0a56145cb89b208": "Waiting on a subagent",
   "b20c254fc4f4c948": "Running a subagent",

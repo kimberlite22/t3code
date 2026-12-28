@@ -134,6 +134,7 @@ export function resolveThreadListSection(input: {
 export type PartitionableThread = Pick<
   EnvironmentThreadShell,
   | "archivedAt"
+  | "attention"
   | "createdAt"
   | "environmentId"
   | "handoff"
@@ -143,6 +144,7 @@ export type PartitionableThread = Pick<
   | "hasPendingUserInput"
   | "id"
   | "interactionMode"
+  | "lastVisitedAt"
   | "latestRun"
   | "latestUserAuthoredMessageAt"
   | "latestUserMessageAt"

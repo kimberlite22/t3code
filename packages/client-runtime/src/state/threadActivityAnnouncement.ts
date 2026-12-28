@@ -10,6 +10,7 @@ export const THREAD_STATUS_TEXT = {
   working: msg("Working"),
   approval: msg("Needs approval"),
   input: msg("Needs your input"),
+  attention: msg("Needs attention"),
   done: msg("Done"),
   failed: msg("Failed"),
   stopped: msg("Stopped"),

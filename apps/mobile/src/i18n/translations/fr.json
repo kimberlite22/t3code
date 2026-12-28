@@ -5917,6 +5917,26 @@
       }
     ]
   ],
+  "f2453a01686d6c1b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Utilisateur notifié",
+        "other": ["Utilisateur notifié ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "bc33479d3057a6f5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Tentative de notification de l’utilisateur",
+        "other": ["Tentative de notification de l’utilisateur ", ["count"], " fois"]
+      }
+    ]
+  ],
   "8c1d2bab52241228": [
     [
       "count",
@@ -8137,6 +8157,7 @@
   "f5655e9e3559a718": "En cours",
   "8f87dd57633cf866": "Approbation requise",
   "775c4a4f12684201": "Attend votre réponse",
+  "969c6dfdfacd5f51": "Nécessite votre attention",
   "7648cd8201317d85": "Échec",
   "cfc3f175863ddf0f": "Arrêté",
   "914c456caa0095e0": ["Chargement des plugins de ", ["provider"]],
@@ -8203,6 +8224,7 @@
     }
   ],
   "3e1325a7c4923f84": "Attend ton action",
+  "e19006571150b3df": "Attention",
   "94d9357656f20c22": ["En attente de toi · ", ["tasks"]],
   "d0a56145cb89b208": "En attente d’un sous-agent",
   "b20c254fc4f4c948": "Exécution d’un sous-agent",

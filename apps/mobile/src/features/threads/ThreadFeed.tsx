@@ -509,6 +509,8 @@ export interface ThreadFeedProps {
   readonly onJumpedToMessage?: () => void;
   /** Open at the last user message instead of the end. */
   readonly openAtLastUserMessage?: boolean;
+  /** Unseen agent attention message to open straight at before visits clear the status. */
+  readonly openingAttentionMessageId?: MessageId | null;
   readonly contentInsetEndAdjustment: SharedValue<number>;
   readonly keyboardOffset: number;
   readonly sendingWithKeyboard?: boolean;
@@ -4553,7 +4555,21 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // the committed list holds the target row with end maintenance off.
   // Opening at the last user message rides the same path once, from the first rows the feed shows.
   const [openAnchorMessageId, setOpenAnchorMessageId] = useState<MessageId | null | undefined>();
-  if (openAnchorMessageId === undefined && props.feed.length > 0) {
+  const [landedAttentionMessageId, setLandedAttentionMessageId] = useState<MessageId | null>(null);
+  const openingAttentionInFeed =
+    !props.jumpToMessageId &&
+    props.openingAttentionMessageId != null &&
+    props.feed.some(
+      (entry) => entry.type === "message" && entry.message.id === props.openingAttentionMessageId,
+    );
+  if (
+    openingAttentionInFeed &&
+    props.openingAttentionMessageId != null &&
+    landedAttentionMessageId !== props.openingAttentionMessageId
+  ) {
+    setLandedAttentionMessageId(props.openingAttentionMessageId);
+    setOpenAnchorMessageId(props.openingAttentionMessageId);
+  } else if (openAnchorMessageId === undefined && props.feed.length > 0) {
     const lastUserMessage =
       props.openAtLastUserMessage && !props.jumpToMessageId
         ? props.feed.findLast((entry) => entry.type === "message" && entry.message.role === "user")

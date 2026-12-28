@@ -1373,6 +1373,26 @@
       }
     ]
   ],
+  "f2453a01686d6c1b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Utilisateur notifié",
+        "other": ["Utilisateur notifié ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "bc33479d3057a6f5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Tentative de notification de l’utilisateur",
+        "other": ["Tentative de notification de l’utilisateur ", ["count"], " fois"]
+      }
+    ]
+  ],
   "8c1d2bab52241228": [
     [
       "count",
@@ -3658,6 +3678,7 @@
   "1bd9dfcadea4c554": ["Exécution de ", ["groups"]],
   "4b4347a583a51a97": "Attend ton action",
   "2b33fbdee40824e8": "Attend ton action",
+  "5e82c1494fab3d7c": "Attention",
   "94d9357656f20c22": ["En attente de toi · ", ["tasks"]],
   "d0a56145cb89b208": "En attente d’un sous-agent",
   "b20c254fc4f4c948": "Exécution d’un sous-agent",
@@ -7943,6 +7964,7 @@
   "81637e5d81ca080e": "Connexion",
   "290697130e4e1406": "Reconnexion",
   "63017a5a1c6eb4e8": "Hors ligne",
+  "7b79d961477d4e6b": "Attention",
   "6268469827bc3657": "Plan prêt",
   "1afc6188772d29dd": "Impossible de reporter le fil",
   "feb74aaaa671c005": "Cette heure de report est passée. Choisissez-en une autre.",
@@ -21371,7 +21393,7 @@
   "f07b905ec4f8c3cb": "CLI non détectée dans le PATH.",
   "08edaeb8f59af541": ["Non authentifié · ", ["method"]],
   "95ed222ecd6d69b3": "Installé · Connexion non vérifiée",
-  "969c6dfdfacd5f51": "Requiert votre attention",
+  "969c6dfdfacd5f51": "Nécessite votre attention",
   "847d799e8022d258": "Le fournisseur est installé, mais le serveur n’a pas pu le vérifier entièrement.",
   "93195db6f63012c0": "Indisponible",
   "0beaafddbbdc15ea": "Le fournisseur a échoué à ses vérifications de démarrage.",

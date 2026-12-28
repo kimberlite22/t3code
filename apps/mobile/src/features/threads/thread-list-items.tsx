@@ -217,6 +217,14 @@ const STATUS_LABEL_BY_STATUS: Partial<Record<ThreadListStatus, StatusLabel>> = {
     className: "text-adaptive-indigo-600-300",
     iconTintClassName: "accent-adaptive-indigo-600-300",
   },
+  attention: {
+    label: msg({
+      context: "thread status, the agent notified the user that something needs attention",
+    })`Attention`,
+    icon: "bell.badge",
+    className: "text-adaptive-amber-700-300",
+    iconTintClassName: "accent-adaptive-amber-700-300",
+  },
   request: {
     label: msg({ context: "thread status, a guest request is waiting" })`Request`,
     icon: "person.fill",

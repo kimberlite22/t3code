@@ -6214,6 +6214,26 @@
       }
     ]
   ],
+  "f2453a01686d6c1b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Powiadomiono użytkownika",
+        "other": ["Powiadomiono użytkownika ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "bc33479d3057a6f5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Próbowano powiadomić użytkownika",
+        "other": ["Próbowano powiadomić użytkownika ", ["count"], " razy"]
+      }
+    ]
+  ],
   "8c1d2bab52241228": [
     [
       "count",
@@ -8834,6 +8854,7 @@
   "f5655e9e3559a718": "Pracuje",
   "8f87dd57633cf866": "Wymaga zatwierdzenia",
   "775c4a4f12684201": "Wymaga Twojego wkładu",
+  "969c6dfdfacd5f51": "Wymaga uwagi",
   "7648cd8201317d85": "Nieudane",
   "cfc3f175863ddf0f": "Zatrzymane",
   "914c456caa0095e0": ["Wczytywanie wtyczek ", ["provider"]],
@@ -8906,6 +8927,7 @@
     }
   ],
   "3e1325a7c4923f84": "Czeka na ciebie",
+  "e19006571150b3df": "Uwaga",
   "94d9357656f20c22": ["Czeka na ciebie · ", ["tasks"]],
   "d0a56145cb89b208": "Oczekiwanie na subagenta",
   "b20c254fc4f4c948": "Wykonywanie subagenta",

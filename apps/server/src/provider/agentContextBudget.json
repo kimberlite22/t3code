@@ -1,8 +1,8 @@
 {
-  "claudeSystemAppendBytes": 6972,
-  "codexAdditionalContextBytes": 8763,
-  "mcpToolListJsonBytes": 69323,
-  "productionMcpCatalogJsonBytes": 70231,
-  "deferredMcpToolListJsonBytes": 3336,
-  "deferredProxyMcpToolListJsonBytes": 3664
+  "claudeSystemAppendBytes": 7078,
+  "codexAdditionalContextBytes": 8869,
+  "mcpToolListJsonBytes": 69732,
+  "productionMcpCatalogJsonBytes": 70653,
+  "deferredMcpToolListJsonBytes": 3349,
+  "deferredProxyMcpToolListJsonBytes": 3677
 }

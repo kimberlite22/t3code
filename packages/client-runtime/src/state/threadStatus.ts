@@ -1,4 +1,10 @@
-import { resolveThreadConnectionStatus, type EnvironmentThreadShell } from "./models.ts";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+
+import {
+  resolveThreadConnectionStatus,
+  threadRuntimeIsActive,
+  type EnvironmentThreadShell,
+} from "./models.ts";
 import { hasUnseenRunFailure } from "./threadSettled.ts";
 
 export type ThreadListStatus =
@@ -8,6 +14,7 @@ export type ThreadListStatus =
   | "approval"
   | "input"
   | "action"
+  | "attention"
   | "request"
   | "preparing"
   | "working"
@@ -27,12 +34,26 @@ export type ThreadListStatusInput = Pick<
   | "connectionPhase"
   | "remoteWorking"
 > & {
+  readonly attention?: EnvironmentThreadShell["attention"] | undefined;
+  readonly lastVisitedAt?: string | null | undefined;
+  readonly latestRun?: EnvironmentThreadShell["latestRun"] | undefined;
   readonly pendingBackgroundTasks?: EnvironmentThreadShell["pendingBackgroundTasks"] | undefined;
-  readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest"> | undefined;
+  readonly source?:
+    | Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest" | "latestRunQuiet">
+    | undefined;
 };
 
 export type ThreadUnseenCompletionInput = Pick<EnvironmentThreadShell, "latestRun"> & {
   readonly lastVisitedAt?: string | null | undefined;
+  readonly source?: Pick<EnvironmentThreadShell["source"], "latestRunQuiet"> | undefined;
+};
+
+export type ThreadUnseenAttentionInput = {
+  readonly attention?: EnvironmentThreadShell["attention"] | undefined;
+  readonly lastVisitedAt?: string | null | undefined;
+  readonly latestRun?: EnvironmentThreadShell["latestRun"] | undefined;
+  readonly runtime?: EnvironmentThreadShell["runtime"] | undefined;
+  readonly pendingBackgroundTasks?: EnvironmentThreadShell["pendingBackgroundTasks"] | undefined;
   readonly source?: Pick<EnvironmentThreadShell["source"], "latestRunQuiet"> | undefined;
 };
 
@@ -52,6 +73,50 @@ export function hasUnseenCompletion(thread: ThreadUnseenCompletionInput): boolea
   const lastVisitedAtMs = Date.parse(thread.lastVisitedAt);
   if (Number.isNaN(lastVisitedAtMs)) return true;
   return completedAtMs > lastVisitedAtMs;
+}
+
+/** Whether an agent attention alert is still unseen and has not been superseded by a newer Done or Failed state. */
+export function hasUnseenAttention(thread: ThreadUnseenAttentionInput): boolean {
+  const attentionAt = thread.attention?.at;
+  if (!attentionAt) return false;
+  const attentionAtMs = Date.parse(attentionAt);
+  if (Number.isNaN(attentionAtMs)) return false;
+  if (thread.lastVisitedAt) {
+    const lastVisitedAtMs = Date.parse(thread.lastVisitedAt);
+    if (!Number.isNaN(lastVisitedAtMs) && lastVisitedAtMs >= attentionAtMs) {
+      return false;
+    }
+  }
+  const latestRun = thread.latestRun ?? null;
+  const completedAtMs = latestRun?.completedAt ? Date.parse(latestRun.completedAt) : Number.NaN;
+  if (
+    !Number.isNaN(completedAtMs) &&
+    completedAtMs >= attentionAtMs &&
+    !threadRuntimeIsActive(thread.runtime ?? null) &&
+    !backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])
+  ) {
+    // A newer completion ("Done") overrides Attention so opening shows the final overview reply.
+    if (
+      latestRun?.status === "completed" &&
+      hasUnseenCompletion({
+        latestRun,
+        lastVisitedAt: thread.lastVisitedAt,
+        source: thread.source,
+      })
+    ) {
+      return false;
+    }
+    if (
+      latestRun?.status === "failed" &&
+      hasUnseenRunFailure({
+        latestRun,
+        lastVisitedAt: thread.lastVisitedAt,
+      })
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /** Input with no question to answer: the agent waits on work only the user can finish. */
@@ -87,6 +152,7 @@ export function resolveThreadListStatus(thread: ThreadListStatusInput): ThreadLi
   if (request) return request;
   const connectionStatus = resolveThreadConnectionStatus(thread);
   if (connectionStatus !== null) return connectionStatus;
+  if (hasUnseenAttention(thread)) return "attention";
   if (thread.runtime?.status === "running" && thread.blockedOnThreadWait === true) {
     return "waiting";
   }
@@ -130,6 +196,7 @@ export function shouldRecedeThreadListRow(input: {
     input.isSelected ||
     input.status === "input" ||
     input.status === "action" ||
+    input.status === "attention" ||
     input.status === "request"
   ) {
     return false;

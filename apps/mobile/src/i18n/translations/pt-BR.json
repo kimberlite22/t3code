@@ -5888,6 +5888,26 @@
       }
     ]
   ],
+  "f2453a01686d6c1b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Usuário notificado",
+        "other": ["Usuário notificado ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "bc33479d3057a6f5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Tentou notificar o usuário",
+        "other": ["Tentou notificar o usuário ", ["count"], " vezes"]
+      }
+    ]
+  ],
   "8c1d2bab52241228": [
     [
       "count",
@@ -8090,6 +8110,7 @@
   "f5655e9e3559a718": "Trabalhando",
   "8f87dd57633cf866": "Precisa de aprovação",
   "775c4a4f12684201": "Precisa da sua resposta",
+  "969c6dfdfacd5f51": "Precisa de atenção",
   "7648cd8201317d85": "Falhou",
   "cfc3f175863ddf0f": "Parado",
   "914c456caa0095e0": ["Carregando plugins do ", ["provider"]],
@@ -8156,6 +8177,7 @@
     }
   ],
   "3e1325a7c4923f84": "Precisa de você",
+  "e19006571150b3df": "Atenção",
   "94d9357656f20c22": ["Aguardando você · ", ["tasks"]],
   "d0a56145cb89b208": "Aguardando um subagente",
   "b20c254fc4f4c948": "Executando um subagente",

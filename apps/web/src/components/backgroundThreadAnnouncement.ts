@@ -12,11 +12,12 @@ import {
   runOutcomeText,
   THREAD_STATUS_TEXT,
 } from "@t3tools/client-runtime/state/thread-activity-announcement";
+import { hasUnseenAttention } from "@t3tools/client-runtime/state/thread-status";
 
 export interface BackgroundThreadSnapshot {
   readonly key: string;
   readonly title: string;
-  readonly request: "approval" | "input" | null;
+  readonly request: "approval" | "input" | "attention" | null;
   /** Null for a subagent's request, which the parent's shell only knows by kind. */
   readonly requestId: string | null;
   readonly runId: RunId | null;
@@ -33,7 +34,15 @@ export function resolveBackgroundThreadRequest(
     SidebarThreadSummary,
     "hasPendingApprovals" | "hasPendingUserInput" | "pendingSubagentRequest"
   > & {
-    readonly source: Pick<SidebarThreadSummary["source"], "pendingRuntimeRequest">;
+    readonly attention?: SidebarThreadSummary["attention"] | undefined;
+    readonly lastVisitedAt?: string | null | undefined;
+    readonly latestRun?: SidebarThreadSummary["latestRun"] | undefined;
+    readonly runtime?: SidebarThreadSummary["runtime"] | undefined;
+    readonly pendingBackgroundTasks?: SidebarThreadSummary["pendingBackgroundTasks"] | undefined;
+    readonly source: Pick<
+      SidebarThreadSummary["source"],
+      "pendingRuntimeRequest" | "latestRunQuiet"
+    >;
   },
 ): Pick<BackgroundThreadSnapshot, "request" | "requestId"> {
   const ownRequestId = thread.source.pendingRuntimeRequest?.id ?? null;
@@ -41,6 +50,9 @@ export function resolveBackgroundThreadRequest(
   if (thread.pendingSubagentRequest === "approval") return { request: "approval", requestId: null };
   if (thread.hasPendingUserInput) return { request: "input", requestId: ownRequestId };
   if (thread.pendingSubagentRequest === "user_input") return { request: "input", requestId: null };
+  if (hasUnseenAttention(thread) && thread.attention != null) {
+    return { request: "attention", requestId: thread.attention.messageId };
+  }
   return { request: null, requestId: null };
 }
 

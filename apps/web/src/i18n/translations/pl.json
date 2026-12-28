@@ -1557,6 +1557,26 @@
       }
     ]
   ],
+  "f2453a01686d6c1b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Powiadomiono użytkownika",
+        "other": ["Powiadomiono użytkownika ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "bc33479d3057a6f5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Próbowano powiadomić użytkownika",
+        "other": ["Próbowano powiadomić użytkownika ", ["count"], " razy"]
+      }
+    ]
+  ],
   "8c1d2bab52241228": [
     [
       "count",
@@ -4309,6 +4329,7 @@
   "1bd9dfcadea4c554": ["Wykonywanie: ", ["groups"]],
   "4b4347a583a51a97": "Czeka na ciebie",
   "2b33fbdee40824e8": "Czeka na ciebie",
+  "5e82c1494fab3d7c": "Uwaga",
   "94d9357656f20c22": ["Czeka na ciebie · ", ["tasks"]],
   "d0a56145cb89b208": "Oczekiwanie na subagenta",
   "b20c254fc4f4c948": "Działa subagent",
@@ -8666,6 +8687,7 @@
   "81637e5d81ca080e": "Łączenie",
   "290697130e4e1406": "Ponowne łączenie",
   "63017a5a1c6eb4e8": "Offline",
+  "7b79d961477d4e6b": "Uwaga",
   "6268469827bc3657": "Plan gotowy",
   "1afc6188772d29dd": "Nie udało się uśpić wątku",
   "feb74aaaa671c005": "Ten czas uśpienia już minął. Wybierz inny czas.",

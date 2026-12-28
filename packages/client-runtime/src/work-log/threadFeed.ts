@@ -90,10 +90,12 @@ import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { truncate } from "@t3tools/shared/String";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import type { McpAppReference } from "@t3tools/shared/mcpApp";
+import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import {
   compactDynamicToolOutput,
   homeWidgetIdFromToolItem,
   htmlRenderFromToolItem,
+  NOTIFY_USER_TOOL_NAME,
   sentMessageFromToolItem,
   mcpAppFromToolItem,
 } from "@t3tools/shared/toolOutput";
@@ -3632,6 +3634,14 @@ export function buildThreadFeed(
       projectedEntriesCache.set(row, { attemptId, locale, entries: [entry] });
       entries.push(entry);
       entryRows.push(index);
+      continue;
+    }
+    if (
+      item.type === "dynamic_tool" &&
+      item.status !== "failed" &&
+      resolveT3McpToolId(item.toolName) === NOTIFY_USER_TOOL_NAME
+    ) {
+      projectedEntriesCache.set(row, { attemptId, locale, entries: [] });
       continue;
     }
     const sentMessage =

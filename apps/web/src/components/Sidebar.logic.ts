@@ -6,6 +6,7 @@ import {
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import { type ThreadListSection } from "@t3tools/client-runtime/state/thread-list";
 import {
+  hasUnseenAttention,
   hasUnseenCompletion,
   resolveThreadListStatus,
   type ThreadListStatusInput,
@@ -894,6 +895,7 @@ type ThreadStatusInput = Pick<
   | "connectionPhase"
   | "remoteWorking"
 > & {
+  attention?: SidebarThreadSummary["attention"] | undefined;
   lastVisitedAt?: string | null | undefined;
   pendingBackgroundTasks?: SidebarThreadSummary["pendingBackgroundTasks"] | undefined;
   source?:
@@ -1145,6 +1147,8 @@ export function resolveWindowTitleThreadStatus(
       return resolve(THREAD_STATUS_TEXT.approval);
     case "input":
       return resolve(THREAD_STATUS_TEXT.input);
+    case "attention":
+      return resolve(THREAD_STATUS_TEXT.attention);
     case "preparing":
     case "working":
       return resolve(THREAD_STATUS_TEXT.working);
@@ -1210,6 +1214,7 @@ export function groupSidebarThreadsByProject<
 
 export type SidebarTopStatusKind =
   | "approval"
+  | "attention"
   | "done"
   | "failed"
   | "limited"
@@ -1307,6 +1312,15 @@ export function resolveThreadStatusPill(input: {
             : msg("Offline"),
       colorClass: "text-sidebar-muted-foreground",
       dotClass: "bg-sidebar-muted-foreground",
+      pulse: false,
+    };
+  }
+
+  if (hasUnseenAttention(thread)) {
+    return {
+      label: msg("Attention"),
+      colorClass: "text-orange-600 dark:text-orange-300/90",
+      dotClass: "bg-orange-500 dark:bg-orange-300/90",
       pulse: false,
     };
   }

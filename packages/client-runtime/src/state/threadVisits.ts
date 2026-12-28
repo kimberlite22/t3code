@@ -37,6 +37,7 @@ interface VisitedShell {
   readonly lastVisitedAt?: string | null | undefined;
   readonly opens?: { readonly openedAt: number } | null | undefined;
   readonly latestRun: { readonly completedAt: string | null } | null;
+  readonly attention?: { readonly at: string } | null | undefined;
   /**
    * When a wake the user is looking at took effect. Any wake newer than
    * `lastVisitedAt` bypasses the streaming throttle (and advances the watermark
@@ -227,9 +228,17 @@ function startThreadVisitTracker(hooks: ThreadVisitTrackerHooks) {
     const shellUpdatedAtMs = Date.parse(shell.updatedAt);
     if (Number.isNaN(shellUpdatedAtMs)) return;
     const wokeAtMs = shell.wokeAt ? Date.parse(shell.wokeAt) : NaN;
-    const wakeIsLatest = wokeAtMs > shellUpdatedAtMs;
-    const visitedAt = wakeIsLatest && shell.wokeAt ? shell.wokeAt : shell.updatedAt;
-    const updatedAtMs = wakeIsLatest ? wokeAtMs : shellUpdatedAtMs;
+    const attentionAtMs = shell.attention?.at ? Date.parse(shell.attention.at) : NaN;
+    let visitedAt = shell.updatedAt;
+    let updatedAtMs = shellUpdatedAtMs;
+    if (wokeAtMs > updatedAtMs && shell.wokeAt) {
+      visitedAt = shell.wokeAt;
+      updatedAtMs = wokeAtMs;
+    }
+    if (attentionAtMs > updatedAtMs && shell.attention?.at) {
+      visitedAt = shell.attention.at;
+      updatedAtMs = attentionAtMs;
+    }
     if (shell.lastVisitedAt === undefined) {
       hooks.markLocalVisit?.(ref, visitedAt);
       return;
@@ -314,10 +323,12 @@ function startThreadVisitTracker(hooks: ThreadVisitTrackerHooks) {
       lastDispatchedUpdatedAt === null ? -Infinity : Date.parse(lastDispatchedUpdatedAt),
     );
     const hasUnseenWake = !Number.isNaN(wokeAtMs) && wokeAtMs > wakeSeenAtMs;
+    const hasUnseenAttention = !Number.isNaN(attentionAtMs) && attentionAtMs > wakeSeenAtMs;
     if (
       retryPending ||
       hasUnseenCompletion ||
       hasUnseenWake ||
+      hasUnseenAttention ||
       elapsed >= VISIT_DISPATCH_THROTTLE_MS
     ) {
       dispatch(shell, visitedAt, false);

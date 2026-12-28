@@ -1,5 +1,10 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
-import { SEND_TO_USER_MAX_LENGTH, SEND_TO_USER_TOOL_NAME } from "@t3tools/shared/toolOutput";
+import { IsoDateTime, MessageId, OrchestratorMcpFailure } from "@t3tools/contracts";
+import {
+  NOTIFY_USER_TOOL_NAME,
+  SEND_TO_USER_MAX_LENGTH,
+  SEND_TO_USER_TOOL_NAME,
+} from "@t3tools/shared/toolOutput";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
@@ -37,4 +42,33 @@ const SendToUserTool = Tool.make(SEND_TO_USER_TOOL_NAME, {
   // Claude Code defers MCP tools behind ToolSearch; Anthropic says to declare this from the first request.
   .annotate(Tool.Meta, { "anthropic/alwaysLoad": true });
 
-export const MessageToolkit = Toolkit.make(SendToUserTool);
+const NotifyUserTool = Tool.make(NOTIFY_USER_TOOL_NAME, {
+  description:
+    "Post a message in this thread, mark it Attention, and notify the user while your turn keeps running. Use when asked to notify them or something needs them mid-turn; not for routine updates.",
+  parameters: Schema.Struct({
+    message: Schema.String.check(Schema.isMinLength(1)).annotate({
+      description: "Message posted in the thread and jumped to on open.",
+    }),
+  }),
+  success: Schema.Struct({
+    messageId: MessageId,
+    notifiedAt: IsoDateTime,
+    message: Schema.String,
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    SecureRandom.SecureRandom,
+  ],
+})
+  .annotate(Tool.Title, "Notify the user")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients)
+  .annotate(Tool.Meta, { "anthropic/alwaysLoad": true });
+
+export const MessageToolkit = Toolkit.make(SendToUserTool, NotifyUserTool);

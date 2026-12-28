@@ -163,6 +163,7 @@ import {
 import { V2EventTimelineRow } from "./TimelineV2EventRow";
 import {
   lastUserMessageRowIndex,
+  messageRowIndexById,
   resolveTimelineOpeningTarget,
   holdTimelineRowTarget,
   startTimelinePositionRestore,
@@ -310,6 +311,8 @@ interface MessagesTimelineProps {
   latestRun: TimelineLatestRun | null;
   /** The run the screen reader announcer follows; see announcedRun. */
   announcedRun?: { readonly runId: RunId; readonly status: TimelineLatestRun["status"] } | null;
+  /** Unseen agent attention message to open straight at before visits clear the status. */
+  openingAttentionMessageId?: MessageId | null;
   /** See isDetailBehindShell. */
   detailBehindShell?: boolean;
   runningRunId?: RunId | null;
@@ -495,6 +498,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   workspaceRoot,
   skills = EMPTY_TIMELINE_SKILLS,
   runs: runsProp,
+  openingAttentionMessageId = null,
   anchorMessageId,
   onAnchorReady,
   onAnchorSizeChanged,
@@ -544,10 +548,17 @@ const ConversationTimeline = memo(function ConversationTimeline({
   // A list that opens on a thread with find open takes the opening step below,
   // so the restore runs and releases follow once for find.
   const [positionedThreadKey, setPositionedThreadKey] = useState<string | null>(() =>
-    listState.rememberedPosition?.atEnd === false || openAtLastUserMessage || findOpen
+    openingAttentionMessageId != null ||
+    listState.rememberedPosition?.atEnd === false ||
+    openAtLastUserMessage ||
+    findOpen
       ? null
       : listIdentityKey,
   );
+  const [landedAttention, setLandedAttention] = useState<{
+    readonly identity: string;
+    readonly messageId: string | null;
+  }>({ identity: listIdentityKey, messageId: null });
   const restoringThreadPosition = positionedThreadKey !== listIdentityKey;
   const [alignedThreadKey, setAlignedThreadKey] = useState<string | null>(null);
   const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
@@ -804,12 +815,28 @@ const ConversationTimeline = memo(function ConversationTimeline({
     revealedMessageId,
   });
   const rows = useStableRows(rawRows, listIdentityKey);
+  const attentionTargetIndex =
+    openingAttentionMessageId != null ? messageRowIndexById(rows, openingAttentionMessageId) : -1;
+  const anchorAttentionMessage = attentionTargetIndex >= 0;
+  // A cached timeline can land before the fresh attention message arrives; reposition once it does.
+  if (
+    anchorAttentionMessage &&
+    openingAttentionMessageId != null &&
+    (landedAttention.identity !== listIdentityKey ||
+      landedAttention.messageId !== openingAttentionMessageId)
+  ) {
+    setLandedAttention({ identity: listIdentityKey, messageId: openingAttentionMessageId });
+    if (positionedThreadKey === listIdentityKey) {
+      setPositionedThreadKey(null);
+    }
+  }
   // A long turn can page its user message out; that thread opens at the end like any other.
   const anchorLastUserMessage =
     openAtLastUserMessage &&
     rememberedPosition?.atEnd !== false &&
     lastUserMessageRowIndex(rows) >= 0;
-  const opensAwayFromEnd = rememberedPosition?.atEnd === false || anchorLastUserMessage;
+  const opensAwayFromEnd =
+    anchorAttentionMessage || rememberedPosition?.atEnd === false || anchorLastUserMessage;
   // A shrinking bottom inset is a layout settle: it can reveal an earlier row whose measured
   // height the animated follow only chases, so the end follows instantly until new rows land.
   const [insetShrink, setInsetShrink] = useState({
@@ -888,7 +915,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const minimapItems = deriveTimelineMinimapItems(rows);
   const minimapRowIndices = minimapItems.map((item) => item.rowIndex);
   const restoreRowIndex = restoringThreadPosition
-    ? (resolveTimelineOpeningTarget(rows, rememberedPosition, anchorLastUserMessage)?.index ?? -1)
+    ? (resolveTimelineOpeningTarget(
+        rows,
+        rememberedPosition,
+        anchorLastUserMessage,
+        openingAttentionMessageId,
+      )?.index ?? -1)
     : -1;
   const restoringAlwaysRender =
     restoringThreadPosition && restoreRowIndex >= 0 ? { indices: [restoreRowIndex] } : undefined;
@@ -946,6 +978,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       listOpenedOn,
       rememberedPosition,
       anchorLastUserMessage,
+      attentionMessageId: openingAttentionMessageId,
       citationPending: citationRequest !== null,
       releaseForFind: findOpenAtOpening,
       onLeftEnd: reportLeftEnd,
@@ -961,6 +994,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     listIdentityKey,
     listOpenedOn,
     listRef,
+    openingAttentionMessageId,
     rememberedPosition,
     reportLeftEnd,
     restoreReady,
@@ -2002,7 +2036,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
                 topFadeEnabled && "topbar-scroll-fade",
                 // Scrolling to an unmeasured row lands a frame late; don't paint the rows it passes.
                 restoringThreadPosition &&
-                  anchorLastUserMessage &&
+                  (anchorLastUserMessage || anchorAttentionMessage) &&
                   restoreRowIndex >= 0 &&
                   alignedThreadKey !== listIdentityKey &&
                   "invisible",

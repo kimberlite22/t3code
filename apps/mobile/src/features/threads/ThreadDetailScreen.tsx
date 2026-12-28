@@ -17,6 +17,7 @@ import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import { createThreadVisitTracker } from "@t3tools/client-runtime/state/thread-visits";
+import { hasUnseenAttention } from "@t3tools/client-runtime/state/thread-status";
 import {
   useChildThreadInputs,
   useEnvironmentServerConfig,
@@ -655,6 +656,24 @@ function ThreadDetailBody(
   const openAtLastUserMessage = AsyncResult.isSuccess(preferences)
     ? preferences.value.openThreadsAtLastUserMessage === true
     : false;
+  const unseenAttentionMessageId = hasUnseenAttention(props.selectedThread)
+    ? (props.selectedThread.attention?.messageId ?? null)
+    : null;
+  const [openingAttention, setOpeningAttention] = useState<{
+    readonly threadKey: string;
+    readonly messageId: MessageId | null;
+  }>(() => ({
+    threadKey: selectedThreadKey,
+    messageId: unseenAttentionMessageId,
+  }));
+  if (openingAttention.threadKey !== selectedThreadKey) {
+    setOpeningAttention({
+      threadKey: selectedThreadKey,
+      messageId: unseenAttentionMessageId,
+    });
+  }
+  const openingAttentionMessageId =
+    openingAttention.threadKey === selectedThreadKey ? openingAttention.messageId : null;
   const queuedCount = useThreadQueuedCount(props.selectedThreadDetailRef);
   const hasSubagents = useThreadHasSubagents(props.selectedThreadDetailRef);
   const turnSubagents = useThreadTurnSubagents(props.selectedThreadDetailRef);
@@ -1828,6 +1847,7 @@ function ThreadDetailBody(
     freeze,
     anchorMessageId,
     openAtLastUserMessage,
+    openingAttentionMessageId,
     jumpToMessageId: jumpMessageLoaded ? jumpMessageId : null,
     onJumpedToMessage: () => finishThreadMessageJump(selectedThreadKey),
     contentInsetEndAdjustment: combinedContentInsetEndAdjustment,

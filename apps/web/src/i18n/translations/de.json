@@ -1373,6 +1373,26 @@
       }
     ]
   ],
+  "f2453a01686d6c1b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Benutzer benachrichtigt",
+        "other": ["Benutzer ", ["count"], "-mal benachrichtigt"]
+      }
+    ]
+  ],
+  "bc33479d3057a6f5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Versucht, Benutzer zu benachrichtigen",
+        "other": ["Versucht, Benutzer ", ["count"], "-mal zu benachrichtigen"]
+      }
+    ]
+  ],
   "8c1d2bab52241228": [
     [
       "count",
@@ -3670,6 +3690,7 @@
   "1bd9dfcadea4c554": ["Führt ", ["groups"], " aus"],
   "4b4347a583a51a97": "Braucht dich",
   "2b33fbdee40824e8": "Braucht dich",
+  "5e82c1494fab3d7c": "Aufmerksamkeit",
   "94d9357656f20c22": ["Wartet auf dich · ", ["tasks"]],
   "d0a56145cb89b208": "Wartet auf einen Subagenten",
   "b20c254fc4f4c948": "Führt einen Subagenten aus",
@@ -7958,6 +7979,7 @@
   "81637e5d81ca080e": "Verbinde",
   "290697130e4e1406": "Verbindung wird wiederhergestellt",
   "63017a5a1c6eb4e8": "Offline",
+  "7b79d961477d4e6b": "Aufmerksamkeit",
   "6268469827bc3657": "Plan bereit",
   "1afc6188772d29dd": "Thread konnte nicht zurückgestellt werden",
   "feb74aaaa671c005": "Dieser Zeitpunkt ist bereits vorbei. Wähle einen anderen.",
@@ -21329,7 +21351,7 @@
   "f07b905ec4f8c3cb": "CLI nicht im PATH gefunden.",
   "08edaeb8f59af541": ["Nicht authentifiziert · ", ["method"]],
   "95ed222ecd6d69b3": "Installiert · Anmeldung nicht geprüft",
-  "969c6dfdfacd5f51": "Erfordert Aufmerksamkeit",
+  "969c6dfdfacd5f51": "Braucht Aufmerksamkeit",
   "847d799e8022d258": "Der Anbieter ist installiert, aber der Server konnte ihn nicht vollständig verifizieren.",
   "93195db6f63012c0": "Nicht verfügbar",
   "0beaafddbbdc15ea": "Der Anbieter hat seine Startprüfungen nicht bestanden.",

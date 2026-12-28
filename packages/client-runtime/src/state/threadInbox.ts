@@ -7,6 +7,7 @@ import {
   toSortableTimestamp,
 } from "./threadSort.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
+import { hasUnseenAttention } from "./threadStatus.ts";
 
 type WorkingThreadInput = Pick<
   EnvironmentThreadShell,
@@ -19,7 +20,13 @@ type WorkingThreadInput = Pick<
   | "latestRun"
   | "runtime"
   | "remoteWorking"
->;
+> & {
+  readonly attention?: EnvironmentThreadShell["attention"] | undefined;
+  readonly lastVisitedAt?: string | null | undefined;
+  readonly pendingBackgroundTasks?: EnvironmentThreadShell["pendingBackgroundTasks"] | undefined;
+  readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest"> &
+    Partial<Pick<EnvironmentThreadShell["source"], "latestRunQuiet">>;
+};
 
 export type WorkingAgentCountInput = Pick<
   EnvironmentThreadShell,
@@ -44,6 +51,7 @@ export function isThreadWorking(thread: WorkingThreadInput): boolean {
 export function isThreadRunWorking(thread: WorkingThreadInput): boolean {
   if (thread.hasPendingApprovals || thread.hasPendingUserInput) return false;
   if (thread.pendingSubagentRequest != null) return false;
+  if (hasUnseenAttention(thread)) return false;
   if (thread.remoteWorking) return true;
   if (!threadRuntimeIsActive(thread.runtime) && thread.runtime?.status !== "idle") return false;
   const run = thread.latestRun;
@@ -120,7 +128,10 @@ type InboxThreadInput = Pick<
   "id" | "environmentId" | "createdAt" | "unsettledAt" | "latestRun"
 > &
   Partial<
-    Pick<EnvironmentThreadShell, "activeOrderKey" | "activeOrderAt" | "archivedAt" | "group">
+    Pick<
+      EnvironmentThreadShell,
+      "activeOrderKey" | "activeOrderAt" | "archivedAt" | "attention" | "group"
+    >
   >;
 
 const ORDER_CLOCK_SKEW_MS = 60_000;
@@ -140,6 +151,7 @@ function computeInboxThreadSortKey(thread: InboxThreadInput, observedReturnAt?: 
   const returnedAt = Math.max(
     toSortableTimestamp(thread.createdAt) ?? 0,
     toSortableTimestamp(thread.unsettledAt ?? undefined) ?? 0,
+    toSortableTimestamp(thread.attention?.at ?? undefined) ?? 0,
     toSortableTimestamp(thread.latestRun?.requestedAt ?? undefined) ?? 0,
     toSortableTimestamp(thread.latestRun?.completedAt ?? undefined) ?? 0,
   );
@@ -408,6 +420,7 @@ export function createInboxReturnTracker() {
             thread.hasPendingApprovals ||
             thread.hasPendingUserInput ||
             thread.pendingSubagentRequest != null ||
+            hasUnseenAttention(thread) ||
             (thread.pendingGuestMessageCount ?? 0) > 0 ||
             (thread.interactionMode === "plan" && thread.hasActionableProposedPlan) ||
             thread.runtime?.lastError != null ||

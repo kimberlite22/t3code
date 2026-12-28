@@ -437,6 +437,64 @@ it.effect("captures send_to_user results for providers that drop MCP outputs", (
   ),
 );
 
+it.effect("posts an inline assistant message and updates thread attention via notify_user", () =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const ok = yield* server
+      .callTool({ name: "notify_user", arguments: { message: "Check staging deploy" } })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    expect(ok.isError).not.toBe(true);
+    const payload = ok.structuredContent as {
+      readonly messageId: MessageId;
+      readonly notifiedAt: string;
+      readonly message: string;
+    };
+    expect(payload.message).toBe("Posted in the thread and notified the user.");
+
+    const shell = yield* threads.getThreadShell(threadId);
+    expect(shell?.attention).toEqual({
+      messageId: payload.messageId,
+      at: payload.notifiedAt,
+      preview: "Check staging deploy",
+    });
+
+    const projection = yield* threads.getThreadProjection(threadId);
+    expect(
+      projection.turnItems.some(
+        (item) =>
+          item.type === "assistant_message" &&
+          item.delivery === "async" &&
+          item.messageId === payload.messageId &&
+          item.text === "Check staging deploy",
+      ),
+    ).toBe(true);
+
+    const blank = yield* server
+      .callTool({ name: "notify_user", arguments: { message: "   " } })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    expect(blank.isError).toBe(true);
+  }).pipe(
+    Effect.provide(
+      McpHttpServer.layerMessageToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provideMerge(McpProviderSessions.layer),
+        Layer.provideMerge(
+          layerCoreSupport({
+            seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId)],
+          }),
+        ),
+      ),
+    ),
+  ),
+);
+
 it.effect("rejects an unknown organize target instead of archiving the calling thread", () => {
   const dispatched: Array<unknown> = [];
   return Effect.gen(function* () {
