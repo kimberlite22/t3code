@@ -382,6 +382,12 @@ function resolveAgentAwarenessRelayPublishSnapshot(input: {
     state?.phase !== projectThreadAwarenessV2(awarenessInput)?.phase;
   const ownRequest = input.thread.value.pendingRuntimeRequest;
   const subagentWait = childDrivesWait ? input.pendingSubagentRequest : null;
+  const attentionWaitId =
+    state?.phase === "waiting_for_input" &&
+    state.headline === "Needs attention" &&
+    input.thread.value.attention != null
+      ? `attention:${input.thread.value.attention.messageId}`
+      : null;
   return {
     projectId: input.thread.value.projectId,
     state: snoozedCompletion(input.thread.value, state)
@@ -390,7 +396,8 @@ function resolveAgentAwarenessRelayPublishSnapshot(input: {
     subagentWait,
     waitRequestId:
       subagentWait?.requestId ??
-      (ownRequest !== null && ownRequest.kind !== "auth_refresh" ? ownRequest.id : null),
+      (ownRequest !== null && ownRequest.kind !== "auth_refresh" ? ownRequest.id : null) ??
+      attentionWaitId,
     reason: "snapshot",
   };
 }

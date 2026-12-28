@@ -14,6 +14,7 @@ import type { ClientSettings } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
 import type { AtomRegistry } from "effect/reactivity";
 import {
+  BellIcon,
   CircleAlertIcon,
   CircleCheckIcon,
   MessageCircleQuestionIcon,
@@ -197,13 +198,19 @@ export function startThreadNotifications(
         ? m(msg("Thread completed"))
         : status === "approval"
           ? m(msg("Approval needed"))
-          : status === "limited"
-            ? m(msg("Usage limit reached"))
-            : status === "failed"
-              ? m(msg("Thread failed"))
-              : status === "request"
-                ? m(msg("Guest request"))
-                : m(msg("Input needed"));
+          : status === "attention"
+            ? m(msg("Needs attention"))
+            : status === "limited"
+              ? m(msg("Usage limit reached"))
+              : status === "failed"
+                ? m(msg("Thread failed"))
+                : status === "request"
+                  ? m(msg("Guest request"))
+                  : m(msg("Input needed"));
+    const body =
+      status === "attention" && thread.attention?.preview
+        ? `${thread.title}: ${thread.attention.preview}`
+        : thread.title;
     if (hasNotificationSound(mode)) {
       void playNotificationSound(kind, () =>
         hasNotificationSound(getClientSettings().notificationMode),
@@ -226,7 +233,7 @@ export function startThreadNotifications(
         onRemove: (): void => forgetToast(toastKey, toastId),
         type: kind === "completion" ? "success" : status === "failed" ? "error" : "warning",
         title,
-        description: thread.title,
+        description: body,
         data: {
           hideCopyButton: true,
           leadingIcon:
@@ -234,6 +241,8 @@ export function startThreadNotifications(
               <CircleCheckIcon aria-hidden className="size-4 text-success-foreground" />
             ) : status === "approval" ? (
               <ShieldQuestionIcon aria-hidden className="size-4 text-warning-foreground" />
+            ) : status === "attention" ? (
+              <BellIcon aria-hidden className="size-4 text-warning-foreground" />
             ) : status === "limited" ? (
               <CircleAlertIcon aria-hidden className="size-4 text-warning-foreground" />
             ) : status === "failed" ? (
@@ -268,7 +277,7 @@ export function startThreadNotifications(
     const tag = threadNotificationTag(environmentId, thread.id);
     try {
       const notification = new Notification(title, {
-        body: thread.title,
+        body,
         // Windows closes a toast that reuses a tag as soon as it shows, so its click never fires;
         // trackNotification closes the thread's previous one instead.
         tag: windows ? `${tag}-${(notificationSequence += 1)}` : tag,
@@ -331,11 +340,17 @@ export function startThreadNotifications(
       const needsAttention =
         status === "input" ||
         status === "action" ||
+        status === "attention" ||
         status === "request" ||
         status === "approval" ||
         status === "failed" ||
         status === "limited";
-      const requestId = needsAttention ? resolveBackgroundThreadRequest(thread).requestId : null;
+      const requestId =
+        status === "attention"
+          ? (thread.attention?.messageId ?? null)
+          : needsAttention
+            ? resolveBackgroundThreadRequest(thread).requestId
+            : null;
       // Queued messages become the latest run while a request stays pending, so a request
       // with an id is keyed by that id alone and announces once.
       const attention = !needsAttention

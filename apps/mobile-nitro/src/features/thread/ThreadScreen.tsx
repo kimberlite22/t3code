@@ -1,4 +1,7 @@
-import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
+import {
+  hasUnseenAttention,
+  resolveThreadRequest,
+} from "@t3tools/client-runtime/state/thread-status";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
   resolveThreadWorkingStartedAt,
@@ -464,6 +467,19 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const thread = useAtomValue(environmentThreadDetails.quietThreadAtom(threadRef));
   const syncingMessages = useSyncingMessages(threadRef, thread !== null);
   const shell = useAtomValue(environmentThreadShells.quietThreadShellAtom(threadRef));
+  const unseenAttentionMessageId =
+    shell !== null && hasUnseenAttention(shell) ? (shell.attention?.messageId ?? null) : null;
+  const [openingAttention, setOpeningAttention] = useState<{
+    readonly captured: boolean;
+    readonly messageId: string | null;
+  }>(() => ({
+    captured: shell !== null,
+    messageId: unseenAttentionMessageId,
+  }));
+  if (!openingAttention.captured && shell !== null) {
+    setOpeningAttention({ captured: true, messageId: unseenAttentionMessageId });
+  }
+  const openingAttentionMessageId = openingAttention.messageId;
   const titleMenu = useThreadTitleMenu(environmentId, inspectorPreview ? null : shell);
   const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
   const requests = useAtomValue(environmentThreadDetails.pendingRequestsAtom(threadRef));
@@ -1382,6 +1398,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
           hasWorktree={shell?.worktreePath != null}
           syncingMessages={syncingMessages}
           latestRun={latestRun}
+          openingAttentionMessageId={openingAttentionMessageId}
           runlessWorkStartedAt={runlessWorkStartedAt}
           activeWorkStartedAt={activeWorkStartedAt}
           hasSubagents={hasSubagents}
@@ -1478,6 +1495,7 @@ interface ThreadTimelinePaneProps {
   readonly hasWorktree: boolean;
   readonly syncingMessages: boolean;
   readonly latestRun: ThreadFeedLatestRun | null;
+  readonly openingAttentionMessageId: string | null;
   readonly runlessWorkStartedAt: string | null;
   readonly activeWorkStartedAt: string | null;
   readonly hasSubagents: boolean;
@@ -1503,6 +1521,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     hasWorktree,
     syncingMessages,
     latestRun,
+    openingAttentionMessageId,
     runlessWorkStartedAt,
     activeWorkStartedAt,
     hasSubagents,
@@ -1570,10 +1589,12 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   const { expandedRuns, failedAnchorsByRun } = foldExpansionState;
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(new Set());
   const [expandedRows, setExpandedRows] = useState<ReadonlySet<string>>(new Set());
-  // Latched from the first rows: the user message the thread opens at, or null for its end.
+  // Latched from the first rows: an unseen attention message, else the last user message, or null for the end.
   const [openAnchorKey, setOpenAnchorKey] = useState<string | null | undefined>(() =>
-    openAtLastUserMessage ? undefined : null,
+    openAtLastUserMessage || openingAttentionMessageId !== null ? undefined : null,
   );
+  const landedAttentionRef = useRef<string | null>(null);
+  const lastUserMessageKeyRef = useRef<string | null | undefined>(undefined);
   const [rows] = useState(
     () =>
       new ListDataSource<Rows>({
@@ -1803,7 +1824,18 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     }
 
     const lastUserMessage = listed.findLast((item) => item.type === "user-message");
+    const attentionItem =
+      openingAttentionMessageId !== null
+        ? listed.find((item) => item.key === openingAttentionMessageId)
+        : undefined;
+    const previousLastUserKey = lastUserMessageKeyRef.current;
+    lastUserMessageKeyRef.current = lastUserMessage?.key ?? null;
     // Setup and pending rows can arrive before the feed; only its own rows decide the anchor.
+    if (attentionItem !== undefined && landedAttentionRef.current !== openingAttentionMessageId) {
+      landedAttentionRef.current = openingAttentionMessageId;
+      setOpenAnchorKey(attentionItem.key);
+      return;
+    }
     if (openAnchorKey === undefined && presented.length > 0) {
       const anchor = openAtLastUserMessage ? lastUserMessage : undefined;
       // oxlint-disable-next-line react/set-state-in-effect -- The feed is built here for the native List; its first rows decide the opening anchor once.
@@ -1812,7 +1844,9 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       if (anchor) return;
     } else if (
       typeof openAnchorKey === "string" &&
+      previousLastUserKey !== undefined &&
       lastUserMessage !== undefined &&
+      lastUserMessage.key !== previousLastUserKey &&
       lastUserMessage.key !== openAnchorKey
     ) {
       // A message sent after opening takes the anchor, so its turn comes into view.
@@ -1941,6 +1975,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     items,
     openAnchorKey,
     openAtLastUserMessage,
+    openingAttentionMessageId,
     latestRun,
     locale,
     m,

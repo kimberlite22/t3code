@@ -5847,6 +5847,26 @@
       }
     ]
   ],
+  "f2453a01686d6c1b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Meddelade användaren",
+        "other": ["Meddelade användaren ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "bc33479d3057a6f5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Försökte meddela användaren",
+        "other": ["Försökte meddela användaren ", ["count"], " gånger"]
+      }
+    ]
+  ],
   "8c1d2bab52241228": [
     [
       "count",
@@ -8023,6 +8043,7 @@
   "f5655e9e3559a718": "Arbetar",
   "8f87dd57633cf866": "Behöver godkännande",
   "775c4a4f12684201": "Behöver din input",
+  "969c6dfdfacd5f51": "Behöver uppmärksamhet",
   "7648cd8201317d85": "Misslyckades",
   "cfc3f175863ddf0f": "Stoppad",
   "914c456caa0095e0": ["Läser in plugins för ", ["provider"]],
@@ -8089,6 +8110,7 @@
     }
   ],
   "3e1325a7c4923f84": "Behöver dig",
+  "e19006571150b3df": "Uppmärksamhet",
   "94d9357656f20c22": ["Väntar på dig · ", ["tasks"]],
   "d0a56145cb89b208": "Väntar på en subagent",
   "b20c254fc4f4c948": "Kör en subagent",

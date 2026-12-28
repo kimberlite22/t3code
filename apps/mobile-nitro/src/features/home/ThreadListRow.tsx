@@ -513,6 +513,13 @@ const STATUS_BY_STATUS: Partial<Record<ThreadListStatus, StatusEntry>> = {
     icon: "person.crop.circle.badge.exclamationmark.fill",
     color: (theme) => theme.input,
   },
+  attention: {
+    label: msg({
+      context: "thread status, the agent notified the user that something needs attention",
+    })`Attention`,
+    icon: "bell.badge",
+    color: (theme) => theme.warning,
+  },
   request: {
     label: msg({ context: "thread status, a guest request is waiting" })`Request`,
     icon: "person.fill",

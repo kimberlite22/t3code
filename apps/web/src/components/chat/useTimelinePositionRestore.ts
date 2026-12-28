@@ -76,15 +76,24 @@ function rowTargetOffset(
 export const lastUserMessageRowIndex = (rows: ReadonlyArray<MessagesTimelineRow>) =>
   rows.findLastIndex((row) => row.kind === "message" && row.message.role === "user");
 
+export const messageRowIndexById = (rows: ReadonlyArray<MessagesTimelineRow>, messageId: string) =>
+  rows.findIndex((row) => row.kind === "message" && row.message.id === messageId);
+
 /**
- * Where a thread opens: the remembered reading position, else (when enabled)
- * the last user message at the top, else the end.
+ * Where a thread opens: an unseen agent attention message, else the remembered
+ * reading position, else (when enabled) the last user message at the top, else the end.
  */
 export function resolveTimelineOpeningTarget(
   rows: ReadonlyArray<MessagesTimelineRow>,
   position: RememberedTimelinePosition | undefined,
   anchorLastUserMessage: boolean,
+  attentionMessageId?: string | null,
 ): { readonly index: number; readonly rowId: string; readonly offsetWithinRow: number } | null {
+  if (attentionMessageId) {
+    const index = messageRowIndexById(rows, attentionMessageId);
+    const row = rows[index];
+    if (row) return { index, rowId: row.id, offsetWithinRow: -CHAT_LIST_ANCHOR_OFFSET };
+  }
   if (position?.atEnd === false) {
     return {
       index: rows.findIndex((row) => row.id === position.rowId),
@@ -110,6 +119,7 @@ export function startTimelinePositionRestore({
   listOpenedOn,
   rememberedPosition: position,
   anchorLastUserMessage,
+  attentionMessageId,
   citationPending,
   releaseForFind,
   onLeftEnd,
@@ -128,6 +138,8 @@ export function startTimelinePositionRestore({
    * that grows later (an image loading, a stream) must not carry it off the top.
    */
   readonly anchorLastUserMessage: boolean;
+  /** An unseen agent attention message to open at instead of the end or remembered position. */
+  readonly attentionMessageId?: string | null | undefined;
   readonly onLeftEnd: () => void;
   /** The user message landed; holdTimelineRowTarget keeps it there. */
   readonly onAnchored: (target: TimelineRowTarget) => void;
@@ -149,8 +161,17 @@ export function startTimelinePositionRestore({
   }
   let cancelled = false;
   const rows = list.getState().data as ReadonlyArray<MessagesTimelineRow>;
-  const target = resolveTimelineOpeningTarget(rows, position, anchorLastUserMessage);
-  const anchorsUserMessage = target !== null && position?.atEnd !== false;
+  const target = resolveTimelineOpeningTarget(
+    rows,
+    position,
+    anchorLastUserMessage,
+    attentionMessageId,
+  );
+  const matchedAttention =
+    attentionMessageId != null &&
+    target !== null &&
+    messageRowIndexById(rows, attentionMessageId) === target.index;
+  const anchorsUserMessage = target !== null && (matchedAttention || position?.atEnd !== false);
   const index = target?.index ?? -1;
   // Reading history or finding: follow lets go before the restore claims the viewport.
   if (position?.atEnd === false || releaseForFind) viewport.navigate({ releasesFollow: true });

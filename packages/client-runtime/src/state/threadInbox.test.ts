@@ -1,4 +1,4 @@
-import { EnvironmentId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -262,6 +262,24 @@ describe("resolveThreadListStatus", () => {
         runtime: { ...runtime, status: "idle" as const, lastError: "persisted" },
       }),
     ).toBe("waiting");
+  });
+
+  it("pops a working thread out of Working when an unseen attention alert arrives, and returns it once visited", () => {
+    const working = {
+      ...thread("pinged", true),
+      attention: {
+        messageId: MessageId.make("msg-attn-1"),
+        at: "2026-06-01T00:05:00.000Z",
+        preview: "Need a quick check",
+      },
+      lastVisitedAt: "2026-06-01T00:01:00.000Z",
+    };
+    expect(isThreadWorking(working)).toBe(false);
+    expect(resolveThreadListStatus(working)).toBe("attention");
+
+    const visited = { ...working, lastVisitedAt: "2026-06-01T00:05:00.000Z" };
+    expect(isThreadWorking(visited)).toBe(true);
+    expect(resolveThreadListStatus(visited)).toBe("working");
   });
 });
 

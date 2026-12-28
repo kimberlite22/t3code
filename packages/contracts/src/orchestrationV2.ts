@@ -615,6 +615,13 @@ export const sameThreadGroup = (
   b: ThreadGroup | null | undefined,
 ) => a?.id === b?.id && a?.name === b?.name && iconKey(a?.icon) === iconKey(b?.icon);
 
+export const OrchestrationV2ThreadAttention = Schema.Struct({
+  messageId: MessageId,
+  at: IsoDateTime,
+  preview: TrimmedNonEmptyString,
+});
+export type OrchestrationV2ThreadAttention = typeof OrchestrationV2ThreadAttention.Type;
+
 export const OrchestrationV2AppThread = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
@@ -684,6 +691,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
+  /** Latest agent-requested attention alert on this thread, cleared visually once visited or superseded by completion. */
+  attention: Schema.optional(Schema.NullOr(OrchestrationV2ThreadAttention)),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -2995,6 +3004,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
+  attention: Schema.optional(Schema.NullOr(OrchestrationV2ThreadAttention)),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   opens: Schema.optional(LenientThreadOpens),
   titleRegeneration: Schema.optional(
@@ -3087,6 +3097,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   tags: OrchestrationV2ThreadShell.fields.tags,
   group: OrchestrationV2ThreadShell.fields.group,
   toolOverrides: OrchestrationV2ThreadShell.fields.toolOverrides,
+  attention: OrchestrationV2ThreadShell.fields.attention,
   lastVisitedAt: OrchestrationV2ThreadShell.fields.lastVisitedAt,
   opens: OrchestrationV2ThreadShell.fields.opens,
   titleRegeneration: OrchestrationV2ThreadShell.fields.titleRegeneration,
@@ -4595,6 +4606,16 @@ const OrchestrationV2InternalCommand = Schema.Union([
     preview: AgentFeedbackPreview,
     conversationTrace: Schema.optionalKey(AgentFeedbackTrace),
     feedbackStatus: AgentFeedbackRequestStatus,
+  }),
+  /** Records an agent-initiated attention message and updates the thread's attention pointer. */
+  Schema.Struct({
+    type: Schema.Literal("thread.attention.notify"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    messageId: MessageId,
+    turnItemId: TurnItemId,
+    text: TrimmedNonEmptyString,
+    preview: TrimmedNonEmptyString,
   }),
   /** Internal so no client can mark a move accepted without the move starting. */
   Schema.Struct({

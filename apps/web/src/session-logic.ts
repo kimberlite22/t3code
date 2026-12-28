@@ -23,10 +23,12 @@ import { formatReadToolLabel, formatSearchToolLabel } from "@t3tools/shared/tool
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { turnItemDetailRevision } from "@t3tools/client-runtime/work-log/item-detail";
 import type { McpAppReference } from "@t3tools/shared/mcpApp";
+import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import {
   homeWidgetIdFromToolItem,
   htmlRenderFromToolItem,
   mcpAppFromToolItem,
+  NOTIFY_USER_TOOL_NAME,
   sentMessageFromToolItem,
 } from "@t3tools/shared/toolOutput";
 import {
@@ -798,6 +800,14 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
         widgetId: homeWidgetId,
         ...attemptMetadata,
       });
+      continue;
+    }
+
+    if (
+      item.type === "dynamic_tool" &&
+      item.status !== "failed" &&
+      resolveT3McpToolId(item.toolName) === NOTIFY_USER_TOOL_NAME
+    ) {
       continue;
     }
 

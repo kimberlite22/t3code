@@ -13,6 +13,7 @@ import {
   canonicalJsonDigest,
   type ChatAttachment,
   CommandId,
+  type IsoDateTime,
   isCompactionCommandMessage,
   isDelegatedAppThread,
   isListedThreadLineage,
@@ -46,7 +47,7 @@ import {
   type RuntimeRequestId,
   type ScheduledTaskId,
   ThreadId,
-  type TurnItemId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import { delegatedTaskProgress } from "@t3tools/provider-core/server/subagentProjection";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -561,6 +562,15 @@ export interface ThreadManagementServiceShape {
     readonly commandId: CommandId;
     readonly json: string;
   }) => Effect.Effect<{ readonly runId: RunId }, ThreadManagementFailure>;
+  /** Posts an inline assistant message and marks the thread as needing the user's attention. */
+  readonly notifyUser: (input: {
+    readonly threadId: ThreadId;
+    readonly commandId: CommandId;
+    readonly message: string;
+  }) => Effect.Effect<
+    { readonly messageId: MessageId; readonly notifiedAt: IsoDateTime },
+    Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
+  >;
   readonly assertProviderInstanceEnabled: (input: {
     readonly projectId: ProjectId;
     readonly commandId: CommandId;
@@ -1263,6 +1273,32 @@ const make = Effect.gen(function* () {
       value: checked.success,
     });
     return { runId: run.id };
+  });
+
+  const notifyUser: ThreadManagementServiceShape["notifyUser"] = Effect.fn(
+    "ThreadManagementService.notifyUser",
+  )(function* (input) {
+    const text = input.message.trim();
+    const collapsed = text.replace(/\s+/g, " ").trim();
+    const preview = collapsed.slice(0, 160).trim() || "Needs your attention.";
+    const messageId = MessageId.make(`msg_notify_${input.commandId}`);
+    const turnItemId = TurnItemId.make(`item_notify_${input.commandId}`);
+    const result = yield* dispatch({
+      type: "thread.attention.notify",
+      commandId: input.commandId,
+      threadId: input.threadId,
+      messageId,
+      turnItemId,
+      text,
+      preview,
+    });
+    let notifiedAt: IsoDateTime | undefined;
+    for (const entry of result.storedEvents) {
+      if (entry.event.type === "thread.metadata-updated" && entry.event.payload.attention != null) {
+        notifiedAt = entry.event.payload.attention.at;
+      }
+    }
+    return { messageId, notifiedAt: notifiedAt ?? DateTime.formatIso(yield* DateTime.now) };
   });
 
   const waitForThread: ThreadManagementServiceShape["waitForThread"] = Effect.fn(
@@ -2433,6 +2469,7 @@ const make = Effect.gen(function* () {
     sendToThread,
     steerQueuedRun,
     submitRunOutput,
+    notifyUser,
     assertProviderInstanceEnabled,
     isProviderInstanceEnabledForProject,
     hasReceipt,

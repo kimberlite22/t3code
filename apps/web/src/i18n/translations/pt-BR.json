@@ -1368,6 +1368,26 @@
       }
     ]
   ],
+  "f2453a01686d6c1b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Usuário notificado",
+        "other": ["Usuário notificado ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "bc33479d3057a6f5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Tentou notificar o usuário",
+        "other": ["Tentou notificar o usuário ", ["count"], " vezes"]
+      }
+    ]
+  ],
   "8c1d2bab52241228": [
     [
       "count",
@@ -3635,6 +3655,7 @@
   "1bd9dfcadea4c554": ["Executando ", ["groups"]],
   "4b4347a583a51a97": "Precisa de você",
   "2b33fbdee40824e8": "Precisa de você",
+  "5e82c1494fab3d7c": "Atenção",
   "94d9357656f20c22": ["Aguardando você · ", ["tasks"]],
   "d0a56145cb89b208": "Aguardando um subagente",
   "b20c254fc4f4c948": "Executando um subagente",
@@ -7896,6 +7917,7 @@
   "81637e5d81ca080e": "Conectando",
   "290697130e4e1406": "Reconectando",
   "63017a5a1c6eb4e8": "Offline",
+  "7b79d961477d4e6b": "Atenção",
   "6268469827bc3657": "Plano pronto",
   "1afc6188772d29dd": "Não foi possível adiar a thread",
   "feb74aaaa671c005": "Esse horário já passou. Escolha outro horário.",

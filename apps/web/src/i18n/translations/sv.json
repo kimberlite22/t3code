@@ -1363,6 +1363,26 @@
       }
     ]
   ],
+  "f2453a01686d6c1b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Meddelade användaren",
+        "other": ["Meddelade användaren ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "bc33479d3057a6f5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Försökte meddela användaren",
+        "other": ["Försökte meddela användaren ", ["count"], " gånger"]
+      }
+    ]
+  ],
   "8c1d2bab52241228": [
     [
       "count",
@@ -3604,6 +3624,7 @@
   "1bd9dfcadea4c554": ["Kör ", ["groups"]],
   "4b4347a583a51a97": "Behöver dig",
   "2b33fbdee40824e8": "Behöver dig",
+  "5e82c1494fab3d7c": "Uppmärksamhet",
   "94d9357656f20c22": ["Väntar på dig · ", ["tasks"]],
   "d0a56145cb89b208": "Väntar på en subagent",
   "b20c254fc4f4c948": "Kör en subagent",
@@ -7834,6 +7855,7 @@
   "81637e5d81ca080e": "Ansluter",
   "290697130e4e1406": "Återansluter",
   "63017a5a1c6eb4e8": "Offline",
+  "7b79d961477d4e6b": "Uppmärksamhet",
   "6268469827bc3657": "Planen är klar",
   "1afc6188772d29dd": "Kunde inte snooza tråden",
   "feb74aaaa671c005": "Den snooze-tiden har passerat. Välj en annan tid.",
@@ -21145,7 +21167,7 @@
   "f07b905ec4f8c3cb": "CLI:t hittades inte i PATH.",
   "08edaeb8f59af541": ["Inte autentiserad · ", ["method"]],
   "95ed222ecd6d69b3": "Installerad · Inloggning inte kontrollerad",
-  "969c6dfdfacd5f51": "Behöver åtgärdas",
+  "969c6dfdfacd5f51": "Behöver uppmärksamhet",
   "847d799e8022d258": "Leverantören är installerad, men servern kunde inte verifiera den helt.",
   "93195db6f63012c0": "Inte tillgänglig",
   "0beaafddbbdc15ea": "Leverantören klarade inte sina startkontroller.",

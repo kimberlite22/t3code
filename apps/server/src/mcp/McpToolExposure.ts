@@ -101,6 +101,9 @@ export const make = (
       ) {
         terms.push("schedule_task");
       }
+      if (terms.some((term) => term === "ping" || term === "pings" || term === "alert")) {
+        terms.push("notify_user");
+      }
       const found = tools()
         .filter(
           (tool) =>

@@ -115,8 +115,11 @@ export interface ProjectThreadAwarenessV2Input {
   readonly thread: Pick<
     OrchestrationV2ThreadShell,
     | "activityRunStatus"
+    | "attention"
     | "delegatedFrom"
     | "id"
+    | "lastVisitedAt"
+    | "latestRunCompletedAt"
     | "lineage"
     | "latestRunBackgroundWake"
     | "latestRunQuiet"
@@ -131,6 +134,32 @@ export interface ProjectThreadAwarenessV2Input {
   >;
   /** What a live subagent below this thread is waiting on the user for. */
   readonly pendingSubagentRequest?: SubagentRequestAwareness | null;
+}
+
+function hasUnseenAgentAttention(thread: ProjectThreadAwarenessV2Input["thread"]): boolean {
+  const attention = thread.attention;
+  if (attention == null) return false;
+  const attentionAtMs = Date.parse(attention.at);
+  if (Number.isNaN(attentionAtMs)) return false;
+  if (
+    thread.lastVisitedAt != null &&
+    DateTime.toEpochMillis(thread.lastVisitedAt) >= attentionAtMs
+  ) {
+    return false;
+  }
+  const runStatus = thread.activityRunStatus ?? thread.status;
+  if (
+    runStatus === "completed" &&
+    thread.latestRunStopRequested !== true &&
+    thread.latestRunQuiet !== true &&
+    !backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []) &&
+    !monitorHoldsWakeCompletion(thread) &&
+    thread.latestRunCompletedAt != null &&
+    DateTime.toEpochMillis(thread.latestRunCompletedAt) >= attentionAtMs
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function projectThreadAwarenessV2(
@@ -171,28 +200,42 @@ export function projectThreadAwarenessV2(
   ) {
     return null;
   }
-  const detail =
-    phase === "completed"
+  const ownWait =
+    thread.pendingRuntimeRequest !== null && thread.pendingRuntimeRequest.kind !== "auth_refresh";
+  const attentionActive =
+    phase === "waiting_for_input" &&
+    !ownWait &&
+    !backgroundWorkNeedsUserAction(thread.pendingBackgroundTasks ?? []) &&
+    subagentRequest === null &&
+    hasUnseenAgentAttention(thread) &&
+    thread.attention != null;
+  const detail = attentionActive
+    ? thread.attention.preview
+    : phase === "completed"
       ? "Review the completed task."
       : phase === "failed"
         ? "The agent run failed."
         : undefined;
+  const attentionUpdatedAt =
+    attentionActive && thread.attention != null ? DateTime.make(thread.attention.at) : undefined;
+  const updatedAt =
+    subagentRequest !== null
+      ? DateTime.max(thread.updatedAt, subagentRequest.updatedAt)
+      : attentionUpdatedAt !== undefined && attentionUpdatedAt._tag === "Some"
+        ? DateTime.max(thread.updatedAt, attentionUpdatedAt.value)
+        : thread.updatedAt;
   return {
     environmentId,
     threadId: thread.id,
     projectTitle: project.title,
     threadTitle: thread.title,
     phase,
-    headline: headlineForPhase(phase),
+    headline: attentionActive ? "Needs attention" : headlineForPhase(phase),
     ...(detail === undefined ? {} : { detail }),
     modelTitle: thread.modelSelection.model,
     // A child's request leaves the parent's own timestamp alone. Alerts are
     // keyed by phase and time, so a second wait needs the child's time.
-    updatedAt: DateTime.formatIso(
-      subagentRequest === null
-        ? thread.updatedAt
-        : DateTime.max(thread.updatedAt, subagentRequest.updatedAt),
-    ),
+    updatedAt: DateTime.formatIso(updatedAt),
     deepLink: buildAgentAwarenessDeepLink({ environmentId, threadId: thread.id }),
   };
 }
@@ -215,6 +258,9 @@ function resolveThreadAwarenessPhaseV2(
   // so a child's request outranks the parent's run status.
   if (subagentRequest !== null) {
     return subagentRequest.waitsForInput === true ? "waiting_for_input" : "waiting_for_approval";
+  }
+  if (hasUnseenAgentAttention(thread)) {
+    return "waiting_for_input";
   }
   switch (thread.activityRunStatus ?? thread.status) {
     case "preparing":

@@ -1338,6 +1338,26 @@
       }
     ]
   ],
+  "f2453a01686d6c1b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Notified the user",
+        "other": ["Notified the user ", ["count"], " times"]
+      }
+    ]
+  ],
+  "bc33479d3057a6f5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Tried to notify the user",
+        "other": ["Tried to notify the user ", ["count"], " times"]
+      }
+    ]
+  ],
   "8c1d2bab52241228": [
     [
       "count",
@@ -3548,6 +3568,7 @@
   "1bd9dfcadea4c554": ["Running ", ["groups"]],
   "4b4347a583a51a97": "Needs you",
   "2b33fbdee40824e8": "Needs you",
+  "5e82c1494fab3d7c": "Attention",
   "94d9357656f20c22": ["Waiting on you · ", ["tasks"]],
   "d0a56145cb89b208": "Waiting on a subagent",
   "b20c254fc4f4c948": "Running a subagent",
@@ -7757,6 +7778,7 @@
   "81637e5d81ca080e": "Connecting",
   "290697130e4e1406": "Reconnecting",
   "63017a5a1c6eb4e8": "Offline",
+  "7b79d961477d4e6b": "Attention",
   "6268469827bc3657": "Plan Ready",
   "1afc6188772d29dd": "Could not snooze thread",
   "feb74aaaa671c005": "That snooze time has passed. Choose another time.",

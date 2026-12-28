@@ -46,7 +46,14 @@ import {
   adjacentGroupMembers,
   placePinnedGroups,
 } from "@t3tools/client-runtime/state/thread-groups";
-import { EnvironmentId, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
 
 import { DEFAULT_INTERACTION_MODE, DEFAULT_RUNTIME_MODE, type Thread } from "../types";
 import { makeThreadFixture, type ThreadFixtureOverrides } from "../test-fixtures";
@@ -206,6 +213,49 @@ describe("resolveThreadStatusPill", () => {
         },
       }),
     ).toMatchObject({ label: "Completed", pulse: false });
+  });
+
+  it("shows attention while working until visited or superseded by a newer completion", () => {
+    const attention = {
+      messageId: MessageId.make("msg-attention-1"),
+      at: "2026-03-09T10:03:00.000Z",
+      preview: "Staging deploy failed",
+    };
+    const pingedWhileWorking = {
+      ...baseThread,
+      attention,
+      lastVisitedAt: "2026-03-09T10:01:00.000Z",
+    };
+    expect(resolveThreadListStatus(pingedWhileWorking)).toBe("attention");
+    expect(resolveThreadStatusPill({ thread: pingedWhileWorking })).toMatchObject({
+      label: "Attention",
+      pulse: false,
+    });
+
+    const visitedWhileWorking = {
+      ...pingedWhileWorking,
+      lastVisitedAt: "2026-03-09T10:03:30.000Z",
+    };
+    expect(resolveThreadListStatus(visitedWhileWorking)).toBe("working");
+    expect(resolveThreadStatusPill({ thread: visitedWhileWorking })).toMatchObject({
+      label: "Working",
+      pulse: true,
+    });
+
+    const finishedAfterPing = {
+      ...pingedWhileWorking,
+      latestRun: makeLatestRun({ completedAt: "2026-03-09T10:05:00.000Z" }),
+      runtime: {
+        ...baseThread.runtime,
+        status: "completed" as const,
+        activeRunId: null,
+      },
+    };
+    expect(resolveThreadListStatus(finishedAfterPing)).toBe("ready");
+    expect(resolveThreadStatusPill({ thread: finishedAfterPing })).toMatchObject({
+      label: "Completed",
+      pulse: false,
+    });
   });
 
   it("shows failed, not completed, when the unseen run failed", () => {

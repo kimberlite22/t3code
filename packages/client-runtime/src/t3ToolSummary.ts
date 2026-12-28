@@ -1159,6 +1159,29 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "notify-user": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Notified the user`,
+                other: part`Notified the user ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to notify the user`,
+                other: part`Tried to notify the user ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
     // In on-request mode the user still decides whether to send, so this says "wrote", not "sent".
     case "feedback": {
       const count = selected.length;

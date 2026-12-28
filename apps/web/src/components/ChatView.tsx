@@ -1,3 +1,4 @@
+import * as DateTime from "effect/DateTime";
 import {
   composerRequiresModifier,
   composerShortcutEmpty,
@@ -21,6 +22,7 @@ import {
   announcedRun,
   isDetailBehindShell,
 } from "@t3tools/client-runtime/state/thread-activity-announcement";
+import { hasUnseenAttention } from "@t3tools/client-runtime/state/thread-status";
 import {
   deriveAvailableRevertTurnCounts,
   hasThreadStartCheckpoint,
@@ -1361,6 +1363,47 @@ export default function ChatView(props: ChatViewProps) {
   );
   const browserAvailable = isPreviewSupportedInRuntime() || activeEnvironmentServerBrowser;
   const activeThreadShell = serverThread;
+  const activeLocalLastVisitedAt = useThreadLastVisitedAt(activeThreadRef);
+  const activeLastVisitedAtIso =
+    activeThreadShell?.lastVisitedAt !== undefined
+      ? activeThreadShell.lastVisitedAt
+      : activeLocalLastVisitedAt == null
+        ? null
+        : typeof activeLocalLastVisitedAt === "string"
+          ? activeLocalLastVisitedAt
+          : DateTime.formatIso(activeLocalLastVisitedAt);
+  const unseenAttentionMessageId =
+    activeThreadShell !== null &&
+    hasUnseenAttention({
+      ...activeThreadShell,
+      lastVisitedAt: activeLastVisitedAtIso,
+    })
+      ? (activeThreadShell.attention?.messageId ?? null)
+      : null;
+  const [openingAttention, setOpeningAttention] = useState<{
+    readonly threadKey: string | null;
+    readonly captured: boolean;
+    readonly messageId: MessageId | null;
+  }>(() => ({
+    threadKey: activeThreadKey,
+    captured: activeThreadShell !== null,
+    messageId: unseenAttentionMessageId,
+  }));
+  if (openingAttention.threadKey !== activeThreadKey) {
+    setOpeningAttention({
+      threadKey: activeThreadKey,
+      captured: activeThreadShell !== null,
+      messageId: unseenAttentionMessageId,
+    });
+  } else if (!openingAttention.captured && activeThreadShell !== null) {
+    setOpeningAttention({
+      threadKey: activeThreadKey,
+      captured: true,
+      messageId: unseenAttentionMessageId,
+    });
+  }
+  const openingAttentionMessageId =
+    openingAttention.threadKey === activeThreadKey ? openingAttention.messageId : null;
   const limitRecoveryRun =
     serverRuntime?.status === "failed" && serverRuntime.lastErrorClass === "usage_limit"
       ? (activeThreadShell?.latestRun ?? null)
@@ -4568,6 +4611,7 @@ export default function ChatView(props: ChatViewProps) {
                       runs={serverProjection?.runs ?? []}
                       latestRun={activeActivityRun}
                       announcedRun={announcedRun(activeActivityRun, serverProjection?.runs ?? [])}
+                      openingAttentionMessageId={openingAttentionMessageId}
                       detailBehindShell={isDetailBehindShell(
                         activeLatestRun,
                         activeThreadShell?.latestRun ?? null,

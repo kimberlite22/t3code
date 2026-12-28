@@ -1368,6 +1368,26 @@
       }
     ]
   ],
+  "f2453a01686d6c1b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Usuario notificado",
+        "other": ["Usuario notificado ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "bc33479d3057a6f5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Intentó notificar al usuario",
+        "other": ["Intentó notificar al usuario ", ["count"], " veces"]
+      }
+    ]
+  ],
   "8c1d2bab52241228": [
     [
       "count",
@@ -3629,6 +3649,7 @@
   "1bd9dfcadea4c554": ["Ejecutando ", ["groups"]],
   "4b4347a583a51a97": "Te necesita",
   "2b33fbdee40824e8": "Te necesita",
+  "5e82c1494fab3d7c": "Atención",
   "94d9357656f20c22": ["Esperándote · ", ["tasks"]],
   "d0a56145cb89b208": "Esperando a un subagente",
   "b20c254fc4f4c948": "Ejecutando un subagente",
@@ -7896,6 +7917,7 @@
   "81637e5d81ca080e": "Conectando",
   "290697130e4e1406": "Reconectando",
   "63017a5a1c6eb4e8": "Sin conexión",
+  "7b79d961477d4e6b": "Atención",
   "6268469827bc3657": "Plan listo",
   "1afc6188772d29dd": "No se pudo posponer el hilo",
   "feb74aaaa671c005": "Esa hora para posponer ya pasó. Elige otra.",
@@ -21244,7 +21266,7 @@
   "f07b905ec4f8c3cb": "No se detectó la CLI en el PATH.",
   "08edaeb8f59af541": ["No autenticado · ", ["method"]],
   "95ed222ecd6d69b3": "Instalado · Inicio de sesión sin comprobar",
-  "969c6dfdfacd5f51": "Requiere atención",
+  "969c6dfdfacd5f51": "Necesita atención",
   "847d799e8022d258": "El proveedor está instalado, pero el servidor no pudo verificarlo por completo.",
   "93195db6f63012c0": "No disponible",
   "0beaafddbbdc15ea": "El proveedor no superó sus comprobaciones de inicio.",

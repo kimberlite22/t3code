@@ -874,6 +874,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "link_request.record":
     case "feedback_request.record":
     case "handoff_request.record":
+    case "thread.attention.notify":
       return command.threadId;
     case "thread.fork":
     case "thread.merge_back":
@@ -13074,6 +13075,136 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  /** Records an agent-initiated attention message and updates the thread's attention pointer. */
+  const dispatchAttentionNotify = Effect.fn("orchestrationV2.dispatch.attentionNotify")(function* (
+    command: Extract<OrchestrationV2InternalCommand, { readonly type: "thread.attention.notify" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const projection = yield* projectionStore
+      .getThreadRecords(command.threadId, ["runs", "attempts", "providerTurns"], {
+        turnItemTypes: [],
+        messageRoles: [],
+      })
+      .pipe(
+        Effect.mapError(
+          (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+        ),
+      );
+    const activeRun =
+      projection.runs
+        .filter(
+          (candidate) =>
+            candidate.status === "preparing" ||
+            candidate.status === "starting" ||
+            candidate.status === "running" ||
+            candidate.status === "waiting",
+        )
+        .toSorted((left, right) => right.ordinal - left.ordinal)[0] ?? null;
+    const now = yield* DateTime.now;
+    const at = DateTime.formatIso(now);
+    const runId = activeRun?.id ?? null;
+    const nodeId = activeRun?.rootNodeId ?? null;
+    const providerInstanceId =
+      activeRun?.providerInstanceId ?? projection.thread.providerInstanceId;
+    const providerThreadId =
+      activeRun?.providerThreadId ?? projection.thread.activeProviderThreadId;
+    const providerTurnId =
+      activeRun === null ? null : (providerTurnForRun(projection, activeRun)?.id ?? null);
+    const ordinal = yield* nextTurnItemOrdinal(projection);
+
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "message.updated",
+      threadId: command.threadId,
+      ...(runId === null ? {} : { runId }),
+      ...(nodeId === null ? {} : { nodeId }),
+      providerInstanceId,
+      occurredAt: now,
+      payload: {
+        id: command.messageId,
+        threadId: command.threadId,
+        runId,
+        nodeId,
+        role: "assistant",
+        text: command.text,
+        attachments: [],
+        streaming: false,
+        createdBy: "agent",
+        creationSource: "mcp",
+        createdAt: now,
+        updatedAt: now,
+      },
+    });
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "turn-item.updated",
+      threadId: command.threadId,
+      ...(runId === null ? {} : { runId }),
+      ...(nodeId === null ? {} : { nodeId }),
+      providerInstanceId,
+      occurredAt: now,
+      payload: {
+        id: command.turnItemId,
+        threadId: command.threadId,
+        runId,
+        nodeId,
+        providerThreadId,
+        providerTurnId,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status: "completed",
+        title: null,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        type: "assistant_message",
+        delivery: "async",
+        messageId: command.messageId,
+        text: command.text,
+        streaming: false,
+      },
+    });
+    const snoozed = projection.thread.snoozedUntil != null;
+    const settled = projection.thread.settledOverride === "settled";
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "thread.metadata-updated",
+      threadId: command.threadId,
+      providerInstanceId: projection.thread.providerInstanceId,
+      occurredAt: now,
+      payload: {
+        ...projection.thread,
+        attention: {
+          messageId: command.messageId,
+          at,
+          preview: command.preview,
+        },
+        ...(snoozed
+          ? {
+              snoozedUntil: null,
+              snoozedAt: null,
+              lastSnoozeWakeAt: projection.thread.snoozedUntil,
+            }
+          : {}),
+        ...(settled
+          ? {
+              settledOverride: "active" as const,
+              settledAt: null,
+              unsettledAt: now,
+            }
+          : {}),
+        updatedAt: now,
+      },
+    });
+  });
+
   /** Records or updates the card for a feedback report the user asked the agent to send. */
   const dispatchFeedbackRequestRecord = Effect.fn("orchestrationV2.dispatch.feedbackRequestRecord")(
     function* (
@@ -19285,6 +19416,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "feedback_request.record":
         yield* dispatchFeedbackRequestRecord(command, events);
+        break;
+      case "thread.attention.notify":
+        yield* dispatchAttentionNotify(command, events);
         break;
       case "handoff_request.record":
         yield* dispatchHandoffRequestRecord(command, events);
