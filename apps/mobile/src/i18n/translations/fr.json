@@ -13191,13 +13191,13 @@
   "fcbb0fb807f28ffe": "Afficher le compte du fournisseur",
   "ee1504893044fff8": "Agrandir le fil",
   "97ef817cf428fd96": "Fermer le fil",
-  "d6b473a058bd2034": [
+  "0e63048a89845838": [
     [
       "count",
       "plural",
       {
-        "one": [["count"], " fil en cours"],
-        "other": [["count"], " fils en cours"]
+        "one": [["count"], " agent en cours"],
+        "other": [["count"], " agents en cours"]
       }
     ]
   ],

@@ -14191,15 +14191,15 @@
   "fcbb0fb807f28ffe": "Pokaż konto dostawcy",
   "ee1504893044fff8": "Maksymalizuj wątek",
   "97ef817cf428fd96": "Zamknij wątek",
-  "d6b473a058bd2034": [
+  "0e63048a89845838": [
     [
       "count",
       "plural",
       {
-        "few": [["count"], " działające wątki"],
-        "many": [["count"], " działających wątków"],
-        "one": [["count"], " działający wątek"],
-        "other": [["count"], " działających wątków"]
+        "few": [["count"], " działające agenty"],
+        "many": [["count"], " działających agentów"],
+        "one": [["count"], " działający agent"],
+        "other": [["count"], " działających agentów"]
       }
     ]
   ],

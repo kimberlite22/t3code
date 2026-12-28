@@ -1393,10 +1393,35 @@ describe("sidebar thread card layout", () => {
       pendingBackgroundTasks: [],
     });
 
+    const waitingOnCommand = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("thread-waiting-command"),
+      projectId: proj.id,
+      title: "Waiting on command thread",
+      runtime: {
+        status: "idle",
+        activeRunId: null,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "codex",
+        lastError: null,
+        updatedAt: "2026-06-20T00:05:00.000Z",
+      },
+      latestRun: {
+        runId: RunId.make("run-waiting"),
+        status: "completed",
+        requestedAt: "2026-06-20T00:00:00.000Z",
+        startedAt: "2026-06-20T00:00:00.000Z",
+        completedAt: "2026-06-20T00:01:00.000Z",
+        assistantMessageId: null,
+      },
+      pendingBackgroundTasks: [{ taskId: "cmd-1", kind: "command", awaited: true }],
+    });
+
     vi.mocked(useProjects).mockReturnValue([proj]);
     vi.mocked(useQuietThreadShells).mockReturnValue([
       workingWithSubagents,
       workingWithoutSubagents,
+      waitingOnCommand,
     ]);
     vi.mocked(useThreadRouteTarget).mockReturnValue(null);
     vi.mocked(useHandleNewThread).mockReturnValue({
@@ -1417,7 +1442,8 @@ describe("sidebar thread card layout", () => {
       </SidebarProvider>,
     );
 
-    const workingToggle = screen.getByRole("button", { name: /^Working\s*2$/ });
+    // 1 working parent + 4 running subagents + 1 solo working parent + 0 idle waiting thread = 6
+    const workingToggle = screen.getByRole("button", { name: /^Working\s*6$/ });
     if (workingToggle.element().getAttribute("aria-expanded") !== "true") {
       await userEvent.click(workingToggle);
     }

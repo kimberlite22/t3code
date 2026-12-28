@@ -485,8 +485,8 @@ const SHELF_COPY = {
       msg`${plural(
         { count },
         {
-          one: part`${{ count }} working thread`,
-          other: part`${{ count }} working threads`,
+          one: part`${{ count }} working agent`,
+          other: part`${{ count }} working agents`,
         },
       )}`,
     collapse: msg("Collapses the working threads."),
@@ -2237,7 +2237,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           earlier: providerStack.slice(0, -1),
         }
       : null,
-    subagents: thread.runningSubagentCount ?? 0,
+    subagents: thread.workingSubagentCount ?? thread.runningSubagentCount ?? 0,
     timeLabel,
     metrics,
     tone: {

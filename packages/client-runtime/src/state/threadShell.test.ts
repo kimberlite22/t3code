@@ -7,6 +7,7 @@ import {
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadFamily,
   type OrchestrationV2ThreadShell,
+  type SwarmSummary,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -19,9 +20,9 @@ import type { EnvironmentShellState } from "./shell.ts";
 import { v2Now, v2ShellSnapshot, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import { presentThreadShell } from "./models.ts";
 import { applyShellStreamEvent } from "./shellReducer.ts";
-import { NO_SWARM_PEERS, type SwarmPeerParents } from "./swarms.ts";
+import { NO_SWARMS, NO_SWARM_PEERS, type SwarmPeerParents } from "./swarms.ts";
 import { canSnooze, effectiveSnoozed } from "./threadSettled.ts";
-import { isThreadWorking } from "./threadInbox.ts";
+import { countThreadWorkingAgents, isThreadWorking } from "./threadInbox.ts";
 import { filterVisibleThreadListThreads } from "./threadList.ts";
 import { resolveThreadListStatus } from "./threadStatus.ts";
 import {
@@ -57,6 +58,9 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
   const swarmPeersAtom = Atom.family((_environmentId: EnvironmentId) =>
     Atom.make<SwarmPeerParents>(NO_SWARM_PEERS),
   );
+  const swarmListAtom = Atom.family((_environmentId: EnvironmentId) =>
+    Atom.make<ReadonlyArray<SwarmSummary>>(NO_SWARMS),
+  );
   const catalogValueAtom = Atom.make({
     isReady: true,
     entries: new Map(
@@ -84,6 +88,7 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
     threadFamilyAtom,
     threadGroupsEnabledAtom,
     swarmPeersAtom,
+    swarmListAtom,
     threads: createEnvironmentThreadShellAtoms({
       catalogValueAtom,
       snapshotAtom,
@@ -93,6 +98,7 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
       hiddenThreadTagsAtom: () => Atom.make(null),
       threadGroupsEnabledAtom,
       swarmPeersAtom,
+      swarmListAtom,
     }),
   };
 }
@@ -1593,6 +1599,144 @@ describe("runningSubagentCount", () => {
 
     disposeQuiet();
     disposeLive();
+    registry.dispose();
+  });
+
+  it("reconciles workingSubagentCount for swarm workers, nested subagents, and idle delegated children", () => {
+    const { registry, snapshotAtom, swarmListAtom, threads } = makeHarness();
+    const coordinatorId = ThreadId.make("thread-coordinator");
+    const coordinator: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      id: coordinatorId,
+      status: "completed",
+      activeRunId: null,
+      activityRunStatus: null,
+      pendingBackgroundTasks: [],
+      runningSubagentCount: 0,
+    };
+    const swarmWorker = (id: string, working: boolean): OrchestrationV2ThreadShell => ({
+      ...v2ThreadShell,
+      id: ThreadId.make(id),
+      lineage: { ...v2ThreadShell.lineage, parentThreadId: coordinatorId, swarmPeer: true },
+      status: working ? "running" : "completed",
+      activeRunId: working ? RunId.make(`run-${id}`) : null,
+      activityRunStatus: working ? "running" : null,
+      pendingBackgroundTasks: [],
+    });
+    const delegatedChild = (
+      id: string,
+      opts: {
+        working?: boolean;
+        waitingOnCommand?: boolean;
+        runningSubagentCount?: number;
+      },
+    ): OrchestrationV2ThreadShell => ({
+      ...v2ThreadShell,
+      id: ThreadId.make(id),
+      creationSource: "mcp",
+      lineage: {
+        ...v2ThreadShell.lineage,
+        parentThreadId: coordinatorId,
+        relationshipToParent: "subagent",
+      },
+      status: opts.working ? "running" : "completed",
+      activeRunId: opts.working ? RunId.make(`run-${id}`) : null,
+      activityRunStatus: opts.working ? "running" : null,
+      pendingBackgroundTasks: opts.waitingOnCommand
+        ? [{ taskId: `cmd-${id}`, kind: "command", awaited: true }]
+        : (opts.runningSubagentCount ?? 0) > 0
+          ? [{ taskId: `sub-${id}`, kind: "subagent" }]
+          : [],
+      ...(opts.runningSubagentCount === undefined
+        ? {}
+        : { runningSubagentCount: opts.runningSubagentCount }),
+    });
+
+    const ref = { environmentId, threadId: coordinatorId };
+    const disposeQuiet = registry.mount(threads.quietThreadShellAtom(ref));
+
+    // 2 working local swarm peers + 1 idle local swarm peer => 2 working agents
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        coordinator,
+        swarmWorker("peer-a", true),
+        swarmWorker("peer-b", true),
+        swarmWorker("peer-idle", false),
+      ],
+    });
+    expect(countThreadWorkingAgents(registry.get(threads.quietThreadShellAtom(ref))!)).toBe(2);
+
+    // Active swarm with 1 local working peer (deduped with shell above), 2 remote working peers on an
+    // unconnected environment, and 1 waiting remote peer => 2 local + 2 remote = 4 working agents.
+    const unlinkedEnvId = EnvironmentId.make("environment-unlinked");
+    registry.set(swarmListAtom(environmentId), [
+      {
+        swarmId: "swarm-1",
+        projectId: v2ThreadShell.projectId,
+        coordinatorThreadId: coordinatorId,
+        title: "Swarm",
+        baseBranch: "main",
+        baseCommit: "abc1234",
+        status: "active",
+        createdAt: "2026-06-01T00:00:00.000Z",
+        settledAt: null,
+        stallTimeoutSeconds: 600,
+        peers: [
+          {
+            name: "peer-a",
+            threadId: ThreadId.make("peer-a"),
+            environmentId,
+            state: "working",
+          },
+          {
+            name: "remote-1",
+            threadId: ThreadId.make("remote-1"),
+            environmentId: unlinkedEnvId,
+            state: "working",
+          },
+          {
+            name: "remote-2",
+            threadId: ThreadId.make("remote-2"),
+            environmentId: unlinkedEnvId,
+            state: "working",
+          },
+          {
+            name: "remote-idle",
+            threadId: ThreadId.make("remote-idle"),
+            environmentId: unlinkedEnvId,
+            state: "waiting",
+          },
+        ],
+      },
+    ]);
+    expect(countThreadWorkingAgents(registry.get(threads.quietThreadShellAtom(ref))!)).toBe(4);
+    expect(registry.get(threads.quietThreadShellAtom(ref))?.remoteWorking).toBe(true);
+    registry.set(swarmListAtom(environmentId), NO_SWARMS);
+
+    // 1 delegated child idle waiting on 3 grandchildren + 1 delegated child idle waiting on command
+    // Server reports runningSubagentCount: 2 (both tasks still open), reconciled to 3 + 0 = 3;
+    // then when the grandchildren finish, reconciled to 0 even while the waiting-on-command task stays open.
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        { ...coordinator, runningSubagentCount: 2 },
+        delegatedChild("child-nested", { runningSubagentCount: 3 }),
+        delegatedChild("child-cmd", { waitingOnCommand: true }),
+      ],
+    });
+    expect(countThreadWorkingAgents(registry.get(threads.quietThreadShellAtom(ref))!)).toBe(3);
+
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        { ...coordinator, runningSubagentCount: 1 },
+        delegatedChild("child-cmd", { waitingOnCommand: true }),
+      ],
+    });
+    expect(countThreadWorkingAgents(registry.get(threads.quietThreadShellAtom(ref))!)).toBe(0);
+
+    disposeQuiet();
     registry.dispose();
   });
 });

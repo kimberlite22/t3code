@@ -131,6 +131,63 @@ describe("buildThreadListItems", () => {
     );
   });
 
+  it("shows workingAgentCount on the Working shelf header while keeping the shelf visible at 0", () => {
+    const runningRuntime = {
+      status: "running" as const,
+      activeRunId: null,
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      providerName: "Codex",
+      lastError: null,
+      updatedAt: NOW,
+    };
+    const waitingOnly = {
+      ...working!,
+      id: ThreadId.make("waiting-only"),
+      runtime: { ...runningRuntime, status: "idle" as const },
+      runningSubagentCount: 0,
+    };
+    const layoutWaiting = buildThreadListItems({
+      threads: [waitingOnly],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      workingShelfEnabled: true,
+      workingShelfExpanded: false,
+    });
+    expect(layoutWaiting.workingCount).toBe(1);
+    expect(layoutWaiting.workingAgentCount).toBe(0);
+    expect(layoutWaiting.workingShelfHeaderIndex).toBe(0);
+    const waitingRows = buildThreadListRowItems({
+      ...layoutWaiting,
+      pendingTasks: [],
+      workingShelfExpanded: false,
+    });
+    expect(waitingRows[0]).toMatchObject({ type: "list-working-shelf", count: 0 });
+
+    const withSubagents = {
+      ...working!,
+      id: ThreadId.make("working-subagents"),
+      runtime: runningRuntime,
+      runningSubagentCount: 3,
+    };
+    const layoutActive = buildThreadListItems({
+      threads: [waitingOnly, withSubagents],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      workingShelfEnabled: true,
+      workingShelfExpanded: false,
+    });
+    expect(layoutActive.workingCount).toBe(2);
+    expect(layoutActive.workingAgentCount).toBe(4);
+    const activeRows = buildThreadListRowItems({
+      ...layoutActive,
+      pendingTasks: [],
+      workingShelfExpanded: false,
+    });
+    expect(activeRows[0]).toMatchObject({ type: "list-working-shelf", count: 4 });
+  });
+
   it("lays out collapsible group headings and shares snooze wake labels", () => {
     const groupA = { id: "group-a", name: "Alpha" };
     const icon = { kind: "lucide", name: "bug", color: "red" } as const;

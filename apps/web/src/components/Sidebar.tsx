@@ -635,6 +635,7 @@ function useSidebarThreads(input: {
   );
   const {
     settledCount,
+    workingAgentCount,
     hiddenSettledCount,
     renderedSettledThreads,
     visibleSnoozedThreads,
@@ -702,6 +703,7 @@ function useSidebarThreads(input: {
           ],
     settledVisibleCount,
     settledCount,
+    workingAgentCount,
     olderSettledShelf,
     olderSettledFailed,
     hiddenSettledCount,
@@ -1481,6 +1483,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     searchableThreads,
     settledVisibleCount,
     settledCount,
+    workingAgentCount,
     olderSettledShelf,
     olderSettledFailed,
     hiddenSettledCount,
@@ -4519,7 +4522,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               marker="working-header"
                               className="mt-auto"
                               label={gt({ context: "sidebar section" })`Working`}
-                              count={workingThreads.length}
+                              count={workingAgentCount}
                               toggle={{
                                 expanded: workingShelfExpanded,
                                 onToggle: toggleWorkingShelf,

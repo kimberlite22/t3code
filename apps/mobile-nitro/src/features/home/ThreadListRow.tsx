@@ -904,7 +904,7 @@ export function threadCardLines(props: ThreadCardProps, theme: Theme, m: Message
         environmentLabel: context.environmentLabel,
         environmentMachine: context.machine,
         agents: provider,
-        subagents: thread.runningSubagentCount ?? 0,
+        subagents: thread.workingSubagentCount ?? thread.runningSubagentCount ?? 0,
         timeLabel: props.timeLabel,
       }}
       status={

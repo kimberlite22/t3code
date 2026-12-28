@@ -12925,13 +12925,13 @@
   "fcbb0fb807f28ffe": "Show provider account",
   "ee1504893044fff8": "Maximize thread",
   "97ef817cf428fd96": "Close thread",
-  "d6b473a058bd2034": [
+  "0e63048a89845838": [
     [
       "count",
       "plural",
       {
-        "one": [["count"], " working thread"],
-        "other": [["count"], " working threads"]
+        "one": [["count"], " working agent"],
+        "other": [["count"], " working agents"]
       }
     ]
   ],

@@ -350,6 +350,7 @@ export interface ThreadListLayout {
   /** The settled rows the shelf may list, before its visible limit. */
   readonly listedSettledThreads: ReadonlyArray<EnvironmentThreadShell>;
   readonly workingCount: number;
+  readonly workingAgentCount: number;
   readonly workingShelfHeaderIndex: number | null;
   readonly snoozedCount: number;
   readonly snoozedShelfHeaderIndex: number | null;
@@ -530,6 +531,7 @@ export function buildThreadListRowItems(input: {
   readonly pendingTasks: ReadonlyArray<PendingNewTask>;
   readonly projectFolders?: ThreadListLayout["projectFolders"];
   readonly workingCount?: number;
+  readonly workingAgentCount?: number;
   readonly workingShelfExpanded?: boolean;
   readonly workingShelfHeaderIndex?: number | null;
   readonly snoozedCount?: number;
@@ -605,6 +607,7 @@ export function buildThreadListRowItems(input: {
     showTrailingDivider: false,
   }));
   const workingCount = input.workingCount ?? 0;
+  const workingAgentCount = input.workingAgentCount ?? workingCount;
   const workingShelfHeaderIndex = input.workingShelfHeaderIndex ?? null;
   const snoozedCount = input.snoozedCount ?? 0;
   const snoozedShelfHeaderIndex = input.snoozedShelfHeaderIndex ?? null;
@@ -643,7 +646,7 @@ export function buildThreadListRowItems(input: {
     result.push({
       type: "list-working-shelf",
       key: "list-working-shelf",
-      count: workingCount,
+      count: workingAgentCount,
       expanded: input.workingShelfExpanded === true,
       disabled: shelfDisabled,
     });
@@ -789,6 +792,7 @@ export function buildThreadListItems(input: {
       hiddenSettledCount: 0,
       listedSettledThreads: [],
       workingCount: 0,
+      workingAgentCount: 0,
       workingShelfHeaderIndex: null,
       snoozedCount: 0,
       snoozedShelfHeaderIndex: null,
@@ -912,6 +916,7 @@ export function buildThreadListItems(input: {
     hiddenSettledCount: shelves.hiddenSettledCount,
     listedSettledThreads: shelves.listedSettledThreads,
     workingCount: shelves.workingCount,
+    workingAgentCount: shelves.workingAgentCount,
     workingShelfHeaderIndex,
     snoozedCount: shelves.snoozedCount,
     snoozedShelfHeaderIndex,
