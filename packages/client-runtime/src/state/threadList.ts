@@ -6,9 +6,11 @@ import { threadKey as threadEntityKey } from "./entities.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import type { OlderSettledScope } from "./olderSettledThreads.ts";
 import {
+  countWorkingAgents,
   isThreadWorking,
   sortInboxThreadsByReturn,
   sortWorkingThreadsBySend,
+  type WorkingAgentCountInput,
 } from "./threadInbox.ts";
 import {
   threadSearchMatchKey,
@@ -348,13 +350,14 @@ export interface DerivedThreadListShelves<T> {
   readonly visibleSnoozedThreads: readonly T[];
   readonly visibleWorkingThreads: readonly T[];
   readonly workingCount: number;
+  readonly workingAgentCount: number;
   readonly snoozedCount: number;
   readonly settledCount: number;
   readonly hiddenSettledCount: number;
 }
 
 export function deriveThreadListShelves<
-  T extends Pick<EnvironmentThreadShell, "environmentId" | "id" | "group">,
+  T extends Pick<EnvironmentThreadShell, "environmentId" | "id" | "group"> & WorkingAgentCountInput,
 >(input: DeriveThreadListShelvesInput<T>): DerivedThreadListShelves<T> {
   const listedSettledThreads =
     input.isListedSettled === undefined
@@ -402,6 +405,7 @@ export function deriveThreadListShelves<
     visibleSnoozedThreads,
     visibleWorkingThreads,
     workingCount: input.workingThreads.length,
+    workingAgentCount: countWorkingAgents(input.workingThreads),
     snoozedCount: input.snoozedThreads.length,
     settledCount,
     hiddenSettledCount: Math.max(0, settledCount - visibleSettledThreads.length),

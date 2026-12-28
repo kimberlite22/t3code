@@ -2,6 +2,7 @@ import { EnvironmentId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/con
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  countWorkingAgents,
   createInboxReturnTracker,
   isThreadWorking,
   sortInboxThreadsByReturn,
@@ -261,5 +262,67 @@ describe("resolveThreadListStatus", () => {
         runtime: { ...runtime, status: "idle" as const, lastError: "persisted" },
       }),
     ).toBe("waiting");
+  });
+});
+
+describe("countWorkingAgents", () => {
+  const base = {
+    ...thread("base", false),
+    blockedOnThreadWait: false,
+    remoteWorking: false,
+    runningSubagentCount: 0,
+  };
+  const running = thread("running", true).runtime!;
+  const parkedIdle = { ...running, status: "idle" as const };
+
+  it("counts every actively working agent and working subagent while excluding idle and waiting agents", () => {
+    const soloWorking = { ...base, runtime: running };
+    const workingWithSubagents = { ...base, runtime: running, runningSubagentCount: 4 };
+    const waitingOnSubagents = { ...base, runtime: parkedIdle, runningSubagentCount: 2 };
+    const waitingOnCommand = { ...base, runtime: parkedIdle, runningSubagentCount: 0 };
+    const blockedOnWait = {
+      ...base,
+      runtime: running,
+      blockedOnThreadWait: true,
+      runningSubagentCount: 1,
+    };
+    const graceCompleted = {
+      ...base,
+      runtime: { ...running, status: "completed" as const },
+      runningSubagentCount: 0,
+    };
+    const reconciledSwarm = {
+      ...base,
+      runtime: null,
+      remoteWorking: true,
+      workingSubagentCount: 3,
+    };
+    const reconciledIdleChild = {
+      ...base,
+      runtime: parkedIdle,
+      runningSubagentCount: 1,
+      workingSubagentCount: 0,
+    };
+
+    expect(countWorkingAgents([soloWorking])).toBe(1);
+    expect(countWorkingAgents([workingWithSubagents])).toBe(5);
+    expect(countWorkingAgents([waitingOnSubagents])).toBe(2);
+    expect(countWorkingAgents([waitingOnCommand])).toBe(0);
+    expect(countWorkingAgents([blockedOnWait])).toBe(1);
+    expect(countWorkingAgents([graceCompleted])).toBe(0);
+    expect(countWorkingAgents([reconciledSwarm])).toBe(3);
+    expect(countWorkingAgents([reconciledIdleChild])).toBe(0);
+    expect(
+      countWorkingAgents([
+        soloWorking,
+        workingWithSubagents,
+        waitingOnSubagents,
+        waitingOnCommand,
+        blockedOnWait,
+        graceCompleted,
+        reconciledSwarm,
+        reconciledIdleChild,
+      ]),
+    ).toBe(12);
   });
 });

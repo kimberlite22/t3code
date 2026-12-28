@@ -1320,11 +1320,54 @@ describe("Working section beta", () => {
       "finished-early",
     ]);
     expect(layout.workingCount).toBe(1);
+    expect(layout.workingAgentCount).toBe(1);
     expect(layout.workingShelfHeaderIndex).toBe(4);
 
     const off = build({ workingShelfEnabled: false });
     expect(ids(off)).toContain("working");
     expect(off.workingCount).toBe(0);
+    expect(off.workingAgentCount).toBe(0);
+
+    const withSubagentsAndWaiting = build({
+      threads: [
+        makeThread({
+          id: ThreadId.make("working-subagents"),
+          title: "Working with subagents",
+          createdAt: "2026-06-01T10:00:00.000Z",
+          runtime: {
+            status: "running",
+            activeRunId: null,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            providerName: "Codex",
+            lastError: null,
+            updatedAt: NOW,
+          },
+          runningSubagentCount: 2,
+        }),
+        makeThread({
+          id: ThreadId.make("waiting-command"),
+          title: "Waiting on command",
+          createdAt: "2026-06-01T09:00:00.000Z",
+          runtime: {
+            status: "idle",
+            activeRunId: null,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            providerName: "Codex",
+            lastError: null,
+            updatedAt: NOW,
+          },
+          runningSubagentCount: 0,
+        }),
+      ],
+    });
+    expect(withSubagentsAndWaiting.workingCount).toBe(2);
+    expect(withSubagentsAndWaiting.workingAgentCount).toBe(3);
+    const rows = buildThreadListRowItems({
+      ...withSubagentsAndWaiting,
+      pendingTasks: [],
+      workingShelfExpanded: false,
+    });
+    expect(rows[0]).toMatchObject({ type: "list-working-shelf", count: 3 });
   });
 });
 

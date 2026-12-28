@@ -121,6 +121,7 @@ export function createSwarmAtoms(input: {
   });
 
   return {
+    swarmListAtom: input.swarmListAtom,
     swarmPeersAtom,
     /** The swarms a thread coordinates, newest first. */
     coordinatedSwarmsAtom: (ref: ScopedThreadRef) => coordinatedSwarmsAtomFamily(threadKey(ref)),

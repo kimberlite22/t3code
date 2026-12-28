@@ -13188,13 +13188,13 @@
   "fcbb0fb807f28ffe": "Anbieterkonto anzeigen",
   "ee1504893044fff8": "Thread maximieren",
   "97ef817cf428fd96": "Thread schließen",
-  "d6b473a058bd2034": [
+  "0e63048a89845838": [
     [
       "count",
       "plural",
       {
-        "one": [["count"], " laufender Thread"],
-        "other": [["count"], " laufende Threads"]
+        "one": [["count"], " laufender Agent"],
+        "other": [["count"], " laufende Agenten"]
       }
     ]
   ],

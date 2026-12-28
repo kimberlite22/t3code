@@ -7,6 +7,7 @@ import type {
   ProjectId,
   ScopedProjectRef,
   ScopedThreadRef,
+  SwarmSummary,
   ThreadId,
 } from "@t3tools/contracts";
 import {
@@ -34,7 +35,7 @@ import { hiddenThreadKeys, NO_HIDDEN_THREADS } from "./threadTagFilter.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import type { EnvironmentShellState } from "./shell.ts";
-import { NO_SWARM_PEERS, type SwarmPeerParents } from "./swarms.ts";
+import { NO_SWARMS, NO_SWARM_PEERS, type SwarmPeerParents } from "./swarms.ts";
 import {
   arrayElementsEqual,
   parseProjectRefCollectionKey,
@@ -405,7 +406,37 @@ function sameQuietThreadShell(
     previous.connectionPhase === next.connectionPhase &&
     previous.pendingSubagentRequest === next.pendingSubagentRequest &&
     previous.remoteWorking === next.remoteWorking &&
+    previous.workingSubagentCount === next.workingSubagentCount &&
     sameQuietThread(previous.source, next.source, threadRuntimeIsActive(next.runtime))
+  );
+}
+
+function shellRunningSubagentCount(thread: OrchestrationV2ThreadShell): number {
+  return (
+    thread.runningSubagentCount ??
+    (thread.pendingBackgroundTasks ?? []).filter((task) => task.kind === "subagent").length
+  );
+}
+
+function isRawShellOwnAgentWorking(thread: OrchestrationV2ThreadShell): boolean {
+  if (
+    thread.pendingRuntimeRequest !== null &&
+    thread.pendingRuntimeRequest.kind !== "auth_refresh"
+  ) {
+    return false;
+  }
+  if (backgroundWorkNeedsUserAction(thread.pendingBackgroundTasks ?? [])) {
+    return false;
+  }
+  return delegatedChildIsWorking(thread);
+}
+
+function isAppOwnedChildHoldingParentSlot(thread: OrchestrationV2ThreadShell): boolean {
+  const runtime = shellRuntime(thread);
+  return (
+    threadRuntimeIsActive(runtime) ||
+    runtime?.status === "idle" ||
+    shellRunningSubagentCount(thread) > 0
   );
 }
 
@@ -558,6 +589,11 @@ export function createEnvironmentThreadShellAtoms(input: {
    * leaves this out, and they stay in its lists.
    */
   readonly swarmPeersAtom?: (environmentId: EnvironmentId) => Atom.Atom<SwarmPeerParents>;
+  /**
+   * Active and recent swarms per environment (`createSwarmAtoms`), used to include working
+   * swarm peers whose own environment is not directly connected to this client.
+   */
+  readonly swarmListAtom?: (environmentId: EnvironmentId) => Atom.Atom<ReadonlyArray<SwarmSummary>>;
 }) {
   // Point reads and aggregate lists share values without keeping an atom alive
   // for every listed thread. Replaced source objects can be collected.
@@ -571,6 +607,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     subagentRequests: ReadonlyMap<ThreadId, PendingSubagentRequest>,
     connectionPhase: EnvironmentConnectionPhase | undefined,
     remoteWork?: ReadonlySet<string>,
+    workingSubagents?: ReadonlyMap<string, number>,
   ) => {
     let byEnvironment = scopedThreads.get(thread);
     if (byEnvironment === undefined) {
@@ -578,11 +615,18 @@ export function createEnvironmentThreadShellAtoms(input: {
       scopedThreads.set(thread, byEnvironment);
     }
     const request = subagentRequests.get(thread.id) ?? null;
-    const remote =
-      remoteWork !== undefined &&
-      remoteWork.size > 0 &&
-      remoteWork.has(threadKey({ environmentId, threadId: thread.id }));
-    const key = `${environmentId}:${request ?? ""}:${remote}`;
+    const lookupKey =
+      (remoteWork !== undefined && remoteWork.size > 0) ||
+      (workingSubagents !== undefined && workingSubagents.size > 0)
+        ? threadKey({ environmentId, threadId: thread.id })
+        : undefined;
+    const remote = lookupKey !== undefined && remoteWork?.has(lookupKey) === true;
+    const workingSubagentCount =
+      lookupKey === undefined ? undefined : workingSubagents?.get(lookupKey);
+    const key =
+      workingSubagentCount === undefined
+        ? `${environmentId}:${request ?? ""}:${remote}`
+        : `${environmentId}:${request ?? ""}:${remote}:${workingSubagentCount}`;
     let value = byEnvironment.get(key);
     if (value === undefined) {
       const shell = presentThreadShell(environmentId, thread, request);
@@ -591,7 +635,11 @@ export function createEnvironmentThreadShellAtoms(input: {
         threadRuntimeIsActive(shell.runtime) ||
         shell.runtime?.status === "idle" ||
         shell.runtime?.status === "failed";
-      value = { ...shell, remoteWorking: remote && !ownState };
+      value = {
+        ...shell,
+        remoteWorking: remote && !ownState,
+        ...(workingSubagentCount === undefined ? {} : { workingSubagentCount }),
+      };
       byEnvironment.set(key, value);
     }
     // A reconnect flips the phase of every environment at once. Idle rows keep their
@@ -608,6 +656,8 @@ export function createEnvironmentThreadShellAtoms(input: {
 
   const noSwarmPeersAtom = Atom.make(NO_SWARM_PEERS);
   const swarmPeersAtom = input.swarmPeersAtom ?? (() => noSwarmPeersAtom);
+  const noSwarmsAtom = Atom.make(NO_SWARMS);
+  const swarmListAtom = input.swarmListAtom ?? (() => noSwarmsAtom);
 
   // One copy for each thread, so rows keep their identity between snapshots.
   const ungrouped = new WeakMap<OrchestrationV2ThreadShell, OrchestrationV2ThreadShell>();
@@ -657,9 +707,12 @@ export function createEnvironmentThreadShellAtoms(input: {
   let previousRemoteWork: ReadonlySet<string> = EMPTY_REMOTE_WORK;
   const remoteWorkAtom = Atom.make((get) => {
     let next: Set<string> | undefined;
-    for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
+    const seenConnectedThreads = new Set<string>();
+    const enabled = Array.from(enabledEnvironmentIds(get(input.catalogValueAtom)));
+    for (const environmentId of enabled) {
       if (get(input.connectionPhaseAtom(environmentId)) !== "connected") continue;
       for (const thread of get(environmentThreadsAtom(environmentId))) {
+        seenConnectedThreads.add(threadKey({ environmentId, threadId: thread.id }));
         const localCoordinatorId = localSwarmCoordinatorId(thread);
         const parent =
           thread.delegatedFrom ??
@@ -669,6 +722,18 @@ export function createEnvironmentThreadShellAtoms(input: {
         if (parent && thread.archivedAt === null && delegatedChildIsWorking(thread)) {
           next ??= new Set();
           next.add(threadKey(parent));
+        }
+      }
+    }
+    for (const owner of enabled) {
+      for (const swarm of get(swarmListAtom(owner))) {
+        if (swarm.status !== "active") continue;
+        for (const peer of swarm.peers) {
+          if (peer.state !== "working") continue;
+          const peerKey = threadKey({ environmentId: peer.environmentId, threadId: peer.threadId });
+          if (seenConnectedThreads.has(peerKey)) continue;
+          next ??= new Set();
+          next.add(threadKey({ environmentId: owner, threadId: swarm.coordinatorThreadId }));
         }
       }
     }
@@ -689,6 +754,162 @@ export function createEnvironmentThreadShellAtoms(input: {
     previousRemoteWork = next;
     return next;
   }).pipe(Atom.withLabel("environment-remote-work"));
+
+  // Reconciles each parent's working subagent count against visible child shells so
+  // swarm workers, side chats, nested subagents, and idle/waiting children stay accurate.
+  const EMPTY_WORKING_SUBAGENTS: ReadonlyMap<string, number> = new Map();
+  let previousWorkingSubagents: ReadonlyMap<string, number> = EMPTY_WORKING_SUBAGENTS;
+  const workingSubagentsByParentAtom = Atom.make((get) => {
+    type ChildEntry = {
+      readonly environmentId: EnvironmentId;
+      readonly thread: OrchestrationV2ThreadShell;
+      readonly kind: "app_owned" | "provider_native" | "uncounted";
+    };
+    const childrenByParent = new Map<string, ChildEntry[]>();
+    const seenChildKeys = new Set<string>();
+    const addChild = (parent: ScopedThreadRef, entry: ChildEntry) => {
+      seenChildKeys.add(
+        threadKey({ environmentId: entry.environmentId, threadId: entry.thread.id }),
+      );
+      const parentKey = threadKey(parent);
+      const list = childrenByParent.get(parentKey);
+      if (list) list.push(entry);
+      else childrenByParent.set(parentKey, [entry]);
+    };
+    const enabled = Array.from(enabledEnvironmentIds(get(input.catalogValueAtom)));
+    for (const environmentId of enabled) {
+      const connected = get(input.connectionPhaseAtom(environmentId)) === "connected";
+      const swarmPeers = get(swarmPeersAtom(environmentId));
+      for (const thread of get(environmentThreadsAtom(environmentId))) {
+        if (thread.archivedAt !== null) continue;
+        const parentId = thread.lineage.parentThreadId;
+        if (
+          parentId !== null &&
+          parentId !== thread.id &&
+          (thread.lineage.swarmPeer === true ||
+            thread.lineage.sideChat === true ||
+            thread.lineage.relationshipToParent === "subagent")
+        ) {
+          addChild(
+            { environmentId, threadId: parentId },
+            {
+              environmentId,
+              thread,
+              kind:
+                thread.lineage.swarmPeer === true || thread.lineage.sideChat === true
+                  ? "uncounted"
+                  : isProviderNativeSubagentThread(thread)
+                    ? "provider_native"
+                    : "app_owned",
+            },
+          );
+        } else if (thread.delegatedFrom !== undefined) {
+          if (thread.delegatedFrom.environmentId !== environmentId && !connected) continue;
+          const isSwarm = thread.lineage.swarmPeer === true || swarmPeers.has(thread.id);
+          addChild(thread.delegatedFrom, {
+            environmentId,
+            thread,
+            kind: isSwarm ? "uncounted" : "app_owned",
+          });
+        }
+      }
+    }
+    const unseenSwarmWorking = new Map<string, number>();
+    for (const owner of enabled) {
+      for (const swarm of get(swarmListAtom(owner))) {
+        if (swarm.status !== "active") continue;
+        let workingPeers = 0;
+        for (const peer of swarm.peers) {
+          if (peer.state !== "working") continue;
+          const peerKey = threadKey({ environmentId: peer.environmentId, threadId: peer.threadId });
+          if (seenChildKeys.has(peerKey)) continue;
+          workingPeers += 1;
+        }
+        if (workingPeers > 0) {
+          const coordinatorKey = threadKey({
+            environmentId: owner,
+            threadId: swarm.coordinatorThreadId,
+          });
+          unseenSwarmWorking.set(
+            coordinatorKey,
+            (unseenSwarmWorking.get(coordinatorKey) ?? 0) + workingPeers,
+          );
+        }
+      }
+    }
+    if (childrenByParent.size === 0 && unseenSwarmWorking.size === 0) {
+      previousWorkingSubagents = EMPTY_WORKING_SUBAGENTS;
+      return previousWorkingSubagents;
+    }
+    const memo = new Map<string, number>();
+    const visiting = new Set<string>();
+    const subagentsWorkingUnder = (
+      environmentId: EnvironmentId,
+      thread: OrchestrationV2ThreadShell,
+    ): number => {
+      const key = threadKey({ environmentId, threadId: thread.id });
+      const cached = memo.get(key);
+      if (cached !== undefined) return cached;
+      const reported = shellRunningSubagentCount(thread);
+      const children = childrenByParent.get(key);
+      const unseenSwarm = unseenSwarmWorking.get(key) ?? 0;
+      if ((children === undefined && unseenSwarm === 0) || visiting.has(key)) {
+        memo.set(key, reported);
+        return reported;
+      }
+      visiting.add(key);
+      let extraUncounted = unseenSwarm;
+      let appOwnedSlots = 0;
+      let appOwnedWorking = 0;
+      for (const child of children ?? []) {
+        const childSubagents = subagentsWorkingUnder(child.environmentId, child.thread);
+        const childOwn = isRawShellOwnAgentWorking(child.thread) ? 1 : 0;
+        const childTotal = childOwn + childSubagents;
+        if (child.kind === "uncounted") {
+          extraUncounted += childTotal;
+        } else if (child.kind === "provider_native") {
+          extraUncounted += childSubagents;
+        } else if (childTotal > 0 || isAppOwnedChildHoldingParentSlot(child.thread)) {
+          appOwnedSlots += 1;
+          appOwnedWorking += childTotal;
+        }
+      }
+      visiting.delete(key);
+      const total = Math.max(0, reported - appOwnedSlots) + appOwnedWorking + extraUncounted;
+      memo.set(key, total);
+      return total;
+    };
+    const parentKeys = new Set<string>([...childrenByParent.keys(), ...unseenSwarmWorking.keys()]);
+    let next: Map<string, number> | undefined;
+    for (const parentKey of parentKeys) {
+      const parentRef = parseThreadKey(parentKey);
+      const parentShell = get(environmentThreadIndexAtom(parentRef.environmentId)).get(
+        parentRef.threadId,
+      );
+      if (parentShell === undefined) continue;
+      const computed = subagentsWorkingUnder(parentRef.environmentId, parentShell);
+      if (computed !== shellRunningSubagentCount(parentShell)) {
+        next ??= new Map();
+        next.set(parentKey, computed);
+      }
+    }
+    if (next === undefined) {
+      previousWorkingSubagents = EMPTY_WORKING_SUBAGENTS;
+      return previousWorkingSubagents;
+    }
+    if (next.size === previousWorkingSubagents.size) {
+      let same = true;
+      for (const [key, count] of next) {
+        if (previousWorkingSubagents.get(key) !== count) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return previousWorkingSubagents;
+    }
+    previousWorkingSubagents = next;
+    return next;
+  }).pipe(Atom.withLabel("environment-working-subagents-by-parent"));
 
   const environmentThreadIndexAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get): ReadonlyMap<ThreadId, OrchestrationV2ThreadShell> => {
@@ -1002,6 +1223,7 @@ export function createEnvironmentThreadShellAtoms(input: {
             get(pendingSubagentRequestsAtom(ref.environmentId)),
             get(input.connectionPhaseAtom(ref.environmentId)),
             get(remoteWorkAtom),
+            get(workingSubagentsByParentAtom),
           );
     }).pipe(Atom.withLabel(`environment-thread-shell:${key}`));
   });
@@ -1171,6 +1393,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     return Atom.make((get) => {
       const next: EnvironmentThreadShell[] = [];
       const remote = get(remoteWorkAtom);
+      const workingSubagents = get(workingSubagentsByParentAtom);
       const seen = new Set<string>();
       for (const projectRef of projectRefs) {
         const refs =
@@ -1190,7 +1413,14 @@ export function createEnvironmentThreadShellAtoms(input: {
           const thread = threads.get(ref.threadId);
           if (thread !== undefined) {
             next.push(
-              scopedThread(ref.environmentId, thread, subagentRequests, connectionPhase, remote),
+              scopedThread(
+                ref.environmentId,
+                thread,
+                subagentRequests,
+                connectionPhase,
+                remote,
+                workingSubagents,
+              ),
             );
           }
         }
@@ -1219,11 +1449,21 @@ export function createEnvironmentThreadShellAtoms(input: {
   const threadShellsAtom = Atom.make((get): ReadonlyArray<EnvironmentThreadShell> => {
     const next: EnvironmentThreadShell[] = [];
     const remote = get(remoteWorkAtom);
+    const workingSubagents = get(workingSubagentsByParentAtom);
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
       const subagentRequests = get(pendingSubagentRequestsAtom(environmentId));
       const connectionPhase = get(input.connectionPhaseAtom(environmentId));
       for (const thread of get(environmentThreadsAtom(environmentId))) {
-        next.push(scopedThread(environmentId, thread, subagentRequests, connectionPhase, remote));
+        next.push(
+          scopedThread(
+            environmentId,
+            thread,
+            subagentRequests,
+            connectionPhase,
+            remote,
+            workingSubagents,
+          ),
+        );
       }
     }
     return next;
@@ -1383,6 +1623,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     const hidden = get(hiddenThreadKeysAtom);
     const liveDestinationCopies = get(movedCopyKeysAtom);
     const remote = get(remoteWorkAtom);
+    const workingSubagents = get(workingSubagentsByParentAtom);
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
       const subagentRequests = get(pendingSubagentRequestsAtom(environmentId));
       const connectionPhase = get(input.connectionPhaseAtom(environmentId));
@@ -1396,7 +1637,16 @@ export function createEnvironmentThreadShellAtoms(input: {
         ) {
           continue;
         }
-        next.push(scopedThread(environmentId, thread, subagentRequests, connectionPhase, remote));
+        next.push(
+          scopedThread(
+            environmentId,
+            thread,
+            subagentRequests,
+            connectionPhase,
+            remote,
+            workingSubagents,
+          ),
+        );
       }
     }
     const movedCopies = movedThreadCopyKeys(next);

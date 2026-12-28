@@ -993,6 +993,7 @@ function ChatsContent() {
         pendingTasks,
         projectFolders: layout.projectFolders,
         workingCount: layout.workingCount,
+        workingAgentCount: layout.workingAgentCount,
         workingShelfExpanded,
         workingShelfHeaderIndex: layout.workingShelfHeaderIndex,
         snoozedCount: layout.snoozedCount,

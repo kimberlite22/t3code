@@ -21,6 +21,20 @@ type WorkingThreadInput = Pick<
   | "remoteWorking"
 >;
 
+export type WorkingAgentCountInput = Pick<
+  EnvironmentThreadShell,
+  | "hasActionableProposedPlan"
+  | "hasPendingApprovals"
+  | "hasPendingUserInput"
+  | "interactionMode"
+  | "latestRun"
+  | "runtime"
+  | "blockedOnThreadWait"
+  | "remoteWorking"
+  | "runningSubagentCount"
+  | "workingSubagentCount"
+>;
+
 export function isThreadWorking(thread: WorkingThreadInput): boolean {
   if ((thread.pendingGuestMessageCount ?? 0) > 0) return false;
   return isThreadRunWorking(thread);
@@ -42,6 +56,44 @@ export function isThreadRunWorking(thread: WorkingThreadInput): boolean {
     run.status !== "waiting" &&
     thread.runtime?.activeRunId !== run.runId;
   return !(thread.interactionMode === "plan" && thread.hasActionableProposedPlan && runSettled);
+}
+
+/** Whether the thread's own agent is actively working (not idle, parked waiting, or awaiting user input). */
+function isThreadOwnAgentWorking(thread: WorkingAgentCountInput): boolean {
+  if (thread.hasPendingApprovals || thread.hasPendingUserInput) return false;
+  if (!threadRuntimeIsActive(thread.runtime)) return false;
+  if (thread.runtime?.status === "running" && thread.blockedOnThreadWait === true) return false;
+  const run = thread.latestRun;
+  const runSettled =
+    run !== null &&
+    run.status !== "preparing" &&
+    run.status !== "queued" &&
+    run.status !== "starting" &&
+    run.status !== "running" &&
+    run.status !== "waiting" &&
+    thread.runtime?.activeRunId !== run.runId;
+  return !(thread.interactionMode === "plan" && thread.hasActionableProposedPlan && runSettled);
+}
+
+/** Active agents currently working on a thread, including working subagents and excluding idle/waiting ones. */
+export function countThreadWorkingAgents(thread: WorkingAgentCountInput): number {
+  const own = isThreadOwnAgentWorking(thread) ? 1 : 0;
+  const subagents =
+    thread.workingSubagentCount ??
+    ((thread.runningSubagentCount ?? 0) > 0
+      ? (thread.runningSubagentCount ?? 0)
+      : thread.remoteWorking
+        ? 1
+        : 0);
+  return own + subagents;
+}
+
+export function countWorkingAgents(threads: readonly WorkingAgentCountInput[]): number {
+  let total = 0;
+  for (const thread of threads) {
+    total += countThreadWorkingAgents(thread);
+  }
+  return total;
 }
 
 /**
