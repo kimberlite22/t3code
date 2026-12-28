@@ -41,6 +41,11 @@ import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "..
 import { buildThreadRouteParams } from "../threadRoutes";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
+import { currentSwarm } from "@t3tools/client-runtime/state/swarms";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { serverEnvironment } from "../state/server";
+import { swarmAtoms } from "../state/swarms";
+import { useSwarmViewStore } from "../state/swarmViewStore";
 import { canMoveThreadWorkspace, openThreadWorkspaceDialog } from "../state/threadWorkspace";
 import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
 import { threadEnvironment } from "../state/threads";
@@ -131,6 +136,9 @@ export function useThreadActionMenu(input: {
   const { copyToClipboard: copyThreadIdToClipboard } = useCopyToClipboard<{ threadId: ThreadId }>({
     onError: (error) => failureToast(m(msg("Failed to copy thread ID")), error, m),
   });
+  const { copyToClipboard: copySwarmIdToClipboard } = useCopyToClipboard<{ swarmId: string }>({
+    onError: (error) => failureToast(m(msg("Failed to copy swarm ID")), error, m),
+  });
 
   /** The thread's menu as of now, and a runner for its actions. Null until the thread loads. */
   const readMenu = (shortcutLabel?: ThreadActionMenuState["shortcutLabel"]) => {
@@ -152,6 +160,32 @@ export function useThreadActionMenu(input: {
     const groups = joinableGroups([thread]);
     // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
     const wasPoppedOut = isThreadPoppedOut(threadRef);
+    const swarm = currentSwarm(appAtomRegistry.get(swarmAtoms.coordinatedSwarmsAtom(threadRef)));
+    const canEndSwarm =
+      swarm?.status === "active" &&
+      appAtomRegistry.get(
+        serverEnvironment.swarmControl.permissionAtom(threadRef.environmentId, {
+          action: "settle",
+          swarmId: swarm.swarmId,
+        }),
+      );
+    const canUnsettleSwarm =
+      swarm?.status === "settled" &&
+      appAtomRegistry.get(
+        serverEnvironment.swarmControl.permissionAtom(threadRef.environmentId, {
+          action: "unsettle",
+          swarmId: swarm.swarmId,
+        }),
+      );
+    const swarmMenuState = swarm
+      ? {
+          swarmId: swarm.swarmId,
+          active: swarm.status === "active",
+          canEnd: canEndSwarm,
+          canUnsettle: canUnsettleSwarm,
+          mainView: useSwarmViewStore.getState().getMainView(threadRef),
+        }
+      : undefined;
     const items = buildThreadActionMenuItems(
       {
         canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
@@ -179,6 +213,7 @@ export function useThreadActionMenu(input: {
         canContinueElsewhere:
           threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
         canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+        ...(swarmMenuState ? { swarm: swarmMenuState } : {}),
         ...(shortcutLabel ? { shortcutLabel } : {}),
       },
       m,
@@ -232,7 +267,60 @@ export function useThreadActionMenu(input: {
           failureToast(title, squashAtomCommandFailure(result), m);
         }
       };
+      const navigateIfNeeded = () => {
+        const targetLocation = {
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(threadRef),
+        } as const;
+        if (
+          router.state &&
+          router.buildLocation(targetLocation).pathname !== router.state.location.pathname
+        ) {
+          void router.navigate(targetLocation);
+        }
+      };
       switch (action) {
+        case "open-swarm":
+          useSwarmViewStore.getState().setMainView(threadRef, "swarm");
+          navigateIfNeeded();
+          return;
+        case "open-coordinator-chat":
+          useSwarmViewStore.getState().setMainView(threadRef, "chat");
+          navigateIfNeeded();
+          return;
+        case "end-swarm":
+          if (
+            !swarmMenuState?.active ||
+            !appAtomRegistry.get(
+              serverEnvironment.swarmControl.permissionAtom(threadRef.environmentId, {
+                action: "settle",
+                swarmId: swarmMenuState.swarmId,
+              }),
+            )
+          ) {
+            return;
+          }
+          useSwarmViewStore.getState().requestEndSwarm(threadRef, swarmMenuState.swarmId);
+          navigateIfNeeded();
+          return;
+        case "unsettle-swarm":
+          if (
+            !swarmMenuState ||
+            swarmMenuState.active ||
+            !appAtomRegistry.get(
+              serverEnvironment.swarmControl.permissionAtom(threadRef.environmentId, {
+                action: "unsettle",
+                swarmId: swarmMenuState.swarmId,
+              }),
+            )
+          ) {
+            return;
+          }
+          useSwarmViewStore
+            .getState()
+            .requestEndSwarm(threadRef, swarmMenuState.swarmId, "unsettle");
+          navigateIfNeeded();
+          return;
         case "group":
           openThreadGroupDialog({ kind: "add", threads: [thread] });
           return;
@@ -399,6 +487,11 @@ export function useThreadActionMenu(input: {
           return;
         case "copy-thread-id":
           copyThreadIdToClipboard(thread.id, { threadId: thread.id });
+          return;
+        case "copy-swarm-id":
+          if (swarmMenuState) {
+            copySwarmIdToClipboard(swarmMenuState.swarmId, { swarmId: swarmMenuState.swarmId });
+          }
           return;
         case "archive": {
           if (confirmThreadArchive) {

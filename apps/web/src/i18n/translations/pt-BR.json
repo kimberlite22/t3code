@@ -10798,7 +10798,6 @@
   "df86d0973b334280": "Precisa da sua aprovação",
   "05cc69253c973f86": "Precisa da sua resposta",
   "9ee59ea32d0005e8": "Trabalhando",
-  "8fbe592997cffd38": "Encerrado",
   "9f6da3c4955bdd3a": "Não iniciada",
   "8e87a705b94895b2": "Em andamento",
   "923f23c203c37117": "Tarefas",
@@ -24020,7 +24019,6 @@
   "dcc777fc1bee54a4": "Load earlier messages",
   "30f38df24be7506d": "Os agentes escrevem uns aos outros aqui. Nada ainda.",
   "9c44ebdaa0139cd1": "Load later messages",
-  "51789d8dec63b42f": [["title"], " (encerrado)"],
   "c748d716efa74c00": [["done"], " de ", ["total"], " concluídos"],
   "a5428ec9f842810b": "Ainda não concluído",
   "efb1f4c6cd7fbd6a": "ainda trabalhando",
@@ -24033,12 +24031,8 @@
   "61b5461c9ce727f0": "Visualizações do Swarm",
   "4a47c3286e04acae": ["Conta as últimas ", ["count"], " mensagens"],
   "0bd262c523cd8eb0": "Peça ao agente desta thread para iniciar um Swarm.",
-  "db085fa8ae3caa7a": "Encerrar agora para os agentes que ainda estão trabalhando e apaga as alterações sem commit. As branches permanecem.",
-  "421652eac2b1f042": "Encerrar mesmo assim",
-  "a3ca467e8ec740f4": "Manter em execução",
   "be704faeb8f1f33d": "Avisar quando um agente ficar em silêncio",
   "fc36a21e5cc53b73": "Nunca",
-  "b2175ad39429bc1b": "Encerrar Swarm",
   "6acb10d7c6b7f407": "Contar mais",
   "5fae800c47fade90": [["input"], " in, ", ["output"], " out"],
   "2f719b67f9fb1734": ["Detalhes de ", ["name"]],
@@ -24053,14 +24047,7 @@
   "4986c8cb0567d7d9": "O coordenador vai adicionar agentes em instantes.",
   "3b7a300c399ef4d8": "Concluído",
   "9e43df5705a84f60": ["Abrir o chat de ", ["name"]],
-  "a8a483bb21f3164d": "Escreva uma mensagem",
-  "83f0a31f5aaad438": "Mensagem para todos",
-  "4adb6b8d7c9ca6b9": ["Mensagem para ", ["names"]],
-  "e2045d54e57ae4e6": "Para todos",
-  "89edb658e5067383": ["Para ", ["names"]],
   "3c1b66a2c683daa3": "Enviar",
-  "4edb542f7a9a946d": "Todos",
-  "88c3d8d0aeef9548": "Agora mesmo",
   "aada91d2f306f5bc": "Quando terminarem",
   "bf91b66c545a166d": "Eles leem no meio do trabalho",
   "ba43c71928984b10": "Eles leem depois do que estão fazendo agora",
@@ -24068,20 +24055,6 @@
   "cc694b0d1e54b3ba": "Nenhuma mensagem ainda",
   "2203cb70a7868cf4": "Quem escreve para quem. Linhas mais grossas indicam mais mensagens.",
   "18c41c62c93841e3": "Ninguém escreveu para ninguém ainda",
-  "3d4018d4c70dce80": [["name"], " entrou com ", ["model"]],
-  "389d876740293910": [["name"], " foi interrompido"],
-  "4e8938ade7974bda": "O Swarm foi encerrado",
-  "87b1031c3922a0db": [
-    "Nenhum agente trabalha há ",
-    ["minutes"],
-    " min, então o coordenador foi avisado"
-  ],
-  "bc43061531503398": [
-    ["name"],
-    " está em silêncio há ",
-    ["minutes"],
-    " min, então o coordenador foi avisado"
-  ],
   "879e4616c9c496c7": "Swarm",
   "13dcf62fa60974af": "Veja uma equipe de agentes trabalhar junta e leia o que dizem.",
   "c2c8335887203352": "Raw audio compression",
@@ -24100,5 +24073,114 @@
   "a4eea45893dab35f": "Maximum Opus speech quality",
   "d2e610099ec67fe8": "Uncompressed (WAV)",
   "a6ef5619c678614e": "Original 16 kHz PCM at 256 kbps",
-  "34395c91e6967c67": "Compress recordings with Opus before sending. Auto matches each provider's rate (16 kbps for Gemini)."
+  "34395c91e6967c67": "Compress recordings with Opus before sending. Auto matches each provider's rate (16 kbps for Gemini).",
+  "2749df909fad773f": "Falha ao copiar o ID do Swarm",
+  "05025aa9835086b0": "ID do Swarm",
+  "44e03277874233dc": "Abrir o chat do coordenador",
+  "1308f819e3320e9a": "Concluir Swarm",
+  "f9cdb5d56047d9f1": "Reabrir Swarm",
+  "8009fdde05b80d48": "Concluído",
+  "054d69a8ba3935a9": "Swarm concluído",
+  "d6434f3c7d176616": ["Modelo para novos agentes: ", ["model"]],
+  "3d53c7411e3e7548": "Um agente parado já usou esse nome.",
+  "2538513ad30fee21": "Esse nome já está em uso.",
+  "94a5c6b57dbd0339": "coordinator, user e everyone são reservados. Use letras, dígitos, - ou _.",
+  "8a85642da58b98fb": "Adicionar um agente",
+  "7bf80b0f25115d02": "Tarefa",
+  "17f6859713cf0bff": "O que este agente deve fazer?",
+  "6270a9c7b8e33d4b": "Adicionar agente",
+  "12b27bbe45e15858": "Novo worktree",
+  "832b9c20f57e430a": "Adicionar um agente",
+  "241222e9c18a365a": "Checkout compartilhado",
+  "227e7eeeaaf2e1a8": "Você precisa de acesso de escrita ao controle de código para criar um worktree.",
+  "7cb6ac2b153c7938": "Decorrido",
+  "6e72b92e66f4b7a5": "Coordenador",
+  "a70891f9d5e9a251": ["Responder a ", ["author"]],
+  "e367c274251ac9b1": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " entrou com ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "1bc4a2b2e5768861": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " foi interrompido"
+  ],
+  "f07b668f5420d2cd": "O Swarm foi concluído",
+  "7a73518a3c6a3374": "O Swarm foi reaberto",
+  "317b87e026d69312": [
+    "Nenhum agente trabalha há ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " min, então ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " foi avisado"
+  ],
+  "a04c794b74ab943f": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " está em silêncio há ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " min, então ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " foi avisado"
+  ],
+  "c38aa24f9076a41a": "Novas mensagens",
+  "1682833df8f7f38c": [["title"], " (concluído)"],
+  "74cd50de07ee4879": "Fechar mapa",
+  "c92c9978e0c4d652": "Carregando Swarm...",
+  "849c219e156db096": "Concluir agora interrompe os agentes que ainda trabalham e exclui as alterações sem commit. Os branches permanecem.",
+  "9b4a386dd45d6065": "Concluir mesmo assim",
+  "1e1ff979fb7fea30": "Manter ativo",
+  "3020e61b3303056d": "Mapa",
+  "62624dd56be29c0e": "Concluir Swarm",
+  "18658486a4694a3a": "Reabrir Swarm",
+  "21854fc30594825e": ["Mencionar @", ["name"]],
+  "6de69f985a5eb5dd": "Interromper",
+  "90b4f7b247511d54": "Copiar ID da thread",
+  "46cd3ab23e2420bf": "Falha ao interromper a thread",
+  "9a726dafca1759f6": "Responder",
+  "3279e244bf5297b7": "Responder a todos",
+  "fea1957480779ef6": "Citar mensagem",
+  "fc4055f4fb15a483": "Falha ao copiar a mensagem",
+  "3a38d8a4f875951a": "Agentes",
+  "76dc0a33820e4b20": "Adicionar agente",
+  "30acc752519ca54c": "Enviar agora",
+  "013767144b5f493f": "Enviar quando terminarem",
+  "3492ac318d212c08": ["Enviar quando terminarem. ", ["shortcut"], " envia agora."],
+  "cac219233f2decf4": ["Parados: ", ["names"]],
+  "91ffa54e7a65d656": ["Nenhum agente chamado ", ["names"]],
+  "1da5aca3afa5d525": ["Adicionar @", ["name"]],
+  "6613dec18998c6c2": "Enviar mesmo assim",
+  "99baaf840f424d2a": "Enviar para todos",
+  "2e2778049a296ced": "Enviar mensagem ao Swarm",
+  "498ac6a918683ae1": "Escreva para todos. Digite @ para escolher ou adicionar um agente",
+  "c718634fa26130b4": "Escreva para todos. Digite @ para escolher um agente",
+  "1912393c6c6d1712": "Entrega: Enviar agora",
+  "5f2c6a9029790697": "Entrega: Quando terminarem",
+  "98fed6d1776d1e69": "Todos os agentes e o coordenador",
+  "b936efa5271586c9": ["Adicionar @", ["name"], " ao Swarm"],
+  "22e18a62399d020f": "Coordenador",
+  "bdbd51208d09c63c": "Escreva ao coordenador ao lado do Swarm."
 }

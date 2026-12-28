@@ -135,7 +135,8 @@ export function clientRpcRequiredScopes(
     typeof input === "object" &&
     input !== null &&
     "action" in input &&
-    input.action === "settle"
+    (input.action === "settle" ||
+      (input.action === "add" && "workspace" in input && input.workspace === "worktree"))
   )
     return [AuthOrchestrationOperateScope, AuthSourceControlWriteScope];
   if (method === WS_METHODS.gitPreparePullRequestThread && input !== undefined) {

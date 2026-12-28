@@ -43,6 +43,7 @@ import {
 import type { EnvironmentThreadSearchMatch } from "@t3tools/client-runtime/state/thread-search";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import { shouldRecedeThreadListRow } from "@t3tools/client-runtime/state/thread-status";
+import { currentSwarm } from "@t3tools/client-runtime/state/swarms";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import {
   isDefaultSidebarRowLayout,
@@ -72,6 +73,7 @@ import { threadHandoffEnvironment } from "../../state/peerLinks.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
+import { useCoordinatedSwarms } from "../../state/swarms.ts";
 import { environmentServerConfigsAtom, useNowAfter } from "../../state/threadList.ts";
 import { environmentThreadShells, warmThread } from "../../state/threads.ts";
 import { type MenuEntry, ContextMenu } from "../../ui/ContextMenu.tsx";
@@ -212,6 +214,22 @@ const TOP_ROW_LAYOUT = { flexDirection: "row" as const, alignItems: "flex-start"
 const PROJECT_ICON_WRAP_LAYOUT = { height: TITLE_LINE_HEIGHT, justifyContent: "center" as const };
 const FLEX_ONE_LAYOUT = { flex: 1 } as const;
 const CARD_TITLE_LAYOUT = { ...FLEX_ONE_LAYOUT, ...TITLE_TEXT_LAYOUT };
+const SWARM_TITLE_CARD_LAYOUT = {
+  flex: 1,
+  flexDirection: "row" as const,
+  alignItems: "flex-start" as const,
+  gap: 6,
+};
+const SWARM_TITLE_SLIM_LAYOUT = {
+  flexDirection: "row" as const,
+  alignItems: "center" as const,
+  gap: 6,
+};
+const SWARM_ICON_WRAP_LAYOUT = {
+  height: TITLE_LINE_HEIGHT,
+  justifyContent: "center" as const,
+  flexShrink: 0,
+};
 const STATUS_CLUSTER_LAYOUT = {
   flexDirection: "row" as const,
   alignItems: "center" as const,
@@ -556,6 +574,8 @@ function preloadRowIcons(theme: Theme, tone: ThreadRowTone) {
     { name: "tray.and.arrow.up", size: 12, color: tone.muted },
     { name: "pin", size: 11, color: tone.muted },
     { name: "eye.slash", size: 11, color: tone.muted },
+    { name: "point.3.connected.trianglepath.dotted", size: 13, color: tone.foreground },
+    { name: "point.3.connected.trianglepath.dotted", size: 13, color: tone.muted },
     ...[theme.muted, theme.online, theme.closed, theme.merged].map((color) => ({
       name: "square.3.layers.3d",
       size: 12,
@@ -755,6 +775,7 @@ interface ThreadCardProps {
   readonly live?: ThreadCardLive;
   /** Replaces the project icon in place (multi-select checkbox without shifting titles). */
   readonly projectIconReplacement?: ReactNode;
+  readonly swarm?: "active" | "settled" | null;
 }
 
 function threadCardProvider(thread: EnvironmentThreadShell, context: CardContext) {
@@ -852,6 +873,8 @@ export function threadCardLines(props: ThreadCardProps, theme: Theme, m: Message
         title: thread.title,
         titleColor: card.muteTitle ? tone.muted : tone.foreground,
         titleDimmed: thread.titleRegeneration != null,
+        swarm: props.swarm ?? null,
+        swarmColor: tone.status ?? (props.swarm === "active" ? tone.foreground : tone.muted),
         searchQuery: context.titleQuery,
         recede: card.recede,
         fade: card.fade,
@@ -1062,7 +1085,47 @@ function defaultThreadCard(
             )}
           </View>
         )}
-        {cardTitleParts === null ? (
+        {props.swarm ? (
+          <View layout={SWARM_TITLE_CARD_LAYOUT}>
+            <View layout={SWARM_ICON_WRAP_LAYOUT}>
+              <Icon
+                name="point.3.connected.trianglepath.dotted"
+                size={13}
+                color={tone.status ?? (props.swarm === "active" ? tone.foreground : tone.muted)}
+                opacity={fadeOpacity}
+              />
+            </View>
+            {cardTitleParts === null ? (
+              <Text
+                fontSize={16}
+                lineHeight={TITLE_LINE_HEIGHT}
+                fontWeight={card.recede ? "regular" : "medium"}
+                color={card.muteTitle ? tone.muted : tone.foreground}
+                numberOfLines={2}
+                layout={CARD_TITLE_LAYOUT}
+                style={
+                  card.fade || thread.titleRegeneration != null
+                    ? OPACITY_DIM_STYLE
+                    : OPACITY_FULL_STYLE
+                }
+              >
+                {thread.title}
+              </Text>
+            ) : (
+              <View layout={FLEX_ONE_LAYOUT}>
+                <HighlightedTitle
+                  parts={cardTitleParts}
+                  color={card.muteTitle ? tone.muted : tone.foreground}
+                  style={
+                    card.fade || thread.titleRegeneration != null
+                      ? OPACITY_DIM_STYLE
+                      : OPACITY_FULL_STYLE
+                  }
+                />
+              </View>
+            )}
+          </View>
+        ) : cardTitleParts === null ? (
           <Text
             fontSize={16}
             lineHeight={TITLE_LINE_HEIGHT}
@@ -1585,6 +1648,10 @@ function ThreadListRowView(props: ThreadRowData) {
     ) : null;
 
   const hostPressure = useThreadHostPressureNote(thread.environmentId, thread.id);
+  const swarm = currentSwarm(
+    useCoordinatedSwarms({ environmentId: thread.environmentId, threadId: thread.id }),
+  );
+  const swarmState: "active" | "settled" | null = swarm ? swarm.status : null;
   const projectTitle = project?.title ?? "";
   const openThread = () => {
     rememberActiveThreadSearch();
@@ -1698,6 +1765,7 @@ function ThreadListRowView(props: ThreadRowData) {
               tone,
               live,
               outline,
+              swarm: swarmState,
             },
             theme,
             m,
@@ -1719,6 +1787,7 @@ function ThreadListRowView(props: ThreadRowData) {
             context,
             tone,
             live,
+            swarm: swarmState,
             ...(replacesProjectIcon ? { projectIconReplacement: selectionCheckbox } : {}),
           },
           theme,
@@ -1760,7 +1829,46 @@ function ThreadListRowView(props: ThreadRowData) {
           </>
         )}
         <View layout={FLEX_ONE_LAYOUT}>
-          {folderTitleParts === null ? (
+          {swarmState ? (
+            <View layout={SWARM_TITLE_SLIM_LAYOUT}>
+              <Icon
+                name="point.3.connected.trianglepath.dotted"
+                size={13}
+                color={tone.status ?? (swarmState === "active" ? tone.foreground : tone.muted)}
+              />
+              <View layout={FLEX_ONE_LAYOUT}>
+                {folderTitleParts === null ? (
+                  <Text
+                    fontSize={16}
+                    lineHeight={TITLE_LINE_HEIGHT}
+                    fontWeight={inFolder && !folderCard?.recede ? "medium" : "regular"}
+                    color={
+                      tone.status ??
+                      (inFolder && !folderCard?.muteTitle ? tone.foreground : tone.muted)
+                    }
+                    numberOfLines={1}
+                    iosRenderer="core-text"
+                    style={
+                      regenerating || folderCard?.fade ? OPACITY_DIM_STYLE : OPACITY_FULL_STYLE
+                    }
+                  >
+                    {thread.title}
+                  </Text>
+                ) : (
+                  <HighlightedTitle
+                    parts={folderTitleParts}
+                    color={
+                      tone.status ??
+                      (inFolder && !folderCard?.muteTitle ? tone.foreground : tone.muted)
+                    }
+                    style={
+                      regenerating || folderCard?.fade ? OPACITY_DIM_STYLE : OPACITY_FULL_STYLE
+                    }
+                  />
+                )}
+              </View>
+            </View>
+          ) : folderTitleParts === null ? (
             <Text
               fontSize={16}
               lineHeight={TITLE_LINE_HEIGHT}

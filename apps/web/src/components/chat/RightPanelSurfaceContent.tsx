@@ -14,7 +14,7 @@ import type {
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { lazy, Suspense, useState } from "react";
 import { LinkedThreadPane } from "./LinkedThreadPane";
-import SideThreadPane from "./SideThreadPane";
+import SideThreadPane, { CoordinatorChatPane } from "./SideThreadPane";
 import { ThreadSubagentsPanel } from "./ThreadSubagentsPanel";
 import { SwarmPanel } from "../swarm/SwarmPanel";
 import type { ComposerImageAttachment, DraftId } from "../../composerDraftStore";
@@ -30,6 +30,7 @@ import {
   PersistentThreadTerminalPanel,
   type PersistentThreadTerminalPanelProps,
 } from "../PersistentThreadTerminals";
+import type { MainViewSurface } from "../RightPanelTabs";
 import { IssueGlyph } from "../issue/issuePresentation";
 import { getConfiguredPreviewUrls } from "../preview/previewEmptyStateLogic";
 import { pullRequestPanelContext } from "../pullRequest/pullRequestDetail.logic";
@@ -109,9 +110,7 @@ interface RightPanelSurfaceContentProps {
   readonly sideChatParentPanel: SideChatParentPanel;
   readonly onBackToSubagents?: (() => void) | undefined;
   readonly onBackToSwarm?: (() => void) | undefined;
-  readonly onOpenInMainView?:
-    | ((surface: Extract<RightPanelSurface, { kind: "thread" | "linked-thread" }>) => void)
-    | undefined;
+  readonly onOpenInMainView?: ((surface: MainViewSurface) => void) | undefined;
 }
 
 type FilePanelSurface = Extract<RightPanelSurface, { kind: "files" | "file" }>;
@@ -415,6 +414,19 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
       return <ThreadSubagentsPanel key={scopedThreadKey(threadRef)} threadRef={threadRef} />;
     case "swarm":
       return <SwarmPanel key={scopedThreadKey(threadRef)} threadRef={threadRef} />;
+    case "coordinator-chat":
+      return (
+        <CoordinatorChatPane
+          key={scopedThreadKey(threadRef)}
+          threadRef={threadRef}
+          parentPanel={props.sideChatParentPanel}
+          onClose={() => onCloseSurface(surface)}
+          onBackToSwarm={props.onBackToSwarm}
+          onOpenInMainView={
+            props.onOpenInMainView ? () => props.onOpenInMainView?.(surface) : undefined
+          }
+        />
+      );
     case "thread":
       // Not lazy: revealing a suspended tiptap editor tears down its view and crashes the composer.
       return (

@@ -19,11 +19,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import {
-  selectActiveRightPanelSurface,
-  selectThreadRightPanelState,
-  useRightPanelStore,
-} from "~/rightPanelStore";
+import { selectActiveRightPanelSurface, useRightPanelStore } from "~/rightPanelStore";
 import { serverEnvironment } from "~/state/server";
 import { environmentSession } from "~/state/session";
 import { act, render } from "../../../test/render";
@@ -189,7 +185,12 @@ function setup({
           ),
           swarm: {
             ...current.swarm,
-            status: input.action === "settle" ? "settled" : current.swarm.status,
+            status:
+              input.action === "settle"
+                ? "settled"
+                : input.action === "unsettle"
+                  ? "active"
+                  : current.swarm.status,
           },
         });
         return current;
@@ -215,7 +216,7 @@ function setup({
   };
 }
 
-it("sends to everyone at once, and keeps a failed draft with the agents picked for it", async () => {
+it("sends with mentions, defaults to wake, and keeps a failed draft", async () => {
   const viewport = { width: window.innerWidth, height: window.innerHeight };
   await using _restore = {
     async [Symbol.asyncDispose]() {
@@ -225,67 +226,69 @@ it("sends to everyone at once, and keeps a failed draft with the agents picked f
   await page.viewport(1400, 720);
   using fixture = setup();
   await using screen = await render(fixture.panel());
-  await expect.element(screen.getByText("Request timed out")).toBeVisible();
-  await capture("agents");
-  await screen.getByRole("button", { name: "Map" }).click();
-  await capture("map");
-  await screen.getByRole("button", { name: /^Messages/ }).click();
   const field = screen.getByRole("textbox");
-  await field.fill("Stop the rollout");
-  await userEvent.keyboard("{Enter}");
+  await field.click();
+  await userEvent.keyboard("Stop the rollout{Enter}");
   await vi.waitFor(() => expect(fixture.post).toHaveBeenCalledTimes(1));
-  await expect.element(field).toHaveValue("");
+  await expect.element(field).toHaveTextContent("");
   expect(fixture.post.mock.calls[0]?.[1].input).toEqual({
     swarmId,
     text: "Stop the rollout",
-    steer: ["everyone"],
+    wake: ["everyone"],
   });
+
+  await screen.getByRole("button", { name: /^Agents/ }).click();
+  await expect.element(screen.getByText("Request timed out")).toBeVisible();
+  await capture("agents");
+  await screen.getByRole("button", { name: "Map", exact: true }).click();
+  await capture("map");
+  await screen.getByRole("button", { name: /^Messages/ }).click();
 
   fixture.post.mockReturnValueOnce(
     Effect.fail(new OrchestratorMcpFailure({ code: "invalid_request", message: "Not reachable" })),
   );
-  await screen.getByRole("button", { name: /^To everyone/ }).click();
-  await expect
-    .element(page.getByRole("menuitemcheckbox", { name: "metrics" }))
-    .not.toBeInTheDocument();
-  await page.getByRole("menuitemcheckbox", { name: "routing" }).click();
-  await userEvent.keyboard("{Escape}");
-  await screen.getByRole("button", { name: "Right away" }).click();
-  await page.getByRole("menuitemradio", { name: /^When they finish/ }).click();
-  await field.fill("@map Check the crossing");
-  await userEvent.keyboard("{Enter}");
+  await screen.getByRole("button", { name: "Delivery: When they finish" }).click();
+  await page.getByRole("menuitemradio", { name: /^Send now/ }).click();
+  await field.click();
+  await userEvent.keyboard("@routing @map Check the crossing{Enter}");
   await expect.element(screen.getByRole("alert")).toHaveTextContent("Not reachable");
 
   await screen.getByRole("button", { name: /^Agents/ }).click();
   await act(() => appAtomRegistry.set(fixture.allowed, false));
   await screen.getByRole("button", { name: /^Messages/ }).click();
-  await expect.element(field).toHaveValue("@map Check the crossing");
-  await expect.element(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+  await expect.element(field).toHaveTextContent("@routing @map Check the crossing");
+  await expect.element(screen.getByRole("button", { name: "Send now" })).toBeDisabled();
   await act(() => appAtomRegistry.set(fixture.allowed, true));
-  await screen.getByRole("button", { name: "Send" }).click();
+  await screen.getByRole("button", { name: "Send now" }).click();
   await vi.waitFor(() => expect(fixture.post).toHaveBeenCalledTimes(3));
-  await expect.element(field).toHaveValue("");
+  await expect.element(field).toHaveTextContent("");
   expect(fixture.post.mock.calls.slice(1).map(([, { input }]) => input)).toEqual([
-    { swarmId, text: "@map Check the crossing", wake: ["routing", "map"] },
-    { swarmId, text: "@map Check the crossing", wake: ["routing", "map"] },
+    { swarmId, text: "@routing @map Check the crossing", steer: ["routing", "map"] },
+    { swarmId, text: "@routing @map Check the crossing", steer: ["routing", "map"] },
   ]);
   await capture("messages");
   await screen.rerender(fixture.panel(1400));
   await capture("wide");
 });
 
-it("shows what each author runs and opens an agent's chat from its mention", async () => {
+it("shows what each author runs and opens an agent's chat from mentions and system events", async () => {
   const report = "@coordinator The detour works. @review can check it, not `@map` or @nobody.";
   using fixture = setup({
     initial: [
-      { ...message(1, "routing", report), wake: ["coordinator", "review"] },
-      message(2, "routing", `${report}\n\n${"The crossing holds. ".repeat(30)}`),
+      {
+        ...message(1, "coordinator", "routing joined using codex (gpt-5.5)."),
+        kind: "system",
+      },
+      { ...message(2, "routing", report), wake: ["coordinator", "review"] },
+      message(3, "routing", `${report}\n\n${"The crossing holds. ".repeat(30)}`),
     ],
   });
   await using screen = await render(fixture.panel());
-  await screen.getByRole("button", { name: /^Messages/ }).click();
   const rows = screen.getByRole("list", { name: "Messages" }).getByRole("listitem");
-  await expect.element(rows.nth(0).getByText("GPT-5.5 high")).toBeVisible();
+  await expect
+    .element(rows.nth(0).getByRole("button", { name: "Open routing's chat" }))
+    .toBeVisible();
+  await expect.element(rows.nth(1).getByText("GPT-5.5 high")).toBeVisible();
   await capture("mentions");
   const mentionsIn = (row: number) =>
     rows
@@ -294,13 +297,13 @@ it("shows what each author runs and opens an agent's chat from its mention", asy
       .elements()
       .map((button) => button.textContent)
       .filter((text) => text?.startsWith("@"));
-  expect(mentionsIn(0)).toEqual(["@coordinator", "@review"]);
-  // The second message is long, so it opens shortened, as plain text.
-  expect(mentionsIn(1)).toEqual(["@coordinator", "@review", "@map"]);
-  await rows.nth(1).getByRole("button", { name: "Read all" }).click();
-  await vi.waitFor(() => expect(mentionsIn(1)).toEqual(["@coordinator", "@review"]));
+  expect(mentionsIn(1)).toEqual(["@coordinator", "@review"]);
+  // The third message is long, so it opens shortened, as plain text.
+  expect(mentionsIn(2)).toEqual(["@coordinator", "@review", "@map"]);
+  await rows.nth(2).getByRole("button", { name: "Read all" }).click();
+  await vi.waitFor(() => expect(mentionsIn(2)).toEqual(["@coordinator", "@review"]));
 
-  await rows.nth(0).getByText("@review").click();
+  await rows.nth(1).getByText("@review").click();
   const { panelRef } = fixture;
   expect(
     selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, panelRef),
@@ -308,16 +311,16 @@ it("shows what each author runs and opens an agent's chat from its mention", asy
     kind: "thread",
     threadId: "thread-review",
   });
-  useRightPanelStore.getState().setMaximized(panelRef, true);
-  await rows.nth(0).getByText("@coordinator").click();
+  await rows.nth(1).getByText("@coordinator").click();
   expect(
-    selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, panelRef).maximized,
-  ).not.toBe(true);
+    selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, panelRef)?.kind,
+  ).toBe("coordinator-chat");
 });
 
 it("stops only the named agent and ends over unfinished work only when told to", async () => {
   using fixture = setup();
   await using screen = await render(fixture.panel());
+  await screen.getByRole("button", { name: /^Agents/ }).click();
   await screen.getByRole("button", { name: "Details about review" }).click();
   const stop = screen.getByRole("button", { name: "Stop review" });
   await stop.click();
@@ -325,32 +328,46 @@ it("stops only the named agent and ends over unfinished work only when told to",
 
   const end = async () => {
     await screen.getByRole("button", { name: "Swarm options" }).click();
-    await page.getByRole("menuitem", { name: "End swarm" }).click();
+    await page.getByRole("menuitem", { name: "Settle swarm" }).click();
   };
   await end();
   const warning = screen.getByRole("alert");
   await expect.element(warning.getByText("still working, uncommitted changes")).toBeVisible();
   await expect.element(warning.getByText("branch not merged")).toBeVisible();
+  await expect.element(warning.getByRole("button", { name: "Open routing's chat" })).toBeVisible();
   await capture("ending");
-  await warning.getByRole("button", { name: "Keep it running" }).click();
+  await warning.getByRole("button", { name: "Keep it active" }).click();
   await expect.element(warning).not.toBeInTheDocument();
 
   await end();
-  await warning.getByRole("button", { name: "End anyway" }).click();
-  await expect.element(warning.getByRole("button", { name: "End anyway" })).toBeDisabled();
+  await warning.getByRole("button", { name: "Settle anyway" }).click();
+  await expect.element(warning.getByRole("button", { name: "Settle anyway" })).toBeDisabled();
   fixture.forceReply.resolve();
-  await expect.element(screen.getByText("Ended", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Settled", { exact: true })).toBeVisible();
+
+  await screen.getByRole("button", { name: /^Messages/ }).click();
+  const field = screen.getByRole("textbox");
+  await expect.element(field).toBeVisible();
+  await expect.element(field).toHaveAttribute("contenteditable", "true");
+
+  await screen.getByRole("button", { name: "Swarm options" }).click();
+  await expect.element(page.getByRole("menuitem", { name: "Unsettle swarm" })).toBeVisible();
+  await page.getByRole("menuitem", { name: "Unsettle swarm" }).click();
+  await vi.waitFor(() => expect(fixture.control).toHaveBeenCalledTimes(5));
+
   expect(fixture.control.mock.calls.map(([, { input }]) => input)).toEqual([
     { swarmId, action: "kill", name: "review" },
     { swarmId, action: "settle" },
     { swarmId, action: "settle" },
     { swarmId, action: "settle", force: true },
+    { swarmId, action: "unsettle" },
   ]);
 });
 
 it("keeps the history while it grows and offers no changes without permission", async () => {
   using fixture = setup({ initial: updates(1, 51), readOnly: true });
   await using screen = await render(fixture.panel());
+  await screen.getByRole("button", { name: /^Agents/ }).click();
   await screen.getByRole("button", { name: "Details about review" }).click();
   await expect.element(screen.getByText("feat/review")).toBeVisible();
   await expect.element(screen.getByRole("button", { name: /^Stop/ })).not.toBeInTheDocument();

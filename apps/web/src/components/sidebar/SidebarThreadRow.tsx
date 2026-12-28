@@ -56,6 +56,7 @@ import {
   EyeOffIcon,
   FolderGit2Icon,
   GitBranchIcon,
+  NetworkIcon,
   PinIcon,
   PinOffIcon,
   SquarePenIcon,
@@ -173,6 +174,8 @@ import { ActivityShimmerOverlay } from "../chat/TimelineRowParts";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
 import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
+import { currentSwarm } from "@t3tools/client-runtime/state/swarms";
+import { useCoordinatedSwarms } from "../../state/swarms";
 
 // The fields thread rows show. Provider status pushes refresh `checkedAt`,
 // status and auth on every provider; leaving those out keeps each
@@ -192,6 +195,29 @@ function compactSidebarTimeLabel(timestamp: string, nowMs: number, resolve: Mess
   const parts = formatRelativeTime(timestamp, nowMs, resolve);
   if (parts === null) return "";
   return parts.suffix === null ? resolve(msg({ context: "relative time" })`now`) : parts.value;
+}
+
+function SwarmIndicator(props: { readonly active: boolean }) {
+  const gt = useGT();
+  const label = props.active ? gt`Swarm` : gt`Settled swarm`;
+  return (
+    <SharedTooltipTrigger
+      render={
+        <span
+          role="img"
+          aria-label={label}
+          className={cn(
+            "inline-flex h-5 shrink-0 items-center",
+            props.active ? "text-foreground/75" : "text-muted-foreground",
+          )}
+        />
+      }
+      side="top"
+      label={label}
+    >
+      <NetworkIcon aria-hidden className="size-3.5 shrink-0" />
+    </SharedTooltipTrigger>
+  );
 }
 
 function PendingSyncLabel() {
@@ -1057,6 +1083,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     threadEnvironment.pendingSyncAtom(thread.environmentId),
     (threads) => threads.has(thread.id),
   );
+  const swarm = currentSwarm(useCoordinatedSwarms(props.preview ? null : threadRef));
+  const swarmIndicator = swarm ? <SwarmIndicator active={swarm.status === "active"} /> : null;
   const { leaseLiveStatus: leased, rowRef: leaseRowRef } = useSidebarRowSubscriptionLease(
     props.isActive,
   );
@@ -1749,6 +1777,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       case "title":
         return (
           <>
+            {swarmIndicator}
             {title}
             {isRegeneratingTitle ? (
               <span role="status" className="sr-only">
@@ -2021,6 +2050,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             )}
             {outline ? projectFavicon : null}
             {draftIndicator}
+            {swarmIndicator}
             {title}
             {outline ? (
               // The title keeps most of the line: a long machine name truncates first.
@@ -2421,6 +2451,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
     isActive: props.isRouteActive,
   });
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
+  const swarm = currentSwarm(useCoordinatedSwarms(threadRef));
   // Results only drag out as chat context; the row keeps its own listbox attributes.
   const { listeners: dragListeners, setNodeRef: setDragNodeRef } = useDraggable({
     id: scopedThreadKey(threadRef),
@@ -2569,6 +2600,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
         ) : null}
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="flex min-w-0 items-center gap-2.5">
+            {swarm ? <SwarmIndicator active={swarm.status === "active"} /> : null}
             <span
               ref={isRegeneratingTitle ? observeVisibleAnimation : undefined}
               className={cn(

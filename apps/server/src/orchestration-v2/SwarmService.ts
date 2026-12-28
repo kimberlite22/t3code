@@ -11,6 +11,7 @@ import {
   backgroundWorkHoldsCompletion,
   turnItemUpdateCanEndBackgroundWork,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -181,15 +182,16 @@ const make = Effect.gen(function* () {
         "Linked peers can read status and use the board. Roster changes run on the swarm owner.",
       );
     }
-    const result = yield* engine
-      .manage(actor, input)
-      .pipe(
-        Effect.onInterrupt(() =>
-          input.action === "add" && input.swarmId && !held.has(input.swarmId)
-            ? syncSwarm(input.swarmId, true)
-            : Effect.void,
-        ),
-      );
+    const result = yield* engine.manage(actor, input).pipe(
+      Effect.onError((cause) => {
+        const id = input.swarmId;
+        if (!id || input.action === "status" || held.has(id)) return Effect.void;
+        // A call that reopened the swarm and then failed still leaves it active.
+        return input.action === "add" && Cause.hasInterrupts(cause)
+          ? syncSwarm(id, true)
+          : resume(id);
+      }),
+    );
     if (input.action === "status" && held.has(result.swarm.swarmId)) return result;
     yield* syncSwarm(result.swarm.swarmId);
     if (input.action === "add") {

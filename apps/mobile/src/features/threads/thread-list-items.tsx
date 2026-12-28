@@ -42,6 +42,7 @@ import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { canMarkThreadUnread } from "@t3tools/client-runtime/state/thread-selection";
 import { canSnooze, type SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
 import { shouldRecedeThreadListRow } from "@t3tools/client-runtime/state/thread-status";
+import { currentSwarm } from "@t3tools/client-runtime/state/swarms";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import type { MenuAction } from "@react-native-menu/menu";
 import { StackActions, useNavigation } from "@react-navigation/native";
@@ -117,6 +118,7 @@ import {
   type ThreadPrPresentation,
 } from "../../state/thread-pr-presentation";
 import { useThreadPr } from "../../state/use-thread-pr";
+import { useCoordinatedSwarms } from "../../state/swarms";
 import { useSwipeRowDormant } from "../home/swipe-row-activation";
 import { ThreadSwipeable } from "../home/thread-swipe-actions";
 import { buildThreadTitleRegenerationMenuItems } from "./thread-title-regeneration-menu";
@@ -1514,10 +1516,23 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     },
     m,
   );
-  const rowAccessibilityLabel =
-    hostPressure === null
-      ? baseAccessibilityLabel
-      : `${baseAccessibilityLabel}, ${hostPressure.title}`;
+  const coordinatedSwarms = useCoordinatedSwarms(
+    props.preview ? null : { environmentId: thread.environmentId, threadId: thread.id },
+  );
+  const swarm = currentSwarm(coordinatedSwarms);
+  const swarmState: "active" | "settled" | null = swarm ? swarm.status : null;
+  const swarmLabel =
+    swarmState === "active" ? gt`Swarm` : swarmState === "settled" ? gt`Settled swarm` : null;
+  const swarmTintClassName = selected
+    ? selectedThreadRowColors.iconTintClassName
+    : swarmState === "active"
+      ? sidebarPane
+        ? "accent-drawer-foreground"
+        : "accent-foreground"
+      : rowAppearance.mutedIconTintClassName;
+  const rowAccessibilityLabel = [baseAccessibilityLabel, swarmLabel, hostPressure?.title]
+    .filter(Boolean)
+    .join(", ");
 
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const markThreadUnread = useAtomCommand(threadEnvironment.markUnread, { reportFailure: false });
@@ -2196,6 +2211,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       titleColor,
       isRegeneratingTitle && "opacity-55",
     ),
+    swarm: swarmState,
+    swarmTintClassName,
     project: props.project,
     projectIconFallbacks,
     branch: thread.branch,
@@ -2583,17 +2600,45 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             </>
           )}
           <View className="min-w-0 flex-1">
-            <Text
-              className={cn(
-                "text-base",
-                inFolder && !recede && "font-t3-medium",
-                inFolder || selected ? titleColor : rowAppearance.mutedForegroundClassName,
-                (isRegeneratingTitle || (inFolder && fadeCard)) && "opacity-55",
-              )}
-              numberOfLines={1}
-            >
-              {thread.title}
-            </Text>
+            {swarmState ? (
+              <View className="min-w-0 flex-row items-center gap-1.5">
+                <View
+                  accessibilityLabel={swarmLabel ?? undefined}
+                  accessibilityRole="image"
+                  className="shrink-0 justify-center"
+                >
+                  <SymbolView
+                    name="point.3.connected.trianglepath.dotted"
+                    size={13}
+                    tintColorClassName={swarmTintClassName}
+                    type="monochrome"
+                  />
+                </View>
+                <Text
+                  className={cn(
+                    "min-w-0 flex-1 text-base",
+                    inFolder && !recede && "font-t3-medium",
+                    inFolder || selected ? titleColor : rowAppearance.mutedForegroundClassName,
+                    (isRegeneratingTitle || (inFolder && fadeCard)) && "opacity-55",
+                  )}
+                  numberOfLines={1}
+                >
+                  {thread.title}
+                </Text>
+              </View>
+            ) : (
+              <Text
+                className={cn(
+                  "text-base",
+                  inFolder && !recede && "font-t3-medium",
+                  inFolder || selected ? titleColor : rowAppearance.mutedForegroundClassName,
+                  (isRegeneratingTitle || (inFolder && fadeCard)) && "opacity-55",
+                )}
+                numberOfLines={1}
+              >
+                {thread.title}
+              </Text>
+            )}
             {!inFolder && providerNameLabel ? (
               <Text
                 className={cn(
@@ -2783,6 +2828,8 @@ export interface ThreadRowItemContent {
   readonly environmentId: EnvironmentId;
   readonly title: string;
   readonly titleClassName: string;
+  readonly swarm?: "active" | "settled" | null;
+  readonly swarmTintClassName?: string;
   readonly project:
     | (Pick<
         ComponentProps<typeof ProjectFavicon>,
@@ -2858,16 +2905,38 @@ export function threadRowItemNode(
 ): ReactNode {
   const { metrics, tone, project, pr, agents } = content;
   switch (token.id) {
-    case "title":
-      return (
+    case "title": {
+      const titleText = (
         <Text
-          className={content.titleClassName}
+          className={cn(content.swarm && "min-w-0 flex-1", content.titleClassName)}
           numberOfLines={token.form === "truncate" ? 1 : 2}
           onTextLayout={metrics.onTitleTextLayout}
         >
           {content.title}
         </Text>
       );
+      if (!content.swarm) return titleText;
+      return (
+        <View className="min-w-0 flex-row items-start gap-1.5">
+          <View
+            accessibilityLabel={
+              content.swarm === "active" ? m(msg("Swarm")) : m(msg("Settled swarm"))
+            }
+            accessibilityRole="image"
+            className="shrink-0 justify-center"
+            style={{ height: metrics.titleLineHeight }}
+          >
+            <SymbolView
+              name="point.3.connected.trianglepath.dotted"
+              size={13}
+              tintColorClassName={content.swarmTintClassName ?? tone.icon}
+              type="monochrome"
+            />
+          </View>
+          {titleText}
+        </View>
+      );
+    }
     case "projectIcon":
       return project ? (
         <ProjectFavicon

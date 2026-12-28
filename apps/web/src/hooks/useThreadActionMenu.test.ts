@@ -21,6 +21,13 @@ const state = vi.hoisted(() => ({
   granted: new Set<string>(),
   effects: [] as string[],
   latestRun: null as { readonly status: string; readonly completedAt: string | null } | null,
+  coordinatedSwarms: [] as ReadonlyArray<{
+    readonly swarmId: string;
+    readonly status: "active" | "settled";
+    readonly createdAt: string;
+    readonly settledAt: string | null;
+  }>,
+  swarmControlAllowed: false,
   completed: deferred<void>(),
   show: vi.fn<
     (
@@ -86,6 +93,33 @@ vi.mock("../state/threadWorkspace", () => ({
 vi.mock("../state/threadHandoff", () => ({
   openThreadHandoffDialog: () => {},
   readCanMoveThreads: () => false,
+}));
+vi.mock("../rpc/atomRegistry", () => ({
+  appAtomRegistry: {
+    get: (atom: unknown) => {
+      if (atom === "coordinated-swarms") return state.coordinatedSwarms;
+      if (atom === "swarm-control-permission") return state.swarmControlAllowed;
+      return [];
+    },
+  },
+}));
+vi.mock("../state/server", () => ({
+  serverEnvironment: {
+    swarmControl: { permissionAtom: () => "swarm-control-permission" },
+  },
+}));
+vi.mock("../state/swarms", () => ({
+  swarmAtoms: { coordinatedSwarmsAtom: () => "coordinated-swarms" },
+}));
+vi.mock("../state/swarmViewStore", () => ({
+  useSwarmViewStore: {
+    getState: () => ({
+      getMainView: () => "swarm",
+      setMainView: () => recordEffect("set-main-view"),
+      requestEndSwarm: (_threadRef: unknown, _swarmId: unknown, action?: string) =>
+        recordEffect(action === "unsettle" ? "request-unsettle-swarm" : "request-end-swarm"),
+    }),
+  },
 }));
 vi.mock("../state/environments", () => ({ usePrimaryEnvironmentId: () => "primary" }));
 vi.mock("../state/threads", () => ({ threadEnvironment: { updateMetadata: "metadata" } }));
@@ -191,6 +225,8 @@ beforeEach(() => {
   state.granted = new Set(["primary"]);
   state.effects = [];
   state.latestRun = null;
+  state.coordinatedSwarms = [];
+  state.swarmControlAllowed = false;
   state.completed = deferred<void>();
   state.show.mockReset().mockResolvedValue(null);
 });
@@ -261,5 +297,45 @@ describe("thread menu snooze", () => {
     createMenu().openMenu(position);
     await state.completed.promise;
     expect(state.effects).toEqual(["snoozeThread"]);
+  });
+});
+
+describe("thread menu swarm actions", () => {
+  it("requests settle swarm for an active swarm", async () => {
+    state.granted.add("secondary");
+    state.swarmControlAllowed = true;
+    state.coordinatedSwarms = [
+      {
+        swarmId: "sw-1",
+        status: "active",
+        createdAt: "2026-08-07T12:00:00Z",
+        settledAt: null,
+      },
+    ];
+    state.show.mockResolvedValue("end-swarm");
+    const menu = createMenu().readMenu();
+    expect(menu?.items.find((item) => item.id === "end-swarm")?.label).toBe("Settle swarm");
+    createMenu().openMenu(position);
+    await state.completed.promise;
+    expect(state.effects).toEqual(["request-end-swarm"]);
+  });
+
+  it("requests unsettle swarm for a settled swarm", async () => {
+    state.granted.add("secondary");
+    state.swarmControlAllowed = true;
+    state.coordinatedSwarms = [
+      {
+        swarmId: "sw-1",
+        status: "settled",
+        createdAt: "2026-08-07T12:00:00Z",
+        settledAt: "2026-08-07T13:00:00Z",
+      },
+    ];
+    state.show.mockResolvedValue("unsettle-swarm");
+    const menu = createMenu().readMenu();
+    expect(menu?.items.find((item) => item.id === "unsettle-swarm")?.label).toBe("Unsettle swarm");
+    createMenu().openMenu(position);
+    await state.completed.promise;
+    expect(state.effects).toEqual(["request-unsettle-swarm"]);
   });
 });

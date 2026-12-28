@@ -60,6 +60,16 @@ function lineLayout(isTitleLine: boolean, first: boolean, inset: boolean) {
   return layout;
 }
 
+const SWARM_TITLE_ROW_LAYOUT = {
+  flexDirection: "row" as const,
+  alignItems: "flex-start" as const,
+  gap: 6,
+};
+const SWARM_ICON_WRAP_LAYOUT = {
+  height: TITLE_LINE_HEIGHT,
+  justifyContent: "center" as const,
+  flexShrink: 0,
+};
 const TITLE_TRAILING_LAYOUT = {
   flexDirection: "row" as const,
   alignItems: "center" as const,
@@ -177,6 +187,8 @@ export interface ThreadRowItemContent {
   readonly title: string;
   readonly titleColor?: string;
   readonly titleDimmed?: boolean;
+  readonly swarm?: "active" | "settled" | null;
+  readonly swarmColor?: string;
   /** The list's search; the title shows its matches bold. */
   readonly searchQuery?: string;
   /** Draws the title at regular weight: the row is busy, or read with nothing new. */
@@ -256,28 +268,40 @@ export function renderThreadRowToken(
   switch (token.id) {
     case "title": {
       const parts = searchTitleParts(content.title, content.searchQuery);
-      if (parts !== null) {
-        return (
+      const titleNode =
+        parts !== null ? (
           <HighlightedTitle
             parts={parts}
             color={foreground}
             style={content.titleDimmed || fade ? FADE_STYLE : undefined}
           />
+        ) : (
+          <Text
+            fontSize={16}
+            lineHeight={TITLE_LINE_HEIGHT}
+            fontWeight={content.recede === true ? "regular" : "medium"}
+            color={content.titleColor ?? foreground}
+            numberOfLines={token.form === "truncate" ? 1 : 2}
+            ellipsizeMode="tail"
+            {...(TITLE_TEXT_LAYOUT === undefined ? {} : { layout: TITLE_TEXT_LAYOUT })}
+            style={content.titleDimmed || fade ? FADE_STYLE : undefined}
+          >
+            {content.title}
+          </Text>
         );
-      }
+      if (!content.swarm) return titleNode;
       return (
-        <Text
-          fontSize={16}
-          lineHeight={TITLE_LINE_HEIGHT}
-          fontWeight={content.recede === true ? "regular" : "medium"}
-          color={content.titleColor ?? foreground}
-          numberOfLines={token.form === "truncate" ? 1 : 2}
-          ellipsizeMode="tail"
-          {...(TITLE_TEXT_LAYOUT === undefined ? {} : { layout: TITLE_TEXT_LAYOUT })}
-          style={content.titleDimmed || fade ? FADE_STYLE : undefined}
-        >
-          {content.title}
-        </Text>
+        <View layout={SWARM_TITLE_ROW_LAYOUT}>
+          <View layout={SWARM_ICON_WRAP_LAYOUT}>
+            <Icon
+              name="point.3.connected.trianglepath.dotted"
+              size={13}
+              color={content.swarmColor ?? (content.swarm === "active" ? foreground : tertiary)}
+              opacity={opacity}
+            />
+          </View>
+          <View layout={FLEX_SHRINK_LAYOUT}>{titleNode}</View>
+        </View>
       );
     }
     case "projectIcon":

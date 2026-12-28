@@ -5,6 +5,10 @@ import { mSource, msg } from "gt-react";
 import type { MessageResolver } from "../i18n/messages";
 
 export type ThreadActionMenuId =
+  | "open-swarm"
+  | "open-coordinator-chat"
+  | "end-swarm"
+  | "unsettle-swarm"
   | "find"
   | "popout"
   | "new-thread-on-branch"
@@ -36,6 +40,7 @@ export type ThreadActionMenuId =
   | "copy-branch"
   | "copy-thread"
   | "copy-thread-id"
+  | "copy-swarm-id"
   | "archive"
   | "delete";
 
@@ -144,6 +149,15 @@ export interface ThreadActionMenuState {
   readonly canMoveWorkspace?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
+  readonly swarm?:
+    | {
+        readonly swarmId: string;
+        readonly active: boolean;
+        readonly canEnd: boolean;
+        readonly canUnsettle?: boolean;
+        readonly mainView?: "swarm" | "chat";
+      }
+    | undefined;
   /** Only for the open thread's menu: elsewhere these shortcuts would act on another thread. */
   readonly shortcutLabel?: (command: KeybindingCommand) => string | null;
 }
@@ -167,6 +181,8 @@ export type SidebarThreadMenuState = Omit<
  */
 export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean {
   return ![
+    "open-swarm",
+    "open-coordinator-chat",
     "find",
     "organize",
     "hand-off",
@@ -180,6 +196,7 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "copy-branch",
     "copy-thread",
     "copy-thread-id",
+    "copy-swarm-id",
   ].includes(action);
 }
 
@@ -299,9 +316,13 @@ function snoozeChildren(
 function copyChildren(
   branch: string | null,
   resolve: MessageResolver,
+  swarmId?: string,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
   return [
     { id: "copy-thread-id", label: resolve(msg("Thread ID")), icon: "hash" },
+    ...(swarmId
+      ? [{ id: "copy-swarm-id" as const, label: resolve(msg("Swarm ID")), icon: "hash" }]
+      : []),
     ...(branch
       ? [
           {
@@ -387,6 +408,27 @@ export function buildSidebarThreadMenuItems(
   state: SidebarThreadMenuState,
   resolve: MessageResolver = mSource,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  const swarm: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = state.swarm
+    ? [
+        { id: "open-swarm", label: resolve(msg("Open swarm")) },
+        { id: "open-coordinator-chat", label: resolve(msg("Open coordinator chat")) },
+        ...(state.swarm.active && state.swarm.canEnd
+          ? [
+              {
+                id: "end-swarm" as const,
+                label: resolve(msg("Settle swarm")),
+              },
+            ]
+          : !state.swarm.active && state.swarm.canUnsettle
+            ? [
+                {
+                  id: "unsettle-swarm" as const,
+                  label: resolve(msg("Unsettle swarm")),
+                },
+              ]
+            : []),
+      ]
+    : [];
   const status: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
     ...(state.supports.pinning
       ? [
@@ -477,6 +519,7 @@ export function buildSidebarThreadMenuItems(
       : []),
   ];
   const groupedItems = joinMenuGroups([
+    swarm,
     status,
     [
       {
@@ -528,7 +571,9 @@ export function buildSidebarThreadMenuItems(
       {
         id: "copy",
         label: resolve(msg({ context: "submenu of other things to copy" })`Copy other`),
-        children: copyChildren(state.branch, resolve).map(({ icon: _icon, ...child }) => child),
+        children: copyChildren(state.branch, resolve, state.swarm?.swarmId).map(
+          ({ icon: _icon, ...child }) => child,
+        ),
       },
     ],
     [
@@ -554,6 +599,43 @@ export function buildThreadActionMenuItems(
   state: ThreadActionMenuState,
   resolve: MessageResolver = mSource,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  const swarmItems: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = state.swarm
+    ? [
+        ...(state.swarm.mainView !== "swarm"
+          ? [
+              {
+                id: "open-swarm" as const,
+                label: resolve(msg("Open swarm")),
+                icon: "network",
+              },
+            ]
+          : []),
+        ...(state.swarm.mainView !== "chat"
+          ? [
+              {
+                id: "open-coordinator-chat" as const,
+                label: resolve(msg("Open coordinator chat")),
+                icon: "message-square",
+              },
+            ]
+          : []),
+        ...(state.swarm.active && state.swarm.canEnd
+          ? [
+              {
+                id: "end-swarm" as const,
+                label: resolve(msg("Settle swarm")),
+              },
+            ]
+          : !state.swarm.active && state.swarm.canUnsettle
+            ? [
+                {
+                  id: "unsettle-swarm" as const,
+                  label: resolve(msg("Unsettle swarm")),
+                },
+              ]
+            : []),
+      ]
+    : [];
   const menuItems: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
     // The way back leads a popped-out thread's menu.
     ...(state.canPopout && state.isPoppedOut
@@ -565,6 +647,7 @@ export function buildThreadActionMenuItems(
           },
         ]
       : []),
+    ...swarmItems,
     ...(state.canFind
       ? [{ id: "find" as const, label: resolve(msg("Find in thread")), icon: "text-search" }]
       : []),
@@ -708,7 +791,7 @@ export function buildThreadActionMenuItems(
       id: "copy",
       label: resolve(msg({ context: "submenu of other things to copy" })`Copy other`),
       icon: "copy",
-      children: copyChildren(state.branch, resolve),
+      children: copyChildren(state.branch, resolve, state.swarm?.swarmId),
     },
     { id: "project-settings", label: resolve(msg("Project settings")), icon: "settings" },
     {

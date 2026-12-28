@@ -9,6 +9,7 @@ import type { ReactNode } from "react";
 import type { MarkdownExtensions } from "~/markdown/wordsHast";
 import ChatMarkdown from "../ChatMarkdown";
 import { SwarmAgentTrigger } from "./SwarmAgentTrigger";
+import { useSwarmContextMenu } from "./useSwarmContextMenu";
 
 interface SwarmScope {
   details: SwarmDetails;
@@ -23,11 +24,18 @@ export function SwarmMemberLink({
   className,
   children = name,
 }: SwarmScope & { name: string; className?: string; children?: ReactNode }) {
+  const menu = useSwarmContextMenu();
   const member = swarmMember(details, threadRef.environmentId, name);
   return member === null ? (
     <span className={className}>{children}</span>
   ) : (
-    <SwarmAgentTrigger panelRef={threadRef} peer={member} className={className} inline>
+    <SwarmAgentTrigger
+      panelRef={threadRef}
+      peer={member}
+      className={className}
+      inline
+      onContextMenu={menu ? (event) => menu.openMemberMenu(member, event) : undefined}
+    >
       {children}
     </SwarmAgentTrigger>
   );

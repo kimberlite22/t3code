@@ -41,6 +41,7 @@ import { providersIgnoringCheckedAtAtom } from "../../state/server";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentScope } from "../../state/session";
 import { useEnvironmentShellStatus } from "../../state/shell";
+import { SWARM_COORDINATOR, swarmLook } from "@t3tools/client-runtime/swarm";
 import { useSwarmAgentLook } from "../../state/swarms";
 import { threadEnvironment, useEnvironmentThread } from "../../state/threads";
 import {
@@ -123,6 +124,45 @@ export function SubagentPaneHeader(props: {
           <XIcon />
         </Button>
       ) : null}
+    </div>
+  );
+}
+
+const COORDINATOR_LOOK = swarmLook([], SWARM_COORDINATOR);
+
+/** The panel's own thread as a tab, while the swarm it coordinates has the main view. */
+export function CoordinatorChatPane(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly parentPanel: SideChatParentPanel;
+  readonly onClose: () => void;
+  readonly onBackToSwarm?: (() => void) | undefined;
+  readonly onOpenInMainView?: (() => void) | undefined;
+}) {
+  const { threadRef } = props;
+  const threadKey = scopedThreadKey(threadRef);
+  const working = useQuietThreadShell(threadRef)?.source.activityRunStatus != null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes this chat's find in its store with the pane that shows it
+  useEffect(() => () => closeThreadFindIn(threadKey), [threadKey]);
+  return (
+    <div data-side-chat-pane={threadRef.threadId} className="flex h-full min-h-0 flex-col">
+      <SubagentPaneHeader
+        title={SWARM_COORDINATOR}
+        leading={<SwarmAvatar look={COORDINATOR_LOOK} size="small" asleep={!working} />}
+        onBackToSwarm={props.onBackToSwarm}
+        onOpenInMainView={props.onOpenInMainView}
+        onClose={props.onClose}
+      />
+      <BackgroundThreadContext value>
+        <ComposerHandleContext value={null}>
+          <ChatView
+            environmentId={threadRef.environmentId}
+            threadId={threadRef.threadId}
+            routeKind="server"
+            embedded={props.parentPanel}
+            disableSwarmMainView
+          />
+        </ComposerHandleContext>
+      </BackgroundThreadContext>
     </div>
   );
 }
@@ -393,7 +433,8 @@ export default function SideThreadPane(props: {
       ) : (
         <SubagentPaneHeader
           title={title}
-          onBackToSubagents={props.onBackToSubagents}
+          // A swarm's agents are not in the subagents list.
+          onBackToSubagents={swarmAgent === null ? props.onBackToSubagents : undefined}
           onBackToSwarm={swarmAgent === null ? undefined : props.onBackToSwarm}
           onOpenInMainView={thread !== null ? props.onOpenInMainView : undefined}
           onClose={props.onClose}

@@ -52,7 +52,7 @@ export interface Host {
     branch: string | undefined,
   ) => Operation<Pick<Swarm, "projectId" | "baseBranch" | "baseCommit">>;
   launch: (
-    scope: McpThreadInvocationScope,
+    scope: McpThreadInvocationScope | "user",
     swarm: Swarm,
     input: SwarmManage & { name: string; brief: string },
     from: SwarmPeer | undefined,
@@ -518,6 +518,34 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
     // Unknown is safe: the run's reply then reaches the board as well.
     return yield* host.activeRun(s, author).pipe(Effect.orElseSucceed(() => null));
   });
+  // Its archived peers come back on their first wake. Runs inside the caller's transaction.
+  const activate = Effect.fn("Swarm.activate")(function* (swarm: Swarm) {
+    const active: Swarm = { ...swarm, status: "active", settledAt: null };
+    const id = swarm.swarmId;
+    yield* sql`UPDATE message_swarms SET status='active',payload=${encode(active)} WHERE id=${id}`;
+    // New turns restore their checkouts. The next settle must inspect them again.
+    yield* sql`UPDATE swarm_peers SET activity=${yield* Clock.currentTimeMillis},warned=0,worktree_removed=0 WHERE swarm_id=${id}`;
+    // Keep unread history and linked replies, but never replay pre-settlement deliveries.
+    yield* sql`UPDATE swarm_inbox SET pending=0,steer_seq=0,outgoing=NULL,retry_at=0 WHERE swarm_id=${id}`;
+  });
+  // The caller holds an operation permit, so no settle runs meanwhile.
+  const reopen = Effect.fn("Swarm.reopen")(function* (id: string, actor: Actor) {
+    const reopened = yield* lock(id)(
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const { swarm } = yield* load(id);
+            const who = yield* caller(swarm, actor);
+            if (swarm.status === "active") return false;
+            yield* activate(swarm);
+            yield* append(swarm, { author: who, kind: "system", text: "Unsettled." });
+            return true;
+          }),
+        )
+        .pipe(Effect.mapError((error) => (isFailure(error) ? error : dbFailure()))),
+    );
+    if (reopened) yield* notify(id);
+  });
   const recordPost = Effect.fn("Swarm.recordPost")(function* (
     swarm: Swarm,
     actor: Actor,
@@ -528,15 +556,7 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
     return yield* sql
       .withTransaction(
         Effect.gen(function* () {
-          if (swarm.status === "settled") {
-            const active: Swarm = { ...swarm, status: "active", settledAt: null };
-            const id = swarm.swarmId;
-            yield* sql`UPDATE message_swarms SET status='active',payload=${encode(active)} WHERE id=${id}`;
-            // New turns restore their checkouts. The next settle must inspect them again.
-            yield* sql`UPDATE swarm_peers SET activity=${yield* Clock.currentTimeMillis},warned=0,worktree_removed=0 WHERE swarm_id=${id}`;
-            // Keep unread history and linked replies, but never replay pre-settlement deliveries.
-            yield* sql`UPDATE swarm_inbox SET pending=0,steer_seq=0,outgoing=NULL,retry_at=0 WHERE swarm_id=${id}`;
-          }
+          if (swarm.status === "settled") yield* activate(swarm);
           if (runId !== null)
             yield* sql`UPDATE swarm_peers SET last_reported_run=${runId} WHERE swarm_id=${swarm.swarmId} AND name=${author}`;
           return yield* append(swarm, {
@@ -847,7 +867,6 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
   ) {
     const { swarm: s } = yield* load(id);
     const who = yield* caller(s, actor);
-    if (s.status === "settled") return yield* invalid("This swarm is settled.");
     if (action !== "add" && who !== "user" && who !== "coordinator")
       return yield* invalid("Only the coordinator or user controls this swarm.");
     return { s, who, roster: yield* members(id) };
@@ -865,14 +884,13 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
     const claim = `${id}/${name}`;
     const { s, who, roster } = yield* authorize(id, actor, "add");
     if (
-      actor === "user" ||
-      "linked" in actor ||
+      (actor !== "user" && "linked" in actor) ||
       !name ||
       !brief ||
       joining.has(claim) ||
       roster.some((m) => m.peer.name === name)
     )
-      return yield* invalid("Add requires a thread, unique name and brief.");
+      return yield* invalid("Add requires a unique name and brief.");
     const from = roster.find((m) => m.peer.name === inheritFrom)?.peer;
     if (inheritFrom && (!from || workspace !== "inherit"))
       return yield* invalid("inheritFrom requires an existing peer and workspace inherit.");
@@ -888,8 +906,18 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
     };
   });
   const add = (id: string, actor: Actor, input: SwarmManage) =>
-    Effect.acquireUseRelease(lock(id)(reserve(id, actor, input)), join, ({ claim }) =>
-      Effect.sync(() => joining.delete(claim)),
+    Effect.acquireUseRelease(
+      lock(id)(reserve(id, actor, input)),
+      Effect.fnUntraced(function* (claim) {
+        const { s, from } = claim;
+        if (s.status === "active") return yield* join(claim);
+        yield* reopen(id, actor);
+        if (!from) return yield* join(claim);
+        // Settling dropped the path of the checkout to share. Its thread still knows it.
+        yield* recipient(id, from.name)(refresh(s, from.name));
+        yield* join({ ...claim, from: (yield* member(id, from.name))?.peer ?? from });
+      }),
+      ({ claim }) => Effect.sync(() => joining.delete(claim)),
     );
   const join = Effect.fn("Swarm.join")(
     function* ({
@@ -1010,6 +1038,7 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
   });
   const settle = Effect.fn("Swarm.settle")(function* (id: string, actor: Actor, force: boolean) {
     const { s, who, roster } = yield* authorize(id, actor, "settle");
+    if (s.status === "settled") return {};
     const stranded: SwarmStranded[] = [];
     const missing = new Set<string>();
     for (const { peer: p, row } of roster) {
@@ -1112,14 +1141,24 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
         const { stallTimeoutSeconds } = input;
         if (stallTimeoutSeconds === undefined)
           return yield* invalid("Missing stallTimeoutSeconds.");
-        yield* lock(id)(
-          Effect.gen(function* () {
-            const { s } = yield* authorize(id, actor, "configure");
-            yield* configure(s, stallTimeoutSeconds);
-          }),
+        yield* operation(id, (gate) =>
+          gate.withPermits(1)(
+            Effect.gen(function* () {
+              yield* reopen(id, actor);
+              yield* lock(id)(
+                Effect.gen(function* () {
+                  const { s } = yield* authorize(id, actor, "configure");
+                  yield* configure(s, stallTimeoutSeconds);
+                }),
+              );
+            }),
+          ),
         );
         break;
       }
+      case "unsettle":
+        yield* operation(id, (gate) => gate.withPermits(1)(reopen(id, actor)));
+        break;
       case "add":
         yield* operation(id, (gate) => gate.withPermits(1)(add(id, actor, input)));
         break;

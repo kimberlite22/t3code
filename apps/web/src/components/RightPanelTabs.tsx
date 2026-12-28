@@ -53,6 +53,7 @@ import {
   FileDiff,
   Files,
   Globe2,
+  MessageSquareIcon,
   MessagesSquare,
   NetworkIcon,
   Plus,
@@ -117,6 +118,7 @@ import {
   useSharedPullRequestSummary,
 } from "~/state/pullRequests";
 import { useEnvironmentQuery } from "~/state/query";
+import { SWARM_COORDINATOR, swarmLook } from "@t3tools/client-runtime/swarm";
 import { useSwarmAgentLook } from "~/state/swarms";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 
@@ -167,10 +169,8 @@ export interface RightPanelTabsProps {
   onRenameDevice?: (surfaceId: string, title: string) => void;
   onCloseSurface: (surface: RightPanelSurface) => void;
   onCloseSelectedSurfaces: (surfaces: readonly RightPanelSurface[]) => void;
-  /** Moves a subagent, side chat or linked thread tab to the main screen. */
-  onOpenInMainView?: (
-    surface: Extract<RightPanelSurface, { kind: "thread" | "linked-thread" }>,
-  ) => void;
+  /** Moves a tab that holds a conversation to the main screen. */
+  onOpenInMainView?: (surface: MainViewSurface) => void;
   onCloseOtherSurfaces: (surface: RightPanelSurface) => void;
   onCloseSurfacesToRight: (surface: RightPanelSurface) => void;
   onCloseAllSurfaces: () => void;
@@ -190,6 +190,8 @@ export interface RightPanelTabsProps {
   onAddSubagents?: (() => void) | undefined;
   /** Absent where swarms are not offered. */
   onAddSwarm?: (() => void) | undefined;
+  /** Present while the swarm is the main view, so its coordinator's chat can open beside it. */
+  onAddCoordinatorChat?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
   browserAvailable: boolean;
@@ -283,6 +285,16 @@ type TabContextMenuAction =
 
 const TAB_SCROLL_EDGE_TOLERANCE = 1;
 const TAB_DRAG_MODIFIERS = [restrictToHorizontalAxis, restrictToFirstScrollableAncestor];
+
+export type MainViewSurface = Extract<
+  RightPanelSurface,
+  { kind: "thread" | "linked-thread" | "coordinator-chat" }
+>;
+
+const opensInMainView = (surface: RightPanelSurface): surface is MainViewSurface =>
+  surface.kind === "thread" ||
+  surface.kind === "linked-thread" ||
+  surface.kind === "coordinator-chat";
 
 function tabScrollViewport(root: HTMLDivElement | null): HTMLDivElement | null {
   return root?.querySelector<HTMLDivElement>('[data-slot="scroll-area-viewport"]') ?? null;
@@ -393,6 +405,8 @@ function RightPanelEmptyState(props: {
   onAddSubagents?: (() => void) | undefined;
   /** Absent where swarms are not offered. */
   onAddSwarm?: (() => void) | undefined;
+  /** Present while the swarm is the main view, so its coordinator's chat can open beside it. */
+  onAddCoordinatorChat?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
   browserAvailable: boolean;
@@ -494,6 +508,19 @@ function RightPanelEmptyState(props: {
             available: props.swarmAvailable,
             disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.swarm),
             onClick: props.onAddSwarm,
+          },
+        ]
+      : []),
+    ...(props.onAddCoordinatorChat
+      ? [
+          {
+            label: msg("Coordinator"),
+            description: msg("Message the coordinator beside the swarm."),
+            icon: MessageSquareIcon,
+            shortcut: "C",
+            available: true,
+            disabledReason: "",
+            onClick: props.onAddCoordinatorChat,
           },
         ]
       : []),
@@ -713,6 +740,8 @@ function surfaceTitle(
       return resolve(msg("Subagents"));
     case "swarm":
       return resolve(msg("Swarm"));
+    case "coordinator-chat":
+      return resolve(msg("Coordinator"));
     case "issue":
       // A git host numbers its issues; a tracker with keys of its own, such as Linear, names them.
       return /^\d+$/.test(surface.key) ? `#${surface.key}` : surface.key;
@@ -769,6 +798,8 @@ function previewFaviconOf(
   const capturedUrl = favicon && url && sameOrigin(favicon.pageUrl, url) ? favicon.dataUrl : null;
   return { url, capturedUrl };
 }
+
+const COORDINATOR_LOOK = swarmLook([], SWARM_COORDINATOR);
 
 function SurfaceIcon({
   surface,
@@ -833,6 +864,8 @@ function SurfaceIcon({
         </>
       );
     }
+    case "coordinator-chat":
+      return <SwarmAvatar look={COORDINATOR_LOOK} size="tab" />;
     case "issue":
       return <IssueSurfaceIcon surface={surface} environmentId={environmentId} />;
     case "thread":
@@ -1496,6 +1529,18 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
           },
         ]
       : []),
+    ...(props.onAddCoordinatorChat
+      ? [
+          {
+            label: msg("Coordinator"),
+            icon: MessageSquareIcon,
+            shortcut: "C",
+            available: true,
+            disabledReason: "",
+            onClick: props.onAddCoordinatorChat,
+          },
+        ]
+      : []),
     ...(props.onAddSideChat
       ? [
           {
@@ -1578,7 +1623,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
     if (surfaceIndex < 0) return;
 
     const items: ContextMenuItem<TabContextMenuAction>[] = [];
-    if ((surface.kind === "thread" || surface.kind === "linked-thread") && props.onOpenInMainView) {
+    if (opensInMainView(surface) && props.onOpenInMainView) {
       items.push({ id: "open-in-main-view", label: gt`Open in main view` });
     }
     if (isPreviewFileSurface(surface) && props.onKeepFile) {
@@ -1637,7 +1682,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
     );
     switch (action) {
       case "open-in-main-view":
-        if (surface.kind === "thread" || surface.kind === "linked-thread") {
+        if (opensInMainView(surface)) {
           props.onOpenInMainView?.(surface);
         }
         break;
@@ -2062,6 +2107,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             onAddDevice={props.onAddDevice}
             onAddSubagents={props.onAddSubagents}
             onAddSwarm={props.onAddSwarm}
+            onAddCoordinatorChat={props.onAddCoordinatorChat}
             onAddSideChat={props.onAddSideChat}
             browserAvailable={props.browserAvailable}
             terminalAvailable={props.terminalAvailable}
