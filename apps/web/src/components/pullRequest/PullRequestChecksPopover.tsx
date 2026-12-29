@@ -179,6 +179,14 @@ export function PullRequestChecksPopover({
       : variant === "summary"
         ? summary
         : null;
+  // This line stays in view for as long as checks run, so it pulses in a few steps. A turning
+  // spinner redraws the panel's glass on every screen refresh.
+  const running =
+    variant === "summary" &&
+    checksState === "pending" &&
+    !stale &&
+    checks !== undefined &&
+    !checks.some((check) => check.status === "action-required");
   return (
     <Popover
       onOpenChange={(open, details) => {
@@ -218,21 +226,14 @@ export function PullRequestChecksPopover({
         }
         onClick={(event) => event.stopPropagation()}
       >
-        {variant === "summary" &&
-        checksState === "pending" &&
-        !stale &&
-        checks !== undefined &&
-        !checks.some((check) => check.status === "action-required") ? (
-          <PullRequestCheckStatusIcon status="pending" />
-        ) : (
-          <presentation.Icon
-            aria-hidden
-            className={cn(
-              label === undefined || variant !== "icon" ? "size-3.5" : "size-3 shrink-0",
-              presentation.toneClassName,
-            )}
-          />
-        )}
+        <presentation.Icon
+          aria-hidden
+          className={cn(
+            label === undefined || variant !== "icon" ? "size-3.5" : "size-3 shrink-0",
+            presentation.toneClassName,
+            running && "motion-safe:animate-status-pulse",
+          )}
+        />
         {label !== undefined && variant === "icon" ? (
           <>
             {label}
