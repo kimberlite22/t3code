@@ -1,3 +1,4 @@
+import { observeSteppedAnimation } from "~/lib/visibleAnimation";
 import { T, msg, useGT, useMessages } from "gt-react";
 import { type MessageResolver } from "~/i18n/messages";
 import { type WorktreeSetupSnapshot, type WorktreeSetupStage } from "@t3tools/contracts";
@@ -19,7 +20,6 @@ import { useState, type ReactNode } from "react";
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
 import { MiddleTruncate } from "../ui/middle-truncate";
-import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { cn } from "~/lib/utils";
 import { tickLiveDuration } from "~/lib/tickTextContent";
 import { WorkLogRow } from "./WorkLog";
@@ -89,6 +89,7 @@ function ShimmerOverlay({ children }: { children: ReactNode }) {
   return (
     <span
       aria-hidden
+      ref={observeSteppedAnimation}
       className="live-activity-focus pointer-events-none absolute inset-y-0 select-none"
     >
       <span className="live-activity-focus-counter block">
@@ -133,10 +134,7 @@ function SetupHeaderRow({ snapshot }: { snapshot: WorktreeSetupSnapshot }) {
           tone,
         )}
       >
-        <span
-          ref={running ? observeVisibleAnimation : undefined}
-          className="relative min-w-0 shrink overflow-hidden whitespace-nowrap"
-        >
+        <span className="relative min-w-0 shrink overflow-hidden whitespace-nowrap">
           <span className="block truncate">{text}</span>
           {running ? <ShimmerOverlay>{text}</ShimmerOverlay> : null}
         </span>
@@ -182,10 +180,7 @@ function StageRow({
         </span>
       }
       label={
-        <span
-          ref={running ? observeVisibleAnimation : undefined}
-          className={cn("relative block truncate", stageRowClassName(stage.status))}
-        >
+        <span className={cn("relative block truncate", stageRowClassName(stage.status))}>
           {label}
           {running ? <ShimmerOverlay>{label}</ShimmerOverlay> : null}
         </span>

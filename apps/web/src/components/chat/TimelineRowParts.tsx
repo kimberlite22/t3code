@@ -1,3 +1,4 @@
+import { observeSteppedAnimation } from "~/lib/visibleAnimation";
 import { useMessages } from "gt-react";
 import { createContext, type ReactNode } from "react";
 import { cn } from "~/lib/utils";
@@ -55,6 +56,7 @@ export function ActivityShimmerOverlay({
   return (
     <span
       aria-hidden
+      ref={observeSteppedAnimation}
       className="live-activity-focus pointer-events-none absolute inset-y-0 select-none"
     >
       <span className="live-activity-focus-counter block">
