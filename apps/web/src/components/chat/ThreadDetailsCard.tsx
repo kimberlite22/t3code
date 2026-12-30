@@ -34,7 +34,7 @@ function CardFrame({
     <div
       {...props}
       className={cn(
-        "dropdown-glass isolate contain-paint grid max-h-full min-h-0 grid-rows-[minmax(0,1fr)] overflow-hidden rounded-2xl",
+        "relative isolate contain-paint grid p-px before:dropdown-glass before:pointer-events-none before:absolute before:inset-0 before:rounded-[inherit] max-h-full min-h-0 grid-rows-[minmax(0,1fr)] overflow-hidden rounded-2xl",
         maxHeight === undefined &&
           "max-h-[min(calc(100dvh-6.5rem),calc(var(--available-height,100dvh)-1rem))]",
       )}
