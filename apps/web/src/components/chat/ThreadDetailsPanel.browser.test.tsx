@@ -630,7 +630,10 @@ it("shows usage left of the chat, toggled with thread details, and in them when 
       }),
     ),
   );
-  await card.getByRole("button", { name: "What 100% gets you" }).click();
+  const fullWeek = card.getByRole("button", { name: /^What 100% gets you/ });
+  await expect.element(fullWeek).toHaveTextContent("~1.87B tokens");
+  await expect.element(fullWeek).toHaveTextContent("99%");
+  await fullWeek.click();
   // $100 a month is $23 a week, against $2,728 at API prices.
   await expect
     .element(card.getByRole("row", { name: /^At API prices\s+\$349\s+\$2,730$/ }))
