@@ -6,7 +6,65 @@ import { focusedThreadPopout } from "./threadPopoutStore";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-const ICON_PATHS: Record<string, ReadonlyArray<{ tag: string; attrs: Record<string, string> }>> = {
+type MenuIcon = NonNullable<ContextMenuItem["icon"]>;
+
+const ICON_PATHS: Record<
+  MenuIcon,
+  ReadonlyArray<{ tag: string; attrs: Record<string, string> }>
+> = {
+  "panel-right": [
+    { tag: "rect", attrs: { width: "18", height: "18", x: "3", y: "3", rx: "2" } },
+    { tag: "path", attrs: { d: "M15 3v18" } },
+  ],
+  "arrow-up-right": [
+    { tag: "path", attrs: { d: "M7 7h10v10" } },
+    { tag: "path", attrs: { d: "M7 17 17 7" } },
+  ],
+  "at-sign": [
+    { tag: "circle", attrs: { cx: "12", cy: "12", r: "4" } },
+    { tag: "path", attrs: { d: "M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8" } },
+  ],
+  square: [{ tag: "rect", attrs: { width: "18", height: "18", x: "3", y: "3", rx: "2" } }],
+  reply: [
+    { tag: "path", attrs: { d: "M20 18v-2a4 4 0 0 0-4-4H4" } },
+    { tag: "path", attrs: { d: "m9 17-5-5 5-5" } },
+  ],
+  "reply-all": [
+    { tag: "path", attrs: { d: "m12 17-5-5 5-5" } },
+    { tag: "path", attrs: { d: "M22 18v-2a4 4 0 0 0-4-4H7" } },
+    { tag: "path", attrs: { d: "m7 17-5-5 5-5" } },
+  ],
+  quote: [
+    {
+      tag: "path",
+      attrs: {
+        d: "M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z",
+      },
+    },
+    {
+      tag: "path",
+      attrs: {
+        d: "M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z",
+      },
+    },
+  ],
+  network: [
+    { tag: "rect", attrs: { x: "16", y: "16", width: "6", height: "6", rx: "1" } },
+    { tag: "rect", attrs: { x: "2", y: "16", width: "6", height: "6", rx: "1" } },
+    { tag: "rect", attrs: { x: "9", y: "2", width: "6", height: "6", rx: "1" } },
+    { tag: "path", attrs: { d: "M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3" } },
+    { tag: "path", attrs: { d: "M12 12V8" } },
+  ],
+  "square-arrow-down-left": [
+    { tag: "rect", attrs: { width: "18", height: "18", x: "3", y: "3", rx: "2" } },
+    { tag: "path", attrs: { d: "m16 8-8 8" } },
+    { tag: "path", attrs: { d: "M16 16H8V8" } },
+  ],
+  "square-arrow-out-up-right": [
+    { tag: "path", attrs: { d: "M21 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6" } },
+    { tag: "path", attrs: { d: "m21 3-9 9" } },
+    { tag: "path", attrs: { d: "M15 3h6v6" } },
+  ],
   archive: [
     { tag: "rect", attrs: { width: "20", height: "5", x: "2", y: "3", rx: "1" } },
     { tag: "path", attrs: { d: "M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" } },
@@ -229,7 +287,7 @@ const ICON_PATHS: Record<string, ReadonlyArray<{ tag: string; attrs: Record<stri
   ],
 };
 
-function createIconElement(name: string, tone: "neutral" | "destructive"): SVGSVGElement | null {
+function createIconElement(name: MenuIcon, tone: "neutral" | "destructive"): SVGSVGElement | null {
   const paths = ICON_PATHS[name];
   if (!paths || typeof document.createElementNS !== "function") {
     return null;

@@ -22,6 +22,46 @@ import type {
   DesktopAppActivationResponse,
 } from "./desktopAppActivation.ts";
 
+type ContextMenuIcon =
+  | "archive"
+  | "arrow-up-right"
+  | "at-sign"
+  | "check"
+  | "chevron-right"
+  | "circle-check"
+  | "clock"
+  | "copy"
+  | "eye"
+  | "eye-off"
+  | "folder"
+  | "folder-plus"
+  | "folder-tree"
+  | "git-branch"
+  | "hash"
+  | "list-tree"
+  | "mail-open"
+  | "message-square"
+  | "message-square-plus"
+  | "monitor-up"
+  | "network"
+  | "panel-right"
+  | "pencil"
+  | "pin"
+  | "pin-off"
+  | "quote"
+  | "refresh-cw"
+  | "reply"
+  | "reply-all"
+  | "settings"
+  | "square"
+  | "square-arrow-down-left"
+  | "square-arrow-out-up-right"
+  | "text-search"
+  | "timer"
+  | "trash"
+  | "ungroup"
+  | "user-plus";
+
 export interface ContextMenuItem<T extends string = string> {
   id: T;
   label: string;
@@ -29,7 +69,7 @@ export interface ContextMenuItem<T extends string = string> {
   destructive?: boolean;
   disabled?: boolean;
   header?: boolean;
-  icon?: string;
+  icon?: ContextMenuIcon;
   /** PNG data URL; takes precedence over `icon`. */
   iconImage?: string;
   separatorBefore?: boolean;
