@@ -1729,6 +1729,38 @@ it.live(
           commandId: CommandId.make("stop-reopened"),
         });
         yield* worker.drain();
+        const sharedTopLevel = ThreadId.make("top-level-shared");
+        const localEnv = `${worktree}/.env`;
+        yield* fs.writeFileString(localEnv, "SECRET=1\n");
+        yield* threads.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create-shared-top-level"),
+          threadId: sharedTopLevel,
+          projectId: thread.projectId,
+          title: "Shared checkout thread",
+          modelSelection: thread.modelSelection,
+          runtimeMode: thread.runtimeMode,
+          interactionMode: thread.interactionMode,
+          branch: thread.branch,
+          worktreePath: worktree,
+          createdBy: "agent",
+          creationSource: "mcp",
+        });
+        const reopenedPeer = (yield* service.details(swarmId)).peers.find(
+          (p) => p.threadId === threadId,
+        )!;
+        expect((yield* host.inspect(swarm, reopenedPeer)).working).toBe(true);
+        const refusedRemove = yield* Effect.flip(host.remove(swarm, reopenedPeer, true));
+        expect(refusedRemove.message).toBe(
+          "Worktree is still used by another thread. Worktree retained.",
+        );
+        expect(yield* fs.exists(localEnv)).toBe(true);
+        yield* threads.dispatch({
+          type: "thread.delete",
+          threadId: sharedTopLevel,
+          commandId: CommandId.make("delete-shared-top-level"),
+        });
+        yield* fs.remove(localEnv);
         expect((yield* service.manage("user", { action: "settle", swarmId })).swarm.status).toBe(
           "settled",
         );

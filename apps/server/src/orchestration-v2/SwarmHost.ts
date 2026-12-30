@@ -24,6 +24,7 @@ import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import { ACTIVE_RUN_STATUSES, ThreadManagementService } from "./ThreadManagementService.ts";
 import { ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
 import { ThreadLaunchService } from "./ThreadLaunchService.ts";
+import { worktreeUsedByOtherThread } from "./ThreadSettlementService.ts";
 import { cachedUsageLimits } from "./DelegatedTaskUsage.ts";
 import { invalid, type Host, type Snapshot } from "./SwarmEngine.ts";
 import {
@@ -426,6 +427,20 @@ export const makeLocalHost = Effect.gen(function* () {
     }
     return false;
   }, Effect.mapError(asFailure));
+  const usedByOtherThread = Effect.fn("SwarmHost.usedByOtherThread")(function* (
+    threadId: ThreadId,
+    worktreePath: string,
+  ) {
+    const read = yield* threads.readShellSnapshot({ worktreePath });
+    const snapshot = yield* read;
+    const swarmPeers = snapshot.threads.filter((other) => other.lineage.swarmPeer === true);
+    // Sibling peers in the same swarm are tracked by SwarmEngine.kill/settle;
+    // settle archives them after remove, so exclude them here.
+    return worktreeUsedByOtherThread(threadId, {
+      threads: snapshot.threads.filter((other) => other.lineage.swarmPeer !== true),
+      archivedThreads: [...snapshot.archivedThreads, ...swarmPeers],
+    });
+  }, Effect.mapError(asFailure));
   const inspect: Host["inspect"] = Effect.fn("SwarmHost.inspect")(function* (s, p) {
     const t = yield* threads.getThreadShell(p.threadId);
     const worktreePath = p.worktreePath ?? t?.worktreePath ?? null;
@@ -439,7 +454,15 @@ export const makeLocalHost = Effect.gen(function* () {
     };
     if (p.workspaceMode === "inherit" || !worktreePath) return check;
     const cwd = yield* root(s.projectId);
-    return yield* inspectWorktree(git, fs, cwd, worktreePath, check, s);
+    const inspected = yield* inspectWorktree(git, fs, cwd, worktreePath, check, s);
+    if (
+      inspected.worktreePath !== null &&
+      !inspected.working &&
+      (yield* usedByOtherThread(p.threadId, inspected.worktreePath))
+    ) {
+      return { ...inspected, working: true };
+    }
+    return inspected;
   }, Effect.mapError(asFailure));
   // Git checks -d against the checkout it runs in, and the coordinator's has the peers' merges. A
   // linked peer's coordinator is on another machine.
@@ -458,6 +481,8 @@ export const makeLocalHost = Effect.gen(function* () {
     if (p.workspaceMode !== "worktree") return;
     if (!p.worktreePath || !(yield* fs.exists(p.worktreePath)))
       return yield* deleteBranch(s, p.name).pipe(Effect.ignore({ log: "Debug" }));
+    if (yield* usedByOtherThread(p.threadId, p.worktreePath))
+      return yield* invalid("Worktree is still used by another thread. Worktree retained.");
     if (!force && (yield* working(yield* threads.getThreadShell(p.threadId))))
       return yield* invalid("Swarm checkout ownership changed. Worktree retained.");
     const cwd = yield* root(s.projectId);
