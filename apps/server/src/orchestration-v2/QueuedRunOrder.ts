@@ -4,6 +4,7 @@ import type {
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
+import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 
 // Stored queue positions only order runs within one of these lanes; nothing keeps them comparable
@@ -33,17 +34,25 @@ export function queuedRunsInDeliveryOrder(
   const queued = projection.runs.filter((run) => run.status === "queued");
   if (queued.length < 2) return queued;
 
+  const latest = latestExecutedRun(projection.runs);
   const queuedIds = new Set(queued.map((run) => run.userMessageId));
-  const laneByMessageId = new Map<MessageId, (typeof LANES)[number]>();
+  if (latest !== null) queuedIds.add(latest.userMessageId);
+  const messageById = new Map<
+    MessageId,
+    Pick<OrchestrationV2ConversationMessage, "delegatedCompletion" | "notification">
+  >();
   for (const message of projection.messages) {
-    if (queuedIds.has(message.id)) laneByMessageId.set(message.id, queueLane(message));
+    if (queuedIds.has(message.id)) messageById.set(message.id, message);
   }
   queued.sort(
     (left, right) =>
       (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal) ||
       left.ordinal - right.ordinal,
   );
-  const laneOf = (run: OrchestrationV2Run) => laneByMessageId.get(run.userMessageId) ?? "message";
+  const laneOf = (run: OrchestrationV2Run) => {
+    const message = messageById.get(run.userMessageId);
+    return message === undefined ? "message" : queueLane(message);
+  };
   if (queued.every((run) => laneOf(run) === "message")) return queued;
   const lanes = LANES.map((lane) => ({
     runs: queued.filter((run) => laneOf(run) === lane),
@@ -66,7 +75,38 @@ export function queuedRunsInDeliveryOrder(
         next = { lane, run };
       }
     }
-    if (next === undefined) return ordered;
+    if (next === undefined) {
+      // Run the latest task's background wake before switching to a different queued task so it
+      // cannot settle the earlier task after the later task's report. Stop after one wake so a
+      // wake burst cannot starve queued tasks.
+      const latestMessage = latest === null ? undefined : messageById.get(latest.userMessageId);
+      if (
+        latest === null ||
+        latestMessage === undefined ||
+        latestMessage.notification?.source.kind === "background_task" ||
+        latest.status === "preparing" ||
+        latest.status === "starting" ||
+        latest.status === "running" ||
+        latest.status === "waiting"
+      ) {
+        return ordered;
+      }
+      const firstOtherTaskIndex = ordered.findIndex(
+        (run) => laneOf(run) === "message" && run.delegatedTaskId !== latest.delegatedTaskId,
+      );
+      if (firstOtherTaskIndex === -1) return ordered;
+      const wakeIndex = ordered.findIndex(
+        (run, index) =>
+          index > firstOtherTaskIndex &&
+          run.queueHeld !== true &&
+          run.delegatedTaskId === latest.delegatedTaskId &&
+          messageById.get(run.userMessageId)?.notification?.source.kind === "background_task",
+      );
+      if (wakeIndex === -1) return ordered;
+      const [wake] = ordered.splice(wakeIndex, 1);
+      if (wake !== undefined) ordered.splice(firstOtherTaskIndex, 0, wake);
+      return ordered;
+    }
     ordered.push(next.run);
     next.lane.index += 1;
   }
