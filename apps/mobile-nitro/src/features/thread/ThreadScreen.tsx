@@ -28,6 +28,7 @@ import {
 } from "@t3tools/client-runtime/state/shell";
 import {
   deriveProviderSubagentStatus,
+  activeGoalLabel,
   deriveRunlessWorkStartedAt,
   deriveThreadActivityRun,
   deriveThreadRuntime,
@@ -1196,13 +1197,14 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
 
   const title = shell?.title ?? params.title;
   // A running git action shows here, like apps/mobile's progress toast.
-  const subtitle =
+  const threadSubtitle =
     gitMenu.busy ??
     (syncingMessages
       ? m(msg("Syncing messages…"))
       : environmentLabel !== undefined
         ? `${projectTitle} · ${environmentLabel}`
         : projectTitle);
+  const subtitle = activeGoalLabel(shell?.goal, m, threadSubtitle) ?? threadSubtitle;
   const header =
     titleMenu && Platform.OS === "ios" && !posture.startsWith("duo")
       ? iosThreadMenuTitle(

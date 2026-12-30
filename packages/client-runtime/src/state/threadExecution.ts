@@ -1123,6 +1123,15 @@ function formatGoalTokens(tokens: number): string {
   return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, "")}m`;
 }
 
+export function activeGoalLabel(
+  goal: OrchestrationV2ProviderGoal | null | undefined,
+  resolve: M,
+  subtitle?: string,
+): string | null {
+  if (goal?.status !== "active") return null;
+  return subtitle ? resolve(msg`Goal active, ${{ subtitle }}`) : resolve(msg("Goal active"));
+}
+
 export function presentProviderGoal(
   goal: OrchestrationV2ProviderGoal,
   working: boolean,

@@ -8078,6 +8078,8 @@
   "756cd5b9680a8ab3": "Goal hit a usage limit",
   "f3ab6e5bf749dd05": "Goal reached its token budget",
   "caf3f25b645c4205": "Goal complete",
+  "aaf364805c19323b": ["Goal active, ", ["subtitle"]],
+  "7b68fc2b69a75a88": "Goal active",
   "c2c6dc4b52093b02": [["used"], " tokens"],
   "7c23536b145592bd": [["used"], " / ", ["budget"], " tokens"],
   "74af4f04a85b01e1": [

@@ -16,7 +16,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, Var } from "gt-react";
-import { ChevronDownIcon, CircleAlertIcon } from "lucide-react";
+import { ChevronDownIcon, CircleAlertIcon, TargetIcon } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -61,6 +61,7 @@ interface ChatHeaderProps {
   activeThreadEnvironmentId: EnvironmentId;
   activeThreadId: ThreadId;
   activeThreadTitle: string;
+  activeGoalLabel?: string | null;
   activeThreadLinkOrigin?: string | null | undefined;
   isServerThread: boolean;
   activeProject: EnvironmentProject | null;
@@ -96,6 +97,7 @@ export const ChatHeader = memo(function ChatHeader({
   activeThreadEnvironmentId,
   activeThreadId,
   activeThreadTitle,
+  activeGoalLabel,
   activeThreadLinkOrigin,
   isServerThread,
   activeProject,
@@ -307,7 +309,7 @@ export const ChatHeader = memo(function ChatHeader({
     <div
       ref={breadcrumbContainerRef}
       className={cn(
-        "flex min-w-0 flex-1 items-center gap-2 sm:gap-3",
+        "@container/thread-heading flex min-w-0 flex-1 items-center gap-2 sm:gap-3",
         rightPanelOpen ? "pr-10 pointer-coarse:pr-12" : "pr-24 pointer-coarse:pr-32",
       )}
       onContextMenu={handleHeaderContextMenu}
@@ -466,6 +468,17 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
+      {activeGoalLabel ? (
+        <SharedTooltipTrigger
+          label={activeGoalLabel}
+          render={
+            <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-sm text-foreground [-webkit-app-region:no-drag]" />
+          }
+        >
+          <TargetIcon aria-hidden className="size-3.5 text-info" />
+          <span className="@max-[22rem]/thread-heading:sr-only">{activeGoalLabel}</span>
+        </SharedTooltipTrigger>
+      ) : null}
       {swarmView ? (
         <ToggleGroup
           aria-label={gt`Main view`}
