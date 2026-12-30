@@ -3259,6 +3259,7 @@ export const make = Effect.gen(function* () {
     }
     const resolved = yield* resolvePrBase(cwd, branch, details.upstreamRef, headContext);
     const baseBranch = requestedBase ?? resolved.baseBranch;
+    let actualBaseBranch = baseBranch;
     const generated = yield* content({
       provider,
       baseBranch,
@@ -3286,10 +3287,10 @@ export const make = Effect.gen(function* () {
       phase: "pr",
       label: `Creating ${terms.singular}...`,
     });
-    const createdAfterError = yield* provider
-      .createChangeRequest({
+    const submitCreate = (targetBase: string) =>
+      provider.createChangeRequest({
         cwd,
-        baseRefName: baseBranch,
+        baseRefName: targetBase,
         headSelector: headContext.preferredHeadSelector,
         ...(provider.kind === "gitlab" &&
         headContext.isCrossRepository &&
@@ -3304,20 +3305,121 @@ export const make = Effect.gen(function* () {
         title: generated.title,
         bodyFile,
         ...(draft ? { draft: true } : {}),
-      })
-      .pipe(
-        Effect.as(null),
-        Effect.catch((error) =>
-          findOpenPr(cwd, headContext, undefined, baseBranch, provider).pipe(
-            Effect.orElseSucceed(() => null),
-            Effect.filterOrFail(
-              (found): found is NonNullable<typeof found> => found !== null,
-              () => error,
+      });
+    const createdAfterError = yield* submitCreate(baseBranch).pipe(
+      Effect.as(null),
+      Effect.catch((error) =>
+        Effect.gen(function* () {
+          const text = `${error.detail} ${error.message}`;
+          if (
+            requestedBase !== undefined ||
+            !/\bbase\b[^\r\n]*\binvalid\b|\binvalid\b[^\r\n]*\bbase\b/i.test(text)
+          ) {
+            return yield* findOpenPr(cwd, headContext, undefined, baseBranch, provider).pipe(
+              Effect.orElseSucceed(() => null),
+              Effect.filterOrFail(
+                (found): found is NonNullable<typeof found> => found !== null,
+                () => error,
+              ),
+            );
+          }
+          const fallbackBase =
+            (yield* provider.getDefaultBranch({ cwd }).pipe(Effect.orElseSucceed(() => null))) ??
+            (yield* gitCore.resolvePrimaryRemoteName(cwd).pipe(
+              Effect.flatMap((remoteName) => gitCore.resolveDefaultBranchName(cwd, remoteName)),
+              Effect.orElseSucceed(() => null),
+            )) ??
+            "main";
+          if (fallbackBase === baseBranch || fallbackBase === headContext.headBranch) {
+            return yield* error;
+          }
+          // Only retry against the default branch when it covers the exact same commits and
+          // merge base as the inferred base, so an unpublished base branch cannot widen the PR.
+          const sameCommitRange = yield* Effect.gen(function* () {
+            const remoteName =
+              headContext.remoteName ??
+              (yield* gitCore
+                .resolvePrimaryRemoteName(cwd)
+                .pipe(Effect.orElseSucceed(() => null)));
+            if (!remoteName) return false;
+            const fallbackRef = `refs/remotes/${remoteName}/${fallbackBase}`;
+            const [baseRange, fallbackRange, baseMergeBase, fallbackMergeBase] = yield* Effect.all([
+              gitCore.execute({
+                operation: "openPrFromBranch.checkBaseCommits",
+                cwd,
+                args: ["rev-list", `${resolved.baseRef}..HEAD`],
+                timeoutMs: 5_000,
+              }),
+              gitCore.execute({
+                operation: "openPrFromBranch.checkFallbackCommits",
+                cwd,
+                args: ["rev-list", `${fallbackRef}..HEAD`],
+                timeoutMs: 5_000,
+              }),
+              gitCore.execute({
+                operation: "openPrFromBranch.checkBaseMergeBase",
+                cwd,
+                args: ["merge-base", "--all", resolved.baseRef, "HEAD"],
+                timeoutMs: 5_000,
+              }),
+              gitCore.execute({
+                operation: "openPrFromBranch.checkFallbackMergeBase",
+                cwd,
+                args: ["merge-base", "--all", fallbackRef, "HEAD"],
+                timeoutMs: 5_000,
+              }),
+            ]);
+            const baseCommits = baseRange.stdout.trim();
+            const fallbackCommits = fallbackRange.stdout.trim();
+            if (baseCommits.length === 0 || baseCommits !== fallbackCommits) return false;
+            const left = baseMergeBase.stdout
+              .trim()
+              .split(/\r?\n/)
+              .filter(Boolean)
+              .sort()
+              .join("\n");
+            const right = fallbackMergeBase.stdout
+              .trim()
+              .split(/\r?\n/)
+              .filter(Boolean)
+              .sort()
+              .join("\n");
+            return left.length > 0 && left === right;
+          }).pipe(Effect.orElseSucceed(() => false));
+          if (!sameCommitRange) {
+            return yield* new GitManagerError({
+              operation: "runPrStep",
+              cwd,
+              detail:
+                `Inferred base branch "${baseBranch}" was rejected as invalid. ` +
+                `Refusing to fall back to "${fallbackBase}" automatically because it could ` +
+                `include different commits than the generated PR description covers. ` +
+                `Pass base "${fallbackBase}" explicitly after checking the branch diff.`,
+              cause: error,
+            });
+          }
+          yield* Effect.logWarning("GitManager.openPrFromBranch retrying with default base", {
+            provider: provider.kind,
+            inferredBase: baseBranch,
+            fallbackBase,
+          });
+          actualBaseBranch = fallbackBase;
+          return yield* submitCreate(fallbackBase).pipe(
+            Effect.as(null),
+            Effect.catch((retryError) =>
+              findOpenPr(cwd, headContext, undefined, fallbackBase, provider).pipe(
+                Effect.orElseSucceed(() => null),
+                Effect.filterOrFail(
+                  (found): found is NonNullable<typeof found> => found !== null,
+                  () => retryError,
+                ),
+              ),
             ),
-          ),
-        ),
-        Effect.ensuring(fileSystem.remove(bodyFile).pipe(Effect.ignore)),
-      );
+          );
+        }),
+      ),
+      Effect.ensuring(fileSystem.remove(bodyFile).pipe(Effect.ignore)),
+    );
     if (createdAfterError) {
       return {
         status: "opened_existing" as const,
@@ -3330,7 +3432,7 @@ export const make = Effect.gen(function* () {
     }
 
     // The PR already exists at this point, so a failed lookup only loses its metadata.
-    const created = yield* findOpenPr(cwd, headContext, undefined, baseBranch, provider).pipe(
+    const created = yield* findOpenPr(cwd, headContext, undefined, actualBaseBranch, provider).pipe(
       Effect.catch((error) =>
         Effect.logWarning("GitManager.runPrStep lookup after create failed", {
           provider: provider.kind,
@@ -3341,7 +3443,7 @@ export const make = Effect.gen(function* () {
     if (!created) {
       return {
         status: "created" as const,
-        baseBranch,
+        baseBranch: actualBaseBranch,
         headBranch: headContext.headBranch,
         title: generated.title,
       };
