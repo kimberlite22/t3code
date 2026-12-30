@@ -1,15 +1,13 @@
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
-import { describe, expect, it } from "vite-plus/test";
+import { beforeAll, describe, expect, it } from "vite-plus/test";
 
 const mobileRoot = NodePath.resolve(__dirname, "..");
 const requireFromMobile = NodeModule.createRequire(NodePath.join(mobileRoot, "package.json"));
 const babel: {
   transformFileSync: (file: string, options: Record<string, unknown>) => unknown;
 } = requireFromMobile("@babel/core");
-const metroConfig: Promise<{ transformer: { babelTransformerPath: string } }> =
-  requireFromMobile("./metro.config.js");
 
 // Remove bailout entries and manual memoization when compilation starts; this check rejects stale entries.
 const KNOWN_BAILOUTS: Record<string, string> = {
@@ -136,9 +134,24 @@ function compilerCachedCalls(file: string, callee: string): boolean[] {
 }
 
 describe("React Compiler coverage", () => {
-  it("Metro's transformer applies the compiler", async () => {
-    const { transformer } = await metroConfig;
-    const metroTransformer = requireFromMobile(transformer.babelTransformerPath);
+  let metroTransformer: {
+    transform: (input: {
+      filename: string;
+      src: string;
+      plugins: ReadonlyArray<unknown>;
+      options: Record<string, unknown>;
+    }) => { ast: { program: { body: unknown } } };
+  };
+
+  // Loading Metro's config alone can exceed a test's 60 s limit on a busy machine.
+  beforeAll(async () => {
+    const { transformer } = await (requireFromMobile("./metro.config.js") as Promise<{
+      transformer: { babelTransformerPath: string };
+    }>);
+    metroTransformer = requireFromMobile(transformer.babelTransformerPath);
+  }, 180_000);
+
+  it("Metro's transformer applies the compiler", () => {
     const filename = NodePath.join(
       mobileRoot,
       "src/features/archive/ArchivedThreadsRouteScreen.tsx",
