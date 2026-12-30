@@ -67,6 +67,18 @@ export interface AppearanceFontPreferences {
   readonly sizeCode: number;
   readonly smoothing: boolean;
   readonly separate: boolean;
+  readonly touch: boolean;
+}
+
+/** Touch screens past phone width; phones already get larger controls below `sm`. */
+export const TOUCH_INTERFACE_MEDIA_QUERY = "(pointer: coarse) and (min-width: 640px)";
+// Desktop sizes are read further away and hit with a mouse.
+export const TOUCH_INTERFACE_FONT_SIZE_INCREASE = 2;
+export const TOUCH_CODE_FONT_SIZE_INCREASE = 1;
+
+/** The root font size in pixels. Controls and spacing are in rem, so they grow with it. */
+export function resolveInterfaceFontSize(size: number, touch: boolean): number {
+  return clampInterfaceFontSize(size) + (touch ? TOUCH_INTERFACE_FONT_SIZE_INCREASE : 0);
 }
 
 /** Interface size sets the root; prompt and code use pixels to avoid double scaling. */
@@ -98,12 +110,14 @@ export function applyAppearanceFontVariables(
     root.style.setProperty("--list-marker-sans", `${(markerWidth / PROBE_FONT_SIZE).toFixed(3)}em`);
   }
 
-  root.style.fontSize = `${clampInterfaceFontSize(preferences.sizeInterface)}px`;
+  root.style.fontSize = `${resolveInterfaceFontSize(preferences.sizeInterface, preferences.touch)}px`;
   root.style.setProperty(
     "--font-size-prompt",
     preferences.separate ? `${clampPromptFontSize(preferences.sizePrompt)}px` : "var(--text-sm)",
   );
-  const code = clampCodeFontSize(preferences.sizeCode);
+  const code =
+    clampCodeFontSize(preferences.sizeCode) +
+    (preferences.touch ? TOUCH_CODE_FONT_SIZE_INCREASE : 0);
   root.style.setProperty("--font-size-code", `${code}px`);
   root.style.setProperty("--diffs-font-size", `${code}px`);
 

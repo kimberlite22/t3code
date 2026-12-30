@@ -300,6 +300,22 @@ export function dismissContextMenu(restoreFocus = true): void {
   activeContextMenuDismiss = null;
 }
 
+/** Keeps the rest of a tap that closed the menu from also pressing what lies behind it. */
+function swallowTap(view: Window) {
+  const types = ["touchstart", "touchend", "touchcancel", "pointerup", "mousedown", "click"];
+  const release = () => {
+    for (const type of types) view.removeEventListener(type, swallow, true);
+  };
+  const swallow = (event: Event) => {
+    event.stopPropagation();
+    if (event.type === "touchend" && event.cancelable) event.preventDefault();
+    if (event.type === "touchend" || event.type === "touchcancel") view.setTimeout(release);
+  };
+  for (const type of types) {
+    view.addEventListener(type, swallow, { capture: true, passive: false });
+  }
+}
+
 export function showContextMenuFallback<T extends string>(
   items: readonly ContextMenuItem<T>[],
   position?: { x: number; y: number },
@@ -313,6 +329,7 @@ export function showContextMenuFallback<T extends string>(
     const popout = focusedThreadPopout();
     const view = popout?.window ?? window;
     const ownerDocument = popout?.window.document ?? document;
+    const touch = view.matchMedia("(pointer: coarse)").matches;
     let focusedElement = ownerDocument.activeElement;
     while (focusedElement?.shadowRoot?.activeElement) {
       focusedElement = focusedElement.shadowRoot.activeElement;
@@ -353,7 +370,7 @@ export function showContextMenuFallback<T extends string>(
         activeContextMenuDismiss = null;
       }
       ownerDocument.removeEventListener("keydown", onKeyDown, true);
-      ownerDocument.removeEventListener("pointerdown", onPointerDown, true);
+      view.removeEventListener("pointerdown", onPointerDown, true);
       ownerDocument.removeEventListener("contextmenu", onContextMenu, true);
       ownerDocument.removeEventListener("focusin", onFocusIn);
       view.removeEventListener("blur", onWindowBlur);
@@ -446,6 +463,10 @@ export function showContextMenuFallback<T extends string>(
     const onPointerDown = (event: PointerEvent) => {
       if (!canDismissFromPointer || isNodeWithinMenuStack(event.target, menuStack)) {
         return;
+      }
+      if (event.pointerType === "touch") {
+        event.stopPropagation();
+        swallowTap(view);
       }
       cleanup(null);
     };
@@ -546,8 +567,7 @@ export function showContextMenuFallback<T extends string>(
           : isLeafDestructive
             ? `${rowBase} text-destructive-foreground hover:bg-destructive/10 hover:text-destructive-foreground`
             : `${rowBase} text-foreground hover:bg-accent hover:text-accent-foreground`;
-        button.style.cssText =
-          "display:flex;width:100%;min-height:1.75rem;align-items:center;gap:0.5rem;border:0;border-radius:var(--radius-sm);background:transparent;padding:0.25rem 0.5rem;color:var(--contrast-foreground);font-family:var(--font-sans,system-ui,sans-serif);font-size:0.875rem;line-height:1.25rem;text-align:left;cursor:default;";
+        button.style.cssText = `display:flex;width:100%;min-height:${touch ? "2.25rem" : "1.75rem"};align-items:center;gap:0.5rem;border:0;border-radius:var(--radius-sm);background:transparent;padding:0.25rem 0.5rem;color:var(--contrast-foreground);font-family:var(--font-sans,system-ui,sans-serif);font-size:0.875rem;line-height:1.25rem;text-align:left;cursor:default;`;
         if (isLeafDestructive) {
           button.style.color = "var(--destructive-foreground)";
         }
@@ -804,7 +824,8 @@ export function showContextMenuFallback<T extends string>(
     };
 
     ownerDocument.addEventListener("keydown", onKeyDown, true);
-    ownerDocument.addEventListener("pointerdown", onPointerDown, true);
+    // On the window, ahead of the outside-press handlers other popups keep on the document.
+    view.addEventListener("pointerdown", onPointerDown, true);
     ownerDocument.addEventListener("contextmenu", onContextMenu, true);
     openMenu(items, position?.x ?? 0, position?.y ?? 0, 0);
     menuButton?.setAttribute("aria-expanded", "true");
@@ -814,7 +835,8 @@ export function showContextMenuFallback<T extends string>(
     // Text fields always match :focus-visible, so they say nothing about how the menu opened.
     const openedFromKeyboard =
       source === "keyboard" ||
-      (previouslyFocusedElement?.matches(":focus-visible") &&
+      (!touch &&
+        previouslyFocusedElement?.matches(":focus-visible") &&
         !previouslyFocusedElement.matches('input, textarea, select, [contenteditable="true"]'));
     const firstAction = openedFromKeyboard
       ? menuStack[0]?.querySelector<HTMLButtonElement>("button:not(:disabled)")

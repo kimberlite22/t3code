@@ -284,7 +284,7 @@ function MessageRow({
           </div>
           <div className="ms-auto flex shrink-0 items-center gap-1">
             {canReply ? (
-              <span className="opacity-0 transition-opacity group-focus-within/msg:opacity-100 group-hover/msg:opacity-100 focus-within:opacity-100">
+              <span className="opacity-0 transition-opacity pointer-coarse:opacity-100 group-focus-within/msg:opacity-100 group-hover/msg:opacity-100 focus-within:opacity-100">
                 <Button
                   size="icon-xs"
                   variant="ghost-muted"

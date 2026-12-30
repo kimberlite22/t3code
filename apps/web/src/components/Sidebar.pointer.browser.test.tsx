@@ -20,6 +20,7 @@ function pointer(type: string, values: PointerEventInit = {}) {
 
 function gesture(
   extraOptions: Partial<ConstructorParameters<typeof SidebarPointerSensor>[0]["options"]> = {},
+  event = pointer("pointerdown"),
 ) {
   const callbacks = {
     onStart: vi.fn(),
@@ -32,7 +33,7 @@ function gesture(
   const onFinish = vi.fn();
   const props = {
     active: "thread",
-    event: pointer("pointerdown"),
+    event,
     options: { distance: 6, onAttach: vi.fn(), onFinish, ...extraOptions },
     ...callbacks,
   } as unknown as SensorProps<ConstructorParameters<typeof SidebarPointerSensor>[0]["options"]>;
@@ -110,5 +111,28 @@ describe("sidebar pointer lifecycle", () => {
 
     expect(press.onCancel).not.toHaveBeenCalled();
     expect(onClick).toHaveBeenCalledOnce();
+  });
+
+  // Safari cancels the pointer once it scrolls, so a held finger has to keep the page still.
+  it("scrolls under a quick finger and drags under a held one", () => {
+    using _environment = setup();
+    const at = <E extends Event>(event: E, timeStamp: number) =>
+      Object.defineProperty(event, "timeStamp", { value: timeStamp });
+    const slide = (heldFor: number) => {
+      const press = at(pointer("pointerdown", { pointerType: "touch" }), 1000);
+      const drag = gesture({}, press);
+      const scroll = at(
+        new Event("touchmove", { bubbles: true, cancelable: true }),
+        1000 + heldFor,
+      );
+      document.dispatchEvent(scroll);
+      document.dispatchEvent(
+        at(pointer("pointermove", { pointerType: "touch", clientY: 40 }), 1000 + heldFor),
+      );
+      return { dragged: drag.onStart.mock.calls.length > 0, scrolls: !scroll.defaultPrevented };
+    };
+
+    expect(slide(100)).toEqual({ dragged: false, scrolls: true });
+    expect(slide(300)).toEqual({ dragged: true, scrolls: false });
   });
 });

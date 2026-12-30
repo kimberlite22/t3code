@@ -89,6 +89,7 @@ import {
 import { readLocalApi } from "~/localApi";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { confirmTerminalClose } from "~/lib/terminalCloseConfirm";
+import { useMediaQuery } from "../hooks/useMediaQuery";
 import { useClientSettings } from "../hooks/useSettings";
 import { getFileMetadataQueryAtom } from "../hooks/useFileMetadata";
 import { FileMetadataThreadContext } from "../hooks/FileMetadataThreadProvider";
@@ -116,6 +117,8 @@ import {
 import {
   resolveTerminalFontPreference,
   resolveTerminalFontSizePreference,
+  TOUCH_CODE_FONT_SIZE_INCREASE,
+  TOUCH_INTERFACE_MEDIA_QUERY,
   TYPOGRAPHY_ADVANCED_STORAGE_KEY,
 } from "../appearanceFonts";
 import { isPressMove } from "~/lib/pressPointer";
@@ -676,13 +679,15 @@ function TerminalSessionViewport({
       terminal: settings.fontFamilyTerminal,
     }),
   );
-  const terminalFontSize = useClientSettings((settings) =>
-    resolveTerminalFontSizePreference({
-      advanced: advancedTypography,
-      code: settings.fontSizeCode,
-      terminal: settings.fontSizeTerminal,
-    }),
-  );
+  const touch = useMediaQuery(TOUCH_INTERFACE_MEDIA_QUERY);
+  const terminalFontSize =
+    useClientSettings((settings) =>
+      resolveTerminalFontSizePreference({
+        advanced: advancedTypography,
+        code: settings.fontSizeCode,
+        terminal: settings.fontSizeTerminal,
+      }),
+    ) + (touch ? TOUCH_CODE_FONT_SIZE_INCREASE : 0);
   const terminalFontRef = useRef({ family: terminalFontFamily, size: terminalFontSize });
   // Keyed by the launch (see TerminalViewport), so the atom is fixed for this surface.
   const terminalSessionAtom = attachedTerminalSessionAtom(environmentId, {
@@ -1545,7 +1550,11 @@ function TerminalActionButton({
         render={
           <button
             type="button"
-            className={cn(className, disabled && "opacity-64 cursor-not-allowed")}
+            className={cn(
+              className,
+              "pointer-coarse:px-2.5 pointer-coarse:py-1.5",
+              disabled && "opacity-64 cursor-not-allowed",
+            )}
             onClick={disabled ? undefined : onClick}
             aria-label={label}
             aria-disabled={disabled}
@@ -2228,8 +2237,8 @@ export default function ThreadTerminalDrawer({
           </div>
 
           {hasTerminalSidebar && (
-            <aside className="flex w-36 min-w-36 flex-col border border-border/70 bg-muted/10">
-              <div className="flex h-[22px] items-stretch justify-end border-b border-border/70">
+            <aside className="flex w-36 min-w-36 flex-col border border-border/70 bg-muted/10 pointer-coarse:w-48 pointer-coarse:min-w-48">
+              <div className="flex h-[22px] pointer-coarse:h-9 items-stretch justify-end border-b border-border/70">
                 {/* Sits above the taller touch resize handle so its buttons keep their taps. */}
                 <div className="inline-flex h-full items-stretch any-pointer-coarse:relative any-pointer-coarse:z-30">
                   <TerminalActionButton

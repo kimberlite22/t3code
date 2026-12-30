@@ -14,6 +14,7 @@ import {
 import * as Schema from "effect/Schema";
 import { useGT } from "gt-react";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 import { isMacPlatform } from "../../lib/utils";
 import { Input } from "../ui/input";
@@ -25,6 +26,9 @@ import {
   resolveDefaultFamilyLabel,
   resolveTerminalFontPreference,
   resolveTerminalFontSizePreference,
+  TOUCH_CODE_FONT_SIZE_INCREASE,
+  TOUCH_INTERFACE_FONT_SIZE_INCREASE,
+  TOUCH_INTERFACE_MEDIA_QUERY,
   TYPOGRAPHY_ADVANCED_STORAGE_KEY,
 } from "../../appearanceFonts";
 import { AdvancedSettings } from "./AdvancedSettings";
@@ -68,17 +72,29 @@ function useFontDefaultFamilies() {
   };
 }
 
+/** Says how much larger than the setting this touch screen draws the text; null elsewhere. */
+function useTouchSizeNote(increase: number): string | null {
+  const gt = useGT();
+  const touch = useMediaQuery(TOUCH_INTERFACE_MEDIA_QUERY);
+  return touch ? gt`This touch screen adds ${{ increase }}px.` : null;
+}
+
+function withTouchNote(description: string, note: string | null): string {
+  return note === null ? description : `${description} ${note}`;
+}
+
 function InterfaceFontRow({ preview }: { preview?: ReactNode }) {
   const gt = useGT();
   const searchableSetting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const defaults = useFontDefaultFamilies();
+  const touchNote = useTouchSizeNote(TOUCH_INTERFACE_FONT_SIZE_INCREASE);
   return (
     <FontFamilySettingsRow
       {...searchableSetting("interface-font")}
       resetLabel={gt`Reset interface font to default`}
-      description={gt`Everything outside code blocks and the terminal.`}
+      description={withTouchNote(gt`Everything outside code blocks and the terminal.`, touchNote)}
       defaultFamily={defaults.sans}
       defaultValue={DEFAULT_UNIFIED_SETTINGS.fontFamilySans}
       value={settings.fontFamilySans}
@@ -152,12 +168,16 @@ function CodeFontRow({
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const defaults = useFontDefaultFamilies();
+  const touchNote = useTouchSizeNote(TOUCH_CODE_FONT_SIZE_INCREASE);
   return (
     <FontFamilySettingsRow
       {...searchableSetting("code-font")}
       {...(title !== undefined ? { title } : {})}
       resetLabel={resetLabel ?? gt`Reset code font to default`}
-      description={description ?? gt`Code blocks, diffs, and file previews.`}
+      description={withTouchNote(
+        description ?? gt`Code blocks, diffs, and file previews.`,
+        touchNote,
+      )}
       defaultFamily={defaults.code}
       defaultValue={DEFAULT_UNIFIED_SETTINGS.fontFamilyCode}
       value={settings.fontFamilyCode}
@@ -188,11 +208,15 @@ function TerminalFontRow() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const defaults = useFontDefaultFamilies();
+  const touchNote = useTouchSizeNote(TOUCH_CODE_FONT_SIZE_INCREASE);
   return (
     <FontFamilySettingsRow
       {...searchableSetting("terminal-font")}
       resetLabel={gt`Reset terminal font to default`}
-      description={gt`Terminal output, independent from code blocks and diffs.`}
+      description={withTouchNote(
+        gt`Terminal output, independent from code blocks and diffs.`,
+        touchNote,
+      )}
       defaultFamily={defaults.code}
       defaultValue={DEFAULT_UNIFIED_SETTINGS.fontFamilyTerminal}
       value={settings.fontFamilyTerminal}

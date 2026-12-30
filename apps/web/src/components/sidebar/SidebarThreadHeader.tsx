@@ -153,7 +153,10 @@ export function SidebarHeaderIconButton({
           type="button"
           aria-label={label}
           {...rest}
-          className={cn("relative size-7 shrink-0 not-pointer-fine:overflow-visible", className)}
+          className={cn(
+            "relative size-7 shrink-0 not-pointer-fine:overflow-visible pointer-coarse:size-8",
+            className,
+          )}
         />
       }
       label={tooltip}
@@ -161,7 +164,7 @@ export function SidebarHeaderIconButton({
       {children}
       <span
         aria-hidden
-        className="absolute left-1/2 top-1/2 -z-10 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
+        className="absolute left-1/2 top-1/2 -z-10 size-[max(100%,3.25rem)] -translate-1/2 pointer-fine:hidden"
       />
     </SharedTooltipTrigger>
   );

@@ -1,6 +1,7 @@
 import { ArrowLeftIcon, ArrowRightIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
+import { hasHorizontalScroller } from "../lib/sidebarSwipe";
 import { cn, isMacPlatform } from "../lib/utils";
 import { canNavigateHistory, navigateHistory, type HistoryDirection } from "../navigationHistory";
 
@@ -41,17 +42,6 @@ function readMainContentBounds(): SwipeBounds {
   if (!main) return { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
   const { left, top, width, height } = main.getBoundingClientRect();
   return { left, top, width, height };
-}
-
-// `event.target` stops at a shadow host; the composed path also reaches scrollers inside it.
-function hasHorizontalScroller(path: readonly EventTarget[]): boolean {
-  for (const element of path) {
-    if (!(element instanceof Element) || element.scrollWidth <= element.clientWidth) continue;
-    const { overflowX } = getComputedStyle(element);
-    if (overflowX !== "auto" && overflowX !== "scroll") continue;
-    return true;
-  }
-  return false;
 }
 
 function isVerticalScroll(travelX: number, travelY: number): boolean {

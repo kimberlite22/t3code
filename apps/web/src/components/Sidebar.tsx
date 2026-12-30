@@ -239,7 +239,7 @@ import {
   restrictBelowSidebarLabel,
   restrictCarriedRowsToScrollContent,
 } from "./Sidebar.drag";
-import { SidebarPointerSensor } from "./Sidebar.pointer";
+import { allowTouchDrag, SidebarPointerSensor } from "./Sidebar.pointer";
 import { createSidebarListMotion } from "./Sidebar.motion";
 import { createSidebarShiftGuard } from "./Sidebar.shiftGuard";
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "./Sidebar.snooze";
@@ -2058,9 +2058,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const attachTreeRef = (node: HTMLUListElement) => {
     const detachMotion = attachListMotionRef(node);
     const detachTree = attachSidebarTree(node);
+    const detachTouchDrag = allowTouchDrag(node);
     return () => {
+      detachTouchDrag();
       detachTree?.();
       detachMotion();
+    };
+  };
+  const attachSearchResultsRef = (node: HTMLUListElement) => {
+    searchResultsListRef.current = node;
+    const detachTouchDrag = allowTouchDrag(node);
+    return () => {
+      detachTouchDrag();
+      if (searchResultsListRef.current === node) searchResultsListRef.current = null;
     };
   };
 
@@ -4002,7 +4012,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 }}
               >
                 <ul
-                  ref={searchResultsListRef}
+                  ref={attachSearchResultsRef}
                   id="sidebar-thread-search-results"
                   role="listbox"
                   aria-label={gt`Thread search results`}
