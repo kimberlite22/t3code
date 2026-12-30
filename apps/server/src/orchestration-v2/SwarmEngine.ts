@@ -1021,20 +1021,76 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
   });
   const kill = Effect.fn("Swarm.kill")(function* (id: string, actor: Actor, name: string) {
     const { s, who, roster } = yield* authorize(id, actor, "kill");
-    const peer = roster.find((m) => m.peer.name === name)?.peer;
-    if (!peer) return yield* invalid("Unknown peer.");
+    const entry = roster.find((m) => m.peer.name === name);
+    const peer = entry?.peer;
+    if (!peer || !entry) return yield* invalid("Unknown peer.");
     if (peer.state === "killed") return;
     yield* host.stop(s, peer);
-    yield* lock(id)(
-      sql
-        .withTransaction(
-          Effect.gen(function* () {
-            yield* save({ ...peer, state: "killed", killedAt: yield* now });
-            yield* append(s, { author: who, kind: "system", text: `${name} was stopped.` });
-          }),
-        )
-        .pipe(Effect.mapError(dbFailure)),
+    const stoppedAt = yield* now;
+    const stopped = yield* lock(id)(
+      Effect.gen(function* () {
+        const current = yield* member(id, name);
+        if (!current) return null;
+        const killed: SwarmPeer = { ...current.peer, state: "killed", killedAt: stoppedAt };
+        yield* save(killed);
+        return { peer: killed, row: current.row };
+      }),
     );
+    if (!stopped) return;
+    let note = `${name} was stopped.`;
+    const worktreePath = stopped.peer.worktreePath;
+    if (stopped.peer.workspaceMode === "worktree" && worktreePath && !stopped.row.worktree_removed) {
+      const isShared = () =>
+        lock(id)(
+          members(id).pipe(
+            Effect.map((current) =>
+              current.some(
+                (m) =>
+                  m.peer.name !== name &&
+                  m.peer.state !== "killed" &&
+                  m.peer.worktreePath === worktreePath,
+              ),
+            ),
+          ),
+        );
+      if (yield* isShared()) {
+        note = `${name} was stopped. Worktree retained (shared with another peer): ${worktreePath}.`;
+      } else {
+        const check = yield* host.inspect(s, stopped.peer).pipe(Effect.result);
+        if (check._tag === "Failure") {
+          note = `${name} was stopped. Worktree retained (inspect failed: ${check.failure.message}): ${worktreePath}.`;
+        } else if (check.success.working || check.success.dirty || check.success.unmerged) {
+          const reasons = [
+            ...(check.success.working ? ["working"] : []),
+            ...(check.success.dirty ? ["dirty"] : []),
+            ...(check.success.unmerged ? ["unmerged"] : []),
+          ].join(", ");
+          note = `${name} was stopped. Worktree retained (${reasons}): ${worktreePath}.`;
+        } else if (yield* isShared()) {
+          note = `${name} was stopped. Worktree retained (shared with another peer): ${worktreePath}.`;
+        } else {
+          const remove = host.remove(s, stopped.peer, false);
+          const removed = yield* (
+            check.success.worktreePath === null ? remove.pipe(Effect.ignore({ log: "Debug" })) : remove
+          ).pipe(Effect.result);
+          if (removed._tag === "Failure") {
+            note = `${name} was stopped. Worktree retained (remove failed: ${removed.failure.message}): ${worktreePath}.`;
+          } else {
+            yield* lock(id)(
+              Effect.gen(function* () {
+                const current = yield* member(id, name);
+                if (!current) return;
+                const payload = yield* encodePeer({ ...current.peer, worktreePath: null });
+                yield* sql`UPDATE swarm_peers SET worktree_removed=1,payload=${payload}
+                  WHERE swarm_id=${id} AND name=${name}`;
+              }).pipe(Effect.mapError(dbFailure)),
+            );
+            note = `${name} was stopped. Worktree removed.`;
+          }
+        }
+      }
+    }
+    yield* lock(id)(append(s, { author: who, kind: "system", text: note }));
   });
   const settle = Effect.fn("Swarm.settle")(function* (id: string, actor: Actor, force: boolean) {
     const { s, who, roster } = yield* authorize(id, actor, "settle");
