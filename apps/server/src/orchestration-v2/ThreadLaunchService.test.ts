@@ -159,6 +159,7 @@ const makeGitRepo = Effect.fn("launchTest.makeGitRepo")(function* (prefix: strin
   yield* fs.makeDirectory(repo);
   for (const args of [
     ["init", "-b", "main"],
+    ["config", "core.autocrlf", "false"],
     ["config", "user.email", "launch@example.test"],
     ["config", "user.name", "Launch"],
     ["commit", "--allow-empty", "-m", "initial"],
@@ -866,6 +867,7 @@ it.live(
           yield* fs.makeDirectory(repository, { recursive: true });
           for (const args of [
             ["init", "-b", "main"],
+            ["config", "core.autocrlf", "false"],
             ["config", "user.email", "launch@example.test"],
             ["config", "user.name", "Launch"],
             ["commit", "--allow-empty", "-m", "initial"],
@@ -937,6 +939,7 @@ it.live(
           yield* fs.makeDirectory(repository, { recursive: true });
           for (const args of [
             ["init", "-b", "main"],
+            ["config", "core.autocrlf", "false"],
             ["config", "user.email", "launch@example.test"],
             ["config", "user.name", "Launch"],
             ["commit", "--allow-empty", "-m", "initial"],
