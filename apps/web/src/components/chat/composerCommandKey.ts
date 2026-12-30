@@ -295,7 +295,14 @@ export function composerCommandKeyHandler(input: {
         nudgeComposerMenuHighlight(key);
         return true;
       }
-      if ((key === "Enter" || key === "Tab") && selectedItem) {
+      // Typed out in full, `/autoreview` needs nothing more, so one Enter sends it.
+      const sendsCommand =
+        key === "Enter" &&
+        submissionIntent !== null &&
+        selectedItem?.type === "slash-command" &&
+        selectedItem.command === "autoreview" &&
+        promptRef.current.trim().toLowerCase() === "/autoreview";
+      if ((key === "Enter" || key === "Tab") && selectedItem && !sendsCommand) {
         onSelectComposerItem(selectedItem);
         return true;
       }

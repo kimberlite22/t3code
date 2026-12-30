@@ -2723,14 +2723,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       }
       if (item.command === "side" || item.command === "btw" || item.command === "autoreview") {
         if (item.command !== "autoreview" && props.sideChatDisabledReason) return;
-        // Typed out in full it needs nothing more, so one Enter runs it.
-        if (
-          item.command === "autoreview" &&
-          snapshot.value.trim().toLowerCase() === "/autoreview"
-        ) {
-          submitComposerRef.current();
-          return;
-        }
         const applied = applyPromptReplacement(
           trigger.rangeStart,
           trigger.rangeEnd,
