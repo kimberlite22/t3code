@@ -2,7 +2,22 @@ import { type PointerEvent as ReactPointerEvent } from "react";
 import { flushSync } from "react-dom";
 import { type SensorProps } from "@dnd-kit/core";
 import { getOwnerDocument, getWindow } from "@dnd-kit/utilities";
+import { dismissContextMenu } from "../contextMenuFallback";
 import { isPressMove } from "../lib/pressPointer";
+
+// A finger that moves sooner is scrolling the list. Without the wait every scroll began a drag that
+// the browser then cancelled.
+const TOUCH_HOLD_MS = 250;
+
+/**
+ * Safari lets a drag stop the page from scrolling only when a listener that may do so was there
+ * before the finger landed. Kept to the lists that drag, since it makes their scrolling wait for it.
+ */
+export function allowTouchDrag(list: HTMLElement): () => void {
+  const listen = () => {};
+  list.addEventListener("touchmove", listen, { passive: false });
+  return () => list.removeEventListener("touchmove", listen);
+}
 
 type Options = {
   distance: number;
@@ -34,6 +49,7 @@ export class SidebarPointerSensor {
     this.document = getOwnerDocument(this.pointer.target);
     this.window = getWindow(this.pointer.target);
     this.document.addEventListener("pointermove", this.move, { passive: false, capture: true });
+    this.document.addEventListener("touchmove", this.touchMove, { passive: false, capture: true });
     this.document.addEventListener("pointerup", this.end, { capture: true });
     this.document.addEventListener("pointercancel", this.pointerCancel, { capture: true });
     this.document.addEventListener("keydown", this.keydown, { capture: true });
@@ -49,6 +65,10 @@ export class SidebarPointerSensor {
 
   private coordinates = () => ({ x: this.pointer.clientX, y: this.pointer.clientY });
   private preventDefault = (event: Event) => event.preventDefault();
+  private blockMenu = (event: Event) => {
+    event.preventDefault();
+    event.stopPropagation();
+  };
   private clearClickSuppression = () => {
     this.document.removeEventListener("click", this.suppressClick, { capture: true });
     this.document.removeEventListener("pointerdown", this.clearClickSuppression, { capture: true });
@@ -58,6 +78,11 @@ export class SidebarPointerSensor {
     this.clearClickSuppression();
   };
   private clearSelection = () => this.document.getSelection()?.removeAllRanges();
+
+  private touchMove = (event: TouchEvent) => {
+    const held = event.timeStamp - this.pointer.timeStamp >= TOUCH_HOLD_MS;
+    if (held && event.cancelable) event.preventDefault();
+  };
 
   private move = (event: PointerEvent) => {
     if (this.phase === "finished" || !isPressMove(this.pointer, event)) return;
@@ -74,7 +99,15 @@ export class SidebarPointerSensor {
         x: event.clientX - this.pointer.clientX,
         y: event.clientY - this.pointer.clientY,
       };
-      if (Math.hypot(offset.x, offset.y) <= this.props.options.distance) {
+      const moved = Math.hypot(offset.x, offset.y) > this.props.options.distance;
+      if (
+        moved &&
+        this.pointer.pointerType === "touch" &&
+        event.timeStamp - this.pointer.timeStamp < TOUCH_HOLD_MS
+      ) {
+        return this.finish(false);
+      }
+      if (!moved) {
         this.props.onPending(
           this.props.active,
           { distance: this.props.options.distance },
@@ -84,6 +117,7 @@ export class SidebarPointerSensor {
         return;
       }
       this.phase = "dragging";
+      this.document.addEventListener("contextmenu", this.blockMenu, { capture: true });
       this.document.addEventListener("click", this.suppressClick, { capture: true });
       this.document.addEventListener("selectionchange", this.clearSelection);
       this.clearSelection();
@@ -91,6 +125,8 @@ export class SidebarPointerSensor {
     }
     if (this.phase === "dragging") {
       if (event.cancelable) event.preventDefault();
+      // A resting finger opens the row's menu, which can appear only after the drag has begun.
+      dismissContextMenu(false);
       if (this.props.options.onMove?.(coordinates) === true) return;
       this.props.onMove(coordinates);
     }
@@ -125,6 +161,7 @@ export class SidebarPointerSensor {
     const aborted = this.phase === "pending";
     this.phase = "finished";
     this.document.removeEventListener("pointermove", this.move, { capture: true });
+    this.document.removeEventListener("touchmove", this.touchMove, { capture: true });
     this.document.removeEventListener("pointerup", this.end, { capture: true });
     this.document.removeEventListener("pointercancel", this.pointerCancel, { capture: true });
     this.document.removeEventListener("keydown", this.keydown, { capture: true });
@@ -134,6 +171,7 @@ export class SidebarPointerSensor {
     this.window.removeEventListener("resize", this.cancel);
     this.document.removeEventListener("dragstart", this.preventDefault);
     this.document.removeEventListener("contextmenu", this.preventDefault);
+    this.document.removeEventListener("contextmenu", this.blockMenu, { capture: true });
     this.document.removeEventListener("selectionchange", this.clearSelection);
     // Suppress the eventual click after cancellation; a fresh pointerdown clears suppression after
     // out-of-document release.

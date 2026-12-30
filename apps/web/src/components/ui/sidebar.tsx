@@ -32,6 +32,7 @@ import { announceSidebarVisibility } from "~/lib/accessibilityAnnouncements";
 
 const SIDEBAR_WIDTH = "16rem";
 const SIDEBAR_WIDTH_MOBILE = "calc(100vw - var(--spacing) * 3)";
+const SIDEBAR_WIDTH_TABLET = "20rem";
 const SIDEBAR_WIDTH_ICON = "3rem";
 const SIDEBAR_RESIZE_DEFAULT_MIN_WIDTH = 16 * 16;
 const SIDEBAR_COLLAPSE_DRAG_RATIO = 0.75;
@@ -123,8 +124,9 @@ function useMobileSidebarSheetMounted() {
   return context !== null && context.isMobile && context.mobileSheetMounted;
 }
 
-// The `max-md` breakpoint, also read when a shortcut fires.
-const SIDEBAR_MOBILE_QUERY = "(max-width: 767px)";
+// The `max-md` breakpoint, and touch screens up to an iPad held upright, where a docked sidebar
+// squeezes the thread. Also read when a shortcut fires.
+const SIDEBAR_MOBILE_QUERY = "(max-width: 767px), (pointer: coarse) and (max-width: 1023px)";
 
 function isMobileViewport(): boolean {
   return typeof window !== "undefined" && window.matchMedia(SIDEBAR_MOBILE_QUERY).matches;
@@ -318,6 +320,7 @@ function Sidebar({
     (settings) => settings.panelAnimationDurationMs,
   );
   const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const phoneWidth = useMediaQuery("max-sm");
   const panelAnimationsActive = panelAnimationDurationMs > 0 && !prefersReducedMotion;
   const offcanvasCollapsed = !isMobile && collapsible === "offcanvas" && state === "collapsed";
 
@@ -366,7 +369,7 @@ function Sidebar({
             side={side}
             style={
               {
-                "--sidebar-width": SIDEBAR_WIDTH_MOBILE,
+                "--sidebar-width": phoneWidth ? SIDEBAR_WIDTH_MOBILE : SIDEBAR_WIDTH_TABLET,
               } as React.CSSProperties
             }
           >

@@ -25,6 +25,19 @@
   }
 }
 
+/* Hovered or held down. A tap leaves :hover on the element until the next tap elsewhere, so only
+   hovering pointers count. */
+@custom-variant engaged {
+  &[data-pressed] {
+    @slot;
+  }
+  @media (hover: hover) {
+    &:hover {
+      @slot;
+    }
+  }
+}
+
 /* On mobile, morph the expanded hero composer into the compact docked
    composer while it moves; the rest of the app remains visually stationary. */
 html[data-mobile-composer-route-transition="true"]::view-transition-old(root),
@@ -152,10 +165,21 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --workspace-gutter: 0.75rem;
   --workspace-gutter-start: calc(env(safe-area-inset-left) + var(--workspace-gutter));
   --workspace-gutter-end: calc(env(safe-area-inset-right) + var(--workspace-gutter));
+  /* Space beside the chat above phone width. */
+  --chat-lane-gutter: 3rem;
+
+  @variant pointer-coarse {
+    /* A tablet's chat column gets narrow beside an open panel, so the space shrinks with it. */
+    --chat-lane-gutter: clamp(0.75rem, 50% - 15rem, 3rem);
+  }
 
   @variant sm {
     --workspace-gutter: 1.25rem;
     --workspace-titlebar-control-size: 1.75rem;
+
+    @variant pointer-coarse {
+      --workspace-titlebar-control-size: 2.25rem;
+    }
   }
 
   @variant dark {
@@ -1222,6 +1246,19 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   padding-right: max(env(safe-area-inset-right), 0px);
 }
 
+/* Full-height surfaces end above an on-screen keyboard that covers the page; see
+   lib/visibleViewport.ts. These extend Tailwind's own utilities. */
+@utility h-dvh {
+  height: var(--visible-viewport-height, 100dvh);
+}
+@utility h-svh {
+  height: var(--visible-viewport-height, 100svh);
+}
+/* The same for a fixed overlay with inset-0. */
+@utility bottom-keyboard {
+  bottom: var(--viewport-obscured-height, 0px);
+}
+
 /* Grain texture for chrome surfaces that float above the body (see the
    --surface-grain note). Layered over the element's background-color, so it
    composes with bg-* utilities. */
@@ -1897,6 +1934,16 @@ html,
 body {
   min-height: calc(100svh + env(safe-area-inset-top));
   overscroll-behavior: none;
+}
+
+/* Two quick taps are two taps, not a zoom. Pinching still zooms. */
+html {
+  touch-action: manipulation;
+}
+
+/* Safari's link preview would open over the app's own long press menu; see lib/touchContextMenu.ts. */
+a:not([href^="http"]) {
+  -webkit-touch-callout: none;
 }
 
 /* Chromium applies the root overscroll policy to nested scroll bounce. */
@@ -2889,16 +2936,19 @@ code {
   @media (min-width: 640px) {
     .chat-composer-lane {
       padding-inline-start: calc(
-        env(safe-area-inset-left) + 3rem + var(--chat-lane-inset-start, 0px)
+        env(safe-area-inset-left) + var(--chat-lane-gutter) + var(--chat-lane-inset-start, 0px)
       );
-      padding-inline-end: calc(env(safe-area-inset-right) + 3rem + var(--chat-lane-inset-end, 0px));
+      padding-inline-end: calc(
+        env(safe-area-inset-right) + var(--chat-lane-gutter) + var(--chat-lane-inset-end, 0px)
+      );
     }
     [data-chat-canvas] .messages-timeline-scroll {
       padding-inline-start: calc(
-        3rem + var(--chat-lane-inset-start, 0px) - var(--chat-timeline-gutter, 0px)
+        var(--chat-lane-gutter) + var(--chat-lane-inset-start, 0px) -
+          var(--chat-timeline-gutter, 0px)
       );
       padding-inline-end: calc(
-        3rem + var(--chat-lane-inset-end, 0px) - var(--chat-timeline-gutter, 0px)
+        var(--chat-lane-gutter) + var(--chat-lane-inset-end, 0px) - var(--chat-timeline-gutter, 0px)
       );
     }
   }

@@ -10,7 +10,11 @@ import * as Schema from "effect/Schema";
 import { getMessages, msg, onLocaleChange } from "gt-react";
 
 import { applyAppearanceContrast } from "./appearanceContrast";
-import { applyAppearanceFontVariables, TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "./appearanceFonts";
+import {
+  applyAppearanceFontVariables,
+  TOUCH_INTERFACE_MEDIA_QUERY,
+  TYPOGRAPHY_ADVANCED_STORAGE_KEY,
+} from "./appearanceFonts";
 import { startElectronBrowserHost } from "./browser/ElectronBrowserHost";
 import { startBrowserProfileReporting } from "./browser/BrowserProfileReporter";
 import { startPreviewTitleRecording } from "./browserHistoryStore";
@@ -36,6 +40,7 @@ import {
   useComposerDraftStore,
 } from "./composerDraftStore";
 import { environmentCatalog } from "./connection/catalog";
+import { browserClientOs } from "./connection/clientMetadata";
 import { startDefaultThemeAdoption } from "./hooks/useDefaultTheme";
 import { startEnvironmentThemeRepaint } from "./hooks/useEnvironmentTheme";
 import { startThemeBackground } from "./themeBackground";
@@ -52,6 +57,8 @@ import { syncBrowserChromeTheme } from "./hooks/useTheme";
 import { startThreadVisitedMigration } from "./hooks/useThreadVisitedMigration";
 import { installDesktopPasteAsText } from "./lib/desktopPasteAsText";
 import { syncDocumentPinchZoomAttribute } from "./lib/pinchZoom";
+import { installTouchContextMenu } from "./lib/touchContextMenu";
+import { syncVisibleViewport } from "./lib/visibleViewport";
 import {
   syncDocumentElectronPlatformClasses,
   syncDocumentWindowControlsOverlayClass,
@@ -77,8 +84,10 @@ import { resolveActiveThreadRouteRef, resolveThreadRouteTarget } from "./threadR
 /** Writes appearance settings onto the document, touching only the groups that changed. */
 function startClientAppearance(): void {
   const root = document.documentElement;
+  const touchInterface = window.matchMedia(TOUCH_INTERFACE_MEDIA_QUERY);
   let applied: ClientSettings | null = null;
   let appliedSeparateFonts: boolean | null = null;
+  let appliedTouch: boolean | null = null;
   const apply = () => {
     const settings = getClientSettings();
     const previous = applied;
@@ -90,6 +99,9 @@ function startClientAppearance(): void {
     );
     const previousSeparateFonts = appliedSeparateFonts;
     appliedSeparateFonts = separateFonts;
+    const touch = touchInterface.matches;
+    const previousTouch = appliedTouch;
+    appliedTouch = touch;
     if (previous?.diffColorScheme !== settings.diffColorScheme) {
       root.dataset.diffColorScheme = settings.diffColorScheme;
     }
@@ -120,7 +132,8 @@ function startClientAppearance(): void {
       previous.fontSizePrompt !== settings.fontSizePrompt ||
       previous.fontSizeCode !== settings.fontSizeCode ||
       previous.fontSmoothing !== settings.fontSmoothing ||
-      previousSeparateFonts !== separateFonts
+      previousSeparateFonts !== separateFonts ||
+      previousTouch !== touch
     ) {
       applyAppearanceFontVariables(root, {
         sans: settings.fontFamilySans,
@@ -131,11 +144,13 @@ function startClientAppearance(): void {
         sizeCode: settings.fontSizeCode,
         smoothing: settings.fontSmoothing,
         separate: separateFonts,
+        touch,
       });
     }
   };
   subscribeClientSettings(apply);
   subscribeLocalStorageKey(TYPOGRAPHY_ADVANCED_STORAGE_KEY, apply);
+  touchInterface.addEventListener("change", apply);
   apply();
 }
 
@@ -290,6 +305,8 @@ export function startAppServices(): AppRouter {
   }
 
   syncDocumentPinchZoomAttribute();
+  if (!isElectron) syncVisibleViewport(window);
+  if (browserClientOs(navigator) === "iOS") installTouchContextMenu(document);
   installDesktopPasteAsText(window.desktopBridge, window);
   guardDomAgainstPageTranslation();
 

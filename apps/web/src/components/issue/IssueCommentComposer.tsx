@@ -201,7 +201,7 @@ export function IssueCommentComposer({
       {/* The chat composer's bottom inset, so the two cards line up side by side. */}
       <div
         aria-hidden
-        className="h-[calc(env(safe-area-inset-bottom)+1rem)] sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"
+        className="h-[calc(env(safe-area-inset-bottom)+1rem)] sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)] in-data-viewport-obscured:h-3!"
       />
     </div>
   );

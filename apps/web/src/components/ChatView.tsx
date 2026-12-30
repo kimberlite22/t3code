@@ -5033,7 +5033,7 @@ export default function ChatView(props: ChatViewProps) {
                         </div>
                         <div
                           aria-hidden
-                          className="h-[calc(env(safe-area-inset-bottom)+1rem)] sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"
+                          className="h-[calc(env(safe-area-inset-bottom)+1rem)] sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)] in-data-viewport-obscured:h-3!"
                         />
                       </div>
                     </div>

@@ -190,6 +190,7 @@ beforeEach(() => {
   vi.stubGlobal("HTMLElement", FakeElement);
   vi.stubGlobal("window", {
     innerWidth: 1280,
+    matchMedia: () => ({ matches: false }),
     innerHeight: 800,
     addEventListener: vi.fn(),
     removeEventListener: vi.fn(),
