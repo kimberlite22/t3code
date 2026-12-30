@@ -1,3 +1,7 @@
+import {
+  agentReviewSettingsDiffer,
+  mergeSettingsPatches,
+} from "@t3tools/client-runtime/agent-review";
 import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react-native";
 import { useNavigation } from "@react-navigation/native";
 import { SettingsRow } from "./components/SettingsRow";
@@ -29,6 +33,7 @@ import {
 } from "../threads/thread-settings-options";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
+import { AgentReviewSection } from "./components/AgentReviewSection";
 import { BranchNamingSettings } from "./components/BranchNamingSettings";
 import { DatabaseStorageNotice } from "./components/DatabaseStorageNotice";
 import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoiceRow";
@@ -73,6 +78,7 @@ const PAGE_PROJECT_KEYS: Record<SettingsPage, readonly ProjectScopedServerSettin
     "defaultRuntimeMode",
     "responseStreamingMode",
     "enableAgentBrowserAccess",
+    "agentReview",
     "sidebarAutoSettleOnMerge",
     "sidebarAutoSettleAfterDays",
   ],
@@ -240,7 +246,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
       const queued = queuedPatch.current;
       queuedPatch.current = {
         key: targetsKey,
-        patch: queued?.key === targetsKey ? { ...queued.patch, ...patch } : patch,
+        patch: queued?.key === targetsKey ? mergeSettingsPatches(queued.patch, patch) : patch,
       };
       return;
     }
@@ -264,7 +270,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
       queuedPatch.current = null;
       // These targets may not show this write yet, so send it again with the
       // queued patch; project overrides are replaced whole.
-      if (queued?.key === targetsKey) write({ ...patch, ...queued.patch });
+      if (queued?.key === targetsKey) write(mergeSettingsPatches(patch, queued.patch));
     });
   };
   const clearProjectOverrides = () => {
@@ -422,6 +428,27 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     onValueChange={(value) => write({ enableAgentBrowserAccess: value })}
                   />
                 </SettingsSection>
+                {displayTargets.every(
+                  ({ environment }) =>
+                    environment.serverConfig.environment.capabilities.agentReview === true,
+                ) ? (
+                  <AgentReviewSection
+                    review={reference.settings.agentReview}
+                    environmentId={reference.environment.environmentId}
+                    projectId={reference.projectId}
+                    disabled={disabledFor("agentReview")}
+                    footer={managed("agentReview")}
+                    trailing={
+                      pendingWrites === 0 &&
+                      agentReviewSettingsDiffer(
+                        displayTargets.map(({ settings }) => settings.agentReview),
+                      ) ? (
+                        <MixedValuesLabel projectSelected={projectSelected} />
+                      ) : null
+                    }
+                    onChange={(agentReview) => write({ agentReview })}
+                  />
+                ) : null}
                 <AutoSettleSettingsRows write={write} pending={pendingWrites > 0} />
                 {rememberedApprovals.length > 0 ? (
                   <SettingsSection>

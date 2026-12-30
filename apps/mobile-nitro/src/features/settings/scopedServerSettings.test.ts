@@ -71,6 +71,24 @@ describe("scopedServerSettings", () => {
       },
     ]);
 
+    // An override stores the whole object, so one changed field must not reset the rest.
+    const reviewed = resolveMobileSettingsTargets(
+      [
+        {
+          environmentId: envA,
+          label: "Studio",
+          serverConfig: makeConfig({
+            agentReview: { ...DEFAULT_SERVER_SETTINGS.agentReview, everyTurns: 4 },
+          }),
+        },
+      ],
+      [{ environmentId: envA, id: proj1 }],
+    );
+    expect(
+      planMobileScopedSettingsPatch(reviewed, true, { agentReview: { maxRounds: null } })[0]?.patch
+        .projectSettingsOverrides?.[proj1]?.agentReview,
+    ).toEqual({ ...DEFAULT_SERVER_SETTINGS.agentReview, everyTurns: 4, maxRounds: null });
+
     const clearWrites = planMobileScopedSettingsClear(targets, ["branchNamePrefix"]);
     expect(clearWrites).toEqual([
       {

@@ -4,7 +4,7 @@ import {
   IsoDateTime,
   type MessageId,
   type ModelSelection,
-  type OrchestrationV2Command,
+  type OrchestrationV2ServerCommand,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2Notification,
   type OrchestrationV2StoredEvent,
@@ -21,6 +21,7 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import type * as Schema from "effect/Schema";
 
 import type * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
 import { clip } from "./Match.ts";
@@ -34,7 +35,7 @@ export interface CommandContext {
   readonly nextMessageId: (prefix: string) => MessageId;
 }
 
-type Built = Effect.Effect<OrchestrationV2Command, StepFailed>;
+type Built = Effect.Effect<OrchestrationV2ServerCommand, StepFailed>;
 
 interface CommandBuilderBase {
   readonly _tag: "CommandBuilder";
@@ -121,11 +122,11 @@ const dispatchMessage = (
   prefix: string,
   text: string,
   dispatchMode: Extract<
-    OrchestrationV2Command,
+    OrchestrationV2ServerCommand,
     { readonly type: "message.dispatch" }
   >["dispatchMode"],
   options: SendOptions,
-): Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }> => ({
+): Extract<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }> => ({
   type: "message.dispatch",
   commandId: ctx.nextCommandId(prefix),
   threadId,
@@ -147,7 +148,7 @@ const dispatchMessage = (
 
 const quote = (text: string) => JSON.stringify(clip(text, 28));
 
-/** Builders for `OrchestrationV2Command`s that fill ids and defaults from the story. */
+/** Builders for `OrchestrationV2ServerCommand`s that fill ids and defaults from the story. */
 export const Thread = {
   ref: (id: string): ThreadId => ThreadId.make(id.startsWith("thread:") ? id : `thread:${id}`),
 
@@ -679,6 +680,41 @@ export const Thread = {
         type: "thread.mark-unread",
         commandId: ctx.nextCommandId("mark-unread"),
         threadId: tid,
+      }),
+  }),
+
+  /** The result an agent hands in through `t3_submit_output`. */
+  submitOutput: (threadId: ThreadId, value: Schema.Json): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: "run.output.submit",
+    threadId,
+    build: (ctx, tid) =>
+      projectionOf(ctx.orchestrator, tid).pipe(
+        Effect.flatMap((projection) => {
+          const runId = activeRunId(projection);
+          return runId === undefined
+            ? Effect.fail(new StepFailed({ message: `${tid} has no run to submit for` }))
+            : Effect.succeed({
+                type: "run.output.submit" as const,
+                commandId: ctx.nextCommandId("submit-output"),
+                threadId: tid,
+                runId,
+                value,
+              });
+        }),
+      ),
+  }),
+
+  reviewsOff: (threadId: ThreadId): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: "thread.agent-review.set off",
+    threadId,
+    build: (ctx, tid) =>
+      Effect.succeed({
+        type: "thread.agent-review.set",
+        commandId: ctx.nextCommandId("reviews-off"),
+        threadId: tid,
+        review: { mode: "off" },
       }),
   }),
 

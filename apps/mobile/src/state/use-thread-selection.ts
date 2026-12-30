@@ -118,6 +118,7 @@ function threadDetailToShell(
     activeOrderKey: thread.activeOrderKey,
     autoSettleDisabledAt: thread.autoSettleDisabledAt,
     hiddenFromAgents: thread.hiddenFromAgents,
+    agentReview: thread.agentReview,
     pinnedAt: thread.pinnedAt,
     pinOrderKey: thread.pinOrderKey,
     snoozedUntil: thread.snoozedUntil ?? null,

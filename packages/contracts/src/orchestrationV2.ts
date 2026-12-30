@@ -49,6 +49,12 @@ import {
   TrimmedNonEmptyString,
   TurnItemId,
 } from "./baseSchemas.ts";
+import {
+  AgentReviewStartInput,
+  AgentReviewStartResult,
+  AgentReviewTask,
+  AgentReviewThread,
+} from "./agentReview.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import { AssetImageDimensions } from "./assets.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
@@ -678,6 +684,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   /** Set by the user: every agent but the thread's own is told this thread does not exist. */
   hiddenFromAgents: Schema.optional(Schema.Boolean),
+  /** The user's review setup for this thread. Absent follows settings. */
+  agentReview: Schema.optional(AgentReviewThread),
   /**
    * An agent in a hidden thread started this one, though it reads as the user's own. Project
    * commands keep an agent's limits. Clients and agents are never shown it.
@@ -1369,6 +1377,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
   executedModel: Schema.optional(Schema.String),
   completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
   completionDelivery: Schema.optional(OrchestrationV2DelegatedCompletionTaskDelivery),
+  /** Set on a reviewer of this thread's work. */
+  review: Schema.optional(AgentReviewTask),
   // The run whose unfinished task was cancelled, committed with its Stop.
   cancelledRunId: Schema.optional(RunId),
   status: Schema.Literals([
@@ -3009,6 +3019,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   /** Set by the user: every agent but the thread's own is told this thread does not exist. */
   hiddenFromAgents: Schema.optional(Schema.Boolean),
+  /** The user's review setup for this thread. Absent follows settings. */
+  agentReview: Schema.optional(AgentReviewThread),
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -3104,6 +3116,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   pinnedAt: OrchestrationV2ThreadShell.fields.pinnedAt,
   autoSettleDisabledAt: OrchestrationV2ThreadShell.fields.autoSettleDisabledAt,
   hiddenFromAgents: OrchestrationV2ThreadShell.fields.hiddenFromAgents,
+  agentReview: OrchestrationV2ThreadShell.fields.agentReview,
   pinOrderKey: OrchestrationV2ThreadShell.fields.pinOrderKey,
   activeOrderKey: OrchestrationV2ThreadShell.fields.activeOrderKey,
   activeOrderAt: OrchestrationV2ThreadShell.fields.activeOrderAt,
@@ -3913,6 +3926,13 @@ export const OrchestrationV2Command = Schema.Union([
     hidden: Schema.Boolean,
   }),
   Schema.Struct({
+    type: Schema.Literal("thread.agent-review.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    /** Null follows settings again. */
+    review: Schema.NullOr(AgentReviewThread),
+  }),
+  Schema.Struct({
     type: Schema.Literal("thread.pin"),
     commandId: CommandId,
     threadId: ThreadId,
@@ -4358,6 +4378,38 @@ export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
+  /**
+   * Starts one reviewer of a finished run as a delegated task. Its result never wakes the thread by
+   * itself: the review service reads every reviewer of the round first.
+   */
+  Schema.Struct({
+    type: Schema.Literal("agent-review.request"),
+    ...OrchestrationV2CreationFields,
+    commandId: CommandId,
+    parentThreadId: ThreadId,
+    parentRunId: RunId,
+    parentNodeId: NodeId,
+    task: TrimmedNonEmptyString,
+    title: TrimmedNonEmptyString,
+    modelSelection: ModelSelection,
+    review: AgentReviewTask,
+    outputSchema: Schema.Record(Schema.String, Schema.Json),
+  }),
+  /** Gives a reviewer that finished the next round, as another task its parent thread lists. */
+  Schema.Struct({
+    type: Schema.Literal("agent-review.continue"),
+    ...OrchestrationV2CreationFields,
+    commandId: CommandId,
+    /** The reviewer's own thread. */
+    threadId: ThreadId,
+    /** The reviewed thread, absent while it is hidden from agents. */
+    senderThreadId: Schema.optional(ThreadId),
+    task: TrimmedNonEmptyString,
+    title: TrimmedNonEmptyString,
+    modelSelection: ModelSelection,
+    review: AgentReviewTask,
+    outputSchema: Schema.Record(Schema.String, Schema.Json),
+  }),
   // The server issues this after checking the value against the run's declared schema.
   Schema.Struct({
     type: Schema.Literal("run.output.submit"),
@@ -4704,6 +4756,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getWorkflowScript: "orchestration.getWorkflowScript",
   getNativeChildWork: "orchestration.getNativeChildWork",
   stopWorkflow: "orchestration.stopWorkflow",
+  startAgentReview: "orchestration.startAgentReview",
   forceStopThread: "orchestration.forceStopThread",
   getTurnItem: "orchestration.getTurnItem",
   launchThread: "orchestration.launchThread",
@@ -5563,6 +5616,10 @@ export const OrchestrationV2RpcSchemas = {
   stopWorkflow: {
     input: OrchestrationV2StopWorkflowInput,
     output: Schema.Void,
+  },
+  startAgentReview: {
+    input: AgentReviewStartInput,
+    output: AgentReviewStartResult,
   },
   forceStopThread: {
     input: OrchestrationV2ForceStopThreadInput,

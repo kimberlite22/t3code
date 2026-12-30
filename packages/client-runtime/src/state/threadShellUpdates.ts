@@ -5,6 +5,7 @@ import type {
   ReorderActiveThreadInput,
   ReorderPinnedThreadInput,
   SetThreadAutoSettleInput,
+  SetThreadAgentReviewInput,
   SetThreadHiddenFromAgentsInput,
   SnoozeThreadInput,
   UnsettleThreadInput,
@@ -81,6 +82,10 @@ export const setAutoSettle =
 export const setHiddenFromAgents =
   (input: Pick<SetThreadHiddenFromAgentsInput, "hidden">): ThreadShellUpdate =>
   (thread) => ({ ...thread, hiddenFromAgents: input.hidden });
+
+export const setAgentReview =
+  (input: Pick<SetThreadAgentReviewInput, "review">): ThreadShellUpdate =>
+  (thread) => ({ ...thread, agentReview: input.review ?? undefined });
 
 export const pin =
   (input: Pick<PinThreadInput, "orderKey">): ThreadShellUpdate =>

@@ -1,3 +1,4 @@
+import { agentReviewThreadChoice } from "@t3tools/client-runtime/agent-review";
 import { useAtomValue } from "@effect/atom-react";
 import { FORK_UNAVAILABLE } from "@t3tools/client-runtime/state/composer-dispatch";
 import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
@@ -138,6 +139,14 @@ export function useComposerLocalCommands(
     modelSelection: picks.selection,
     runtimeMode: picks.runtimeMode,
     sideChatUnavailableReason,
+    offersAutoReview:
+      hasThread &&
+      canOperate &&
+      !editingQueuedMessage &&
+      shell !== null &&
+      config?.environment.capabilities.agentReview === true &&
+      agentReviewThreadChoice(shell) !== undefined,
+    agentReview: shell?.agentReview,
     handlesFork,
     forkLatest: forkTarget && !busy ? forkLatest : undefined,
     offersFreshSession:

@@ -359,6 +359,7 @@ export interface ThreadDetailScreenProps {
   readonly onResumeQueue: (() => Promise<void>) | null;
   readonly missingWorkspace?: ReturnType<typeof useMissingWorkspace>;
   readonly offersSideChat: boolean;
+  readonly offersAutoReview?: boolean;
   readonly onSendMessage: (
     followUp?: ActiveTurnComposerAction,
     beforeDispatch?: (
@@ -2331,6 +2332,7 @@ function ThreadDetailBody(
                             }
                           : {})}
                         offersSideChat={props.offersSideChat && canRunThreadCommand}
+                        offersAutoReview={props.offersAutoReview === true && canRunThreadCommand}
                         serverConfig={props.serverConfig}
                         queueCount={props.selectedThreadQueueCount}
                         activeThreadBusy={props.activeThreadBusy}

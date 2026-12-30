@@ -583,6 +583,7 @@ export interface ProjectionRecordFilter {
   /** All attempts of these runs and their turns, including turns reused by a steer. */
   readonly usageRunIds?: ReadonlyArray<RunId>;
   readonly checkpointIds?: ReadonlyArray<CheckpointId>;
+  readonly checkpointRunIds?: ReadonlyArray<RunId>;
   readonly messageRoles?: ReadonlyArray<OrchestrationV2ConversationMessage["role"]>;
   readonly recentMessageLimit?: number;
   readonly monitorNotificationsOnly?: boolean;
@@ -626,6 +627,8 @@ export interface ProjectionRecordFilter {
   readonly subagentRunIds?: ReadonlyArray<RunId>;
   readonly subagentStatuses?: ReadonlyArray<OrchestrationV2Subagent["status"]>;
   readonly subagentChildThreadIds?: ReadonlyArray<ThreadId>;
+  /** Only subagents that review this thread. */
+  readonly reviewersOnly?: true;
   readonly nodeIds?: ReadonlyArray<NodeId>;
   readonly nodeRunId?: RunId;
   readonly turnItemRequestIds?: ReadonlyArray<RuntimeRequestId>;
@@ -2616,6 +2619,9 @@ export function threadShellFromProjection(
 
     autoSettleDisabledAt: projection.thread.autoSettleDisabledAt ?? null,
     ...(projection.thread.hiddenFromAgents ? { hiddenFromAgents: true } : {}),
+    ...(projection.thread.agentReview === undefined
+      ? {}
+      : { agentReview: projection.thread.agentReview }),
     pinOrderKey: projection.thread.pinOrderKey ?? null,
     ...(projection.thread.group ? { group: projection.thread.group } : {}),
     ...(projection.thread.tags?.length ? { tags: projection.thread.tags } : {}),
@@ -2902,6 +2908,9 @@ function shellFromState(input: {
 
     autoSettleDisabledAt: input.state.thread.autoSettleDisabledAt ?? null,
     ...(input.state.thread.hiddenFromAgents ? { hiddenFromAgents: true } : {}),
+    ...(input.state.thread.agentReview === undefined
+      ? {}
+      : { agentReview: input.state.thread.agentReview }),
     pinOrderKey: input.state.thread.pinOrderKey ?? null,
     ...(input.state.thread.group ? { group: input.state.thread.group } : {}),
     ...(input.state.thread.tags?.length ? { tags: input.state.thread.tags } : {}),
@@ -6068,6 +6077,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ${filter?.subagentIds === undefined ? sql`` : sql`AND subagent_id IN (SELECT value FROM json_each(${encodeIdList(filter.subagentIds)}))`}
               ${filter?.subagentChildThreadIds === undefined ? sql`` : sql`AND child_thread_id IN (SELECT value FROM json_each(${encodeIdList(filter.subagentChildThreadIds)}))`}
               ${filter?.subagentRunIds === undefined ? sql`` : sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(filter.subagentRunIds)}))`}
+              ${filter?.reviewersOnly === true ? sql`AND json_extract(payload_json, '$.review') IS NOT NULL` : sql``}
               ${
                 filter?.omitSettledSubagents === true
                   ? sql`AND subagent.rowid IN (${unsettledSubagentRowids(threadId)})`
@@ -6451,14 +6461,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ORDER BY ordinal_within_parent ASC, scope_id ASC
           `,
           (fields !== undefined && !fields.includes("checkpoints")) ||
-          (window === undefined && matchesNothing(filter?.checkpointIds))
+          (window === undefined && matchesNothing(filter?.checkpointIds, filter?.checkpointRunIds))
             ? Effect.succeed([])
             : window === undefined
               ? sql<PayloadRow>`
             SELECT payload_json
             FROM orchestration_v2_projection_checkpoints
-            WHERE ${threadColumn(filter?.checkpointIds)} = ${threadId}
+            WHERE ${threadColumn(filter?.checkpointIds ?? filter?.checkpointRunIds)} = ${threadId}
               ${filter?.checkpointIds === undefined ? sql`` : sql`AND checkpoint_id IN (SELECT value FROM json_each(${encodeIdList(filter.checkpointIds)}))`}
+              ${filter?.checkpointRunIds === undefined ? sql`` : sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(filter.checkpointRunIds)}))`}
             ORDER BY scope_id ASC, ordinal_within_scope ASC
           `
               : sql<PayloadRow>`

@@ -54,6 +54,7 @@ import type { ComposerCommandItem } from "./ComposerCommandMenu";
 import { matchComposerModelItems } from "./composerModelMentions";
 import type { ModelEsque } from "./providerIconUtils";
 import type { ProviderInstanceEntry } from "../../providerInstances";
+import { AUTO_REVIEW_COMMAND_DESCRIPTION } from "@t3tools/client-runtime/agent-review";
 import {
   searchSlashCommandItems,
   slashCommandItemsForPromptPosition,
@@ -84,6 +85,7 @@ export function useComposerMenuItems({
   threadPullRequests,
   sideChatAvailable,
   sideChatDisabledReason,
+  autoReviewAvailable,
   freshSessionAvailable,
   forkAvailable,
   secretAvailable,
@@ -107,6 +109,7 @@ export function useComposerMenuItems({
   readonly threadPullRequests: ReadonlyArray<ThreadPullRequestLink> | undefined;
   readonly sideChatAvailable: boolean;
   readonly sideChatDisabledReason: string | null;
+  readonly autoReviewAvailable: boolean;
   readonly freshSessionAvailable: boolean;
   readonly forkAvailable: boolean;
   readonly secretAvailable: boolean;
@@ -316,6 +319,17 @@ export function useComposerMenuItems({
                 command: "btw",
                 label: "/btw",
                 description: sideChatDisabledReason ?? messages(BTW_COMMAND_DESCRIPTION),
+              },
+            ] as const)
+          : []),
+        ...(autoReviewAvailable
+          ? ([
+              {
+                id: "slash:autoreview",
+                type: "slash-command",
+                command: "autoreview",
+                label: "/autoreview",
+                description: messages(AUTO_REVIEW_COMMAND_DESCRIPTION),
               },
             ] as const)
           : []),

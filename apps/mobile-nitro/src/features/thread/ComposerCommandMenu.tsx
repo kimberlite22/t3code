@@ -1,3 +1,4 @@
+import { AUTO_REVIEW_COMMAND_DESCRIPTION } from "@t3tools/client-runtime/agent-review";
 import { useAtomValue } from "@effect/atom-react";
 import { appThreadOpens } from "@t3tools/client-runtime/state/thread-search";
 import {
@@ -116,7 +117,7 @@ type CommandItem =
       readonly id: string;
       /** T3's own commands, which the composer runs rather than sends. */
       readonly type: "command";
-      readonly command: "side" | "btw" | "clear" | "fork" | "usage" | "secret";
+      readonly command: "side" | "btw" | "autoreview" | "clear" | "fork" | "usage" | "secret";
       readonly label: string;
       readonly description: string;
     }
@@ -291,7 +292,7 @@ function slashItems(input: {
   const skills = input.provider ? resolveProviderSkillsForCwd(input.provider, input.cwd) : [];
   const visibleSkills = getProviderSkillsForSlashMenu(skills, true);
   const local = (
-    command: "side" | "btw" | "clear" | "fork" | "usage" | "secret",
+    command: "side" | "btw" | "autoreview" | "clear" | "fork" | "usage" | "secret",
     description: string,
   ) => {
     if (command.includes(query)) {
@@ -310,6 +311,9 @@ function slashItems(input: {
   if (input.atPromptStart && input.local.sideChatUnavailableReason === null) {
     local("side", resolve(msg("Ask a side question in a new side chat")));
     local("btw", resolve(msg("Same as /side")));
+  }
+  if (input.atPromptStart && input.local.offersAutoReview) {
+    local("autoreview", resolve(AUTO_REVIEW_COMMAND_DESCRIPTION));
   }
   if (input.atPromptStart && input.local.forkLatest) {
     local("fork", resolve(msg("Fork from the last response")));
@@ -467,7 +471,9 @@ function modelItems(
 function replacementFor(item: CommandItem): string {
   switch (item.type) {
     case "command":
-      return item.command === "side" || item.command === "btw" ? `/${item.command} ` : "";
+      return item.command === "side" || item.command === "btw" || item.command === "autoreview"
+        ? `/${item.command} `
+        : "";
     case "thread":
     case "environment":
     case "pull-request":

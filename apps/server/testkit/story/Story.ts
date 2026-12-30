@@ -21,6 +21,8 @@ export const Story = {
   shell: Step.shell,
   events: Step.events,
   runs: Step.runs,
+  reviewer: Step.reviewer,
+  autoReview: Step.autoReview,
   absent: Step.absent,
   browserFocus: Step.browserFocus,
   resumeQueuedRuns: Step.resumeQueuedRuns,

@@ -31,6 +31,7 @@ interface ListEnvironment {
   readonly machineKind: EnvironmentMachineKind;
   readonly threadAutoSettleOptOut: boolean;
   readonly threadHideFromAgents: boolean;
+  readonly agentReview: boolean;
   readonly snoozePresets: ServerConfig["settings"]["snoozePresets"];
 }
 
@@ -109,6 +110,7 @@ function selectEnvironment(
       : selectedProviders;
   const machineKind = resolveEnvironmentMachineKind(config);
   const threadHideFromAgents = config.environment.capabilities.threadHideFromAgents === true;
+  const agentReview = config.environment.capabilities.agentReview === true;
   const threadAutoSettleOptOut = config.environment.capabilities.threadAutoSettleOptOut === true;
   const snoozePresets =
     prior !== undefined && sameSnoozePresets(prior.snoozePresets, config.settings.snoozePresets)
@@ -121,6 +123,7 @@ function selectEnvironment(
     machineKind,
     threadAutoSettleOptOut,
     threadHideFromAgents,
+    agentReview,
     snoozePresets,
   };
 }
@@ -133,6 +136,7 @@ interface ThreadListEnvironments {
   readonly pinningEnvironmentIds: Set<EnvironmentId>;
   readonly autoSettleOptOutEnvironmentIds: Set<EnvironmentId>;
   readonly hideFromAgentsEnvironmentIds: Set<EnvironmentId>;
+  readonly reviewEnvironmentIds: Set<EnvironmentId>;
   readonly pinReorderEnvironmentIds: Set<EnvironmentId>;
   readonly activeReorderEnvironmentIds: Set<EnvironmentId>;
   readonly titleRegenerationEnvironmentIds: Set<EnvironmentId>;
@@ -149,6 +153,7 @@ function collectEnvironments(
   const nextLoadedEnvironmentIds = new Set<EnvironmentId>();
   const nextAutoSettleOptOutEnvironmentIds = new Set<EnvironmentId>();
   const nextHideFromAgentsEnvironmentIds = new Set<EnvironmentId>();
+  const nextReviewEnvironmentIds = new Set<EnvironmentId>();
   const nextReorderableEnvironmentIds = new Set<EnvironmentId>();
   const nextSnoozePresetsByEnvironmentId = new Map<
     EnvironmentId,
@@ -161,6 +166,7 @@ function collectEnvironments(
       machineKind,
       threadAutoSettleOptOut,
       threadHideFromAgents,
+      agentReview,
       isConnected,
       snoozePresets,
     },
@@ -171,6 +177,7 @@ function collectEnvironments(
     nextLoadedEnvironmentIds.add(id);
     if (threadAutoSettleOptOut) nextAutoSettleOptOutEnvironmentIds.add(id);
     if (threadHideFromAgents) nextHideFromAgentsEnvironmentIds.add(id);
+    if (agentReview) nextReviewEnvironmentIds.add(id);
     if (isConnected) nextReorderableEnvironmentIds.add(id);
   }
   const providersByEnvironmentId =
@@ -196,6 +203,10 @@ function collectEnvironments(
     sameSet(previous.hideFromAgentsEnvironmentIds, nextHideFromAgentsEnvironmentIds)
       ? previous.hideFromAgentsEnvironmentIds
       : nextHideFromAgentsEnvironmentIds;
+  const reviewEnvironmentIds =
+    previous !== undefined && sameSet(previous.reviewEnvironmentIds, nextReviewEnvironmentIds)
+      ? previous.reviewEnvironmentIds
+      : nextReviewEnvironmentIds;
   const reorderableEnvironmentIds =
     previous !== undefined &&
     sameSet(previous.pinReorderEnvironmentIds, nextReorderableEnvironmentIds)
@@ -213,6 +224,7 @@ function collectEnvironments(
     loadedEnvironmentIds === previous.settlementEnvironmentIds &&
     autoSettleOptOutEnvironmentIds === previous.autoSettleOptOutEnvironmentIds &&
     hideFromAgentsEnvironmentIds === previous.hideFromAgentsEnvironmentIds &&
+    reviewEnvironmentIds === previous.reviewEnvironmentIds &&
     reorderableEnvironmentIds === previous.pinReorderEnvironmentIds &&
     snoozePresetsByEnvironmentId === previous.snoozePresetsByEnvironmentId
   ) {
@@ -226,6 +238,7 @@ function collectEnvironments(
     pinningEnvironmentIds: loadedEnvironmentIds,
     autoSettleOptOutEnvironmentIds,
     hideFromAgentsEnvironmentIds,
+    reviewEnvironmentIds,
     pinReorderEnvironmentIds: reorderableEnvironmentIds,
     activeReorderEnvironmentIds: reorderableEnvironmentIds,
     titleRegenerationEnvironmentIds: loadedEnvironmentIds,
@@ -254,7 +267,8 @@ export function createThreadListEnvironmentsAtom(
         prior.isConnected === selected.isConnected &&
         prior.snoozePresets === selected.snoozePresets &&
         prior.threadAutoSettleOptOut === selected.threadAutoSettleOptOut &&
-        prior.threadHideFromAgents === selected.threadHideFromAgents;
+        prior.threadHideFromAgents === selected.threadHideFromAgents &&
+        prior.agentReview === selected.agentReview;
       next.set(id, selected);
       if (!unchanged) changed = true;
     }

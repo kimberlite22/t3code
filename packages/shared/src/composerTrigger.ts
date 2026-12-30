@@ -1,3 +1,5 @@
+import type { AgentReviewThread } from "@t3tools/contracts";
+
 import { parseMarkdownFileLink, SCRIPT_PUNCTUATION } from "./markdownLinks.ts";
 import { trimMessageText } from "./model.ts";
 
@@ -248,6 +250,25 @@ export function isClearComposerCommand(text: string): boolean {
 
 export function isForkComposerCommand(text: string): boolean {
   return text.trim().toLowerCase() === "/fork";
+}
+
+/**
+ * `/autoreview [rounds] [checks]` as the whole message: keeps reviews on for the thread. The number
+ * is its round limit, 0 for none, and the text is what to check besides the usual. `/autoreview off`
+ * turns reviews off.
+ */
+export function parseAutoReviewCommand(text: string): AgentReviewThread | null {
+  const match = /^\/autoreview(?=\s|$)([\s\S]*)$/i.exec(text.trim());
+  if (match === null) return null;
+  const setup = (match[1] ?? "").trim();
+  if (/^off$/i.test(setup)) return { mode: "off" };
+  if (/^on$/i.test(setup)) return { mode: "on" };
+  const [, rounds, checks = ""] = /^(?:(\d+)(?:\s+|$))?([\s\S]*)$/.exec(setup) ?? [];
+  return {
+    mode: "on",
+    ...(rounds === undefined ? {} : { maxRounds: Number(rounds) || null }),
+    ...(checks === "" ? {} : { checks }),
+  };
 }
 
 /**

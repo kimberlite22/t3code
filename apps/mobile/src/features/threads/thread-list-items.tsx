@@ -37,6 +37,12 @@ import {
   type EnvironmentMachineKind,
   type ThreadGroup,
 } from "@t3tools/contracts";
+import {
+  type AgentReviewThreadAction,
+  agentReviewActionOf,
+  agentReviewThreadChoice,
+  agentReviewThreadMenu,
+} from "@t3tools/client-runtime/agent-review";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { canMarkThreadUnread } from "@t3tools/client-runtime/state/thread-selection";
@@ -1354,12 +1360,17 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   readonly onUnpinThread: (thread: EnvironmentThreadShell) => void;
   readonly onSetThreadAutoSettle: (thread: EnvironmentThreadShell, enabled: boolean) => void;
   readonly onSetThreadHiddenFromAgents: (thread: EnvironmentThreadShell, hidden: boolean) => void;
+  readonly onReviewThread: (
+    thread: EnvironmentThreadShell,
+    action: AgentReviewThreadAction,
+  ) => void;
   readonly settlementSupported: boolean;
   readonly snoozeSupported: boolean;
   readonly snoozePresets: ReadonlyArray<SnoozePresetSetting> | undefined;
   readonly pinningSupported: boolean;
   readonly autoSettleOptOutSupported: boolean;
   readonly hideFromAgentsSupported: boolean;
+  readonly reviewSupported: boolean;
   readonly titleRegenerationSupported: boolean;
   readonly canOperateThread: boolean;
   readonly triageOnly: boolean;
@@ -1408,6 +1419,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     onUnpinThread,
     onSetThreadAutoSettle,
     onSetThreadHiddenFromAgents,
+    onReviewThread,
     onMoveThread,
     onStartMultiSelect,
     onToggleMultiSelect,
@@ -1743,6 +1755,18 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         : [],
     [gt, props.hideFromAgentsSupported, thread.hiddenFromAgents],
   );
+  const reviewChoice = props.reviewSupported ? agentReviewThreadChoice(thread) : undefined;
+  const reviewMenuItems = useMemo<MenuAction[]>(() => {
+    if (reviewChoice === undefined) return [];
+    const { items, ...menu } = agentReviewThreadMenu(reviewChoice, m);
+    return [
+      {
+        ...menu,
+        image: "checklist",
+        subactions: items.map(({ on, ...item }) => ({ ...item, state: on ? "on" : "off" })),
+      },
+    ];
+  }, [m, reviewChoice]);
   const canTurnIntoProject = canTurnThreadIntoProject(thread);
   const groupMenuItems = useMemo<MenuAction[]>(() => {
     if (props.canGroupThreads !== true) return [];
@@ -1882,6 +1906,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       ...copyActions,
       ...autoSettleMenuItems,
       ...agentVisibilityMenuItems,
+      ...reviewMenuItems,
       archiveAction,
     ];
     if (snoozedRow) {
@@ -1902,7 +1927,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           ...shared,
           direct: [archiveAction, ...pinMenuItems, ...quickTail],
           organize: [...organizeBase, ...reorderMenuItems],
-          trailing: [...copyActions, ...agentVisibilityMenuItems],
+          trailing: [...copyActions, ...agentVisibilityMenuItems, ...reviewMenuItems],
           destructive: [localized(LEGACY_MENU_ACTIONS[1]!)],
         },
         m,
@@ -1951,6 +1976,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     );
   }, [
     agentVisibilityMenuItems,
+    reviewMenuItems,
     autoSettleMenuItems,
     canShareWithGuest,
     canContinueElsewhere,
@@ -1993,6 +2019,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       if (nativeEvent.event === "auto-settle:disabled") handleSetAutoSettle(false);
       if (nativeEvent.event === "hide-from-agents") handleSetHiddenFromAgents(true);
       if (nativeEvent.event === "show-to-agents") handleSetHiddenFromAgents(false);
+      const review = agentReviewActionOf(nativeEvent.event);
+      if (review !== null) onReviewThread(thread, review);
       if (nativeEvent.event === "arrange") appAtomRegistry.set(threadArrangementOpenAtom, true);
       if (nativeEvent.event === "move-up") handleMoveUp();
       if (nativeEvent.event === "move-down") handleMoveDown();
@@ -2080,6 +2108,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       handleSnooze,
       handleSetAutoSettle,
       handleSetHiddenFromAgents,
+      onReviewThread,
       handleUnpin,
       handleUnsettle,
       handleUnsnooze,

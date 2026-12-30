@@ -1,3 +1,8 @@
+import {
+  type AgentReviewThreadAction,
+  type AgentReviewThreadChoice,
+  agentReviewThreadMenu,
+} from "@t3tools/client-runtime/agent-review";
 import type { ContextMenuItem, KeybindingCommand, ThreadGroup } from "@t3tools/contracts";
 import type { SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
 import { mSource, msg } from "gt-react";
@@ -23,6 +28,8 @@ export type ThreadActionMenuId =
   | "auto-settle:disabled"
   | "hide-from-agents"
   | "show-to-agents"
+  | "review"
+  | `review:${AgentReviewThreadAction}`
   | "snooze"
   | `snooze:${string}`
   | "unsnooze"
@@ -126,6 +133,8 @@ export interface ThreadActionMenuState {
   readonly isSettled: boolean;
   readonly autoSettleEnabled: boolean;
   readonly hiddenFromAgents: boolean;
+  /** Absent where the thread or its machine has no reviews. */
+  readonly review?: AgentReviewThreadChoice | undefined;
   readonly isSnoozed: boolean;
   readonly canSnoozeNow: boolean;
   readonly isRegeneratingTitle: boolean;
@@ -352,6 +361,28 @@ function agentVisibilityItem(
     : { id: "hide-from-agents", label: resolve(msg("Hide from agents")), icon: "eye-off" };
 }
 
+/** The header menu shows the icon; the text-only sidebar menu drops it. */
+function reviewItems(
+  { review }: Pick<ThreadActionMenuState, "review">,
+  resolve: MessageResolver,
+): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  if (review === undefined) return [];
+  const { id, title, items } = agentReviewThreadMenu(review, resolve);
+  return [
+    {
+      id,
+      label: title,
+      icon: "clipboard-check",
+      children: items.map((item) => ({
+        id: item.id,
+        label: item.title,
+        separatorBefore: item.id === "review:settings" || item.id === "review:customize",
+        ...(item.id === "review:now" || item.id === "review:customize" ? {} : { checked: item.on }),
+      })),
+    },
+  ];
+}
+
 /** Joins groups of items with a separator before each group after the first non-empty one. */
 export function joinMenuGroups<T extends string>(
   groups: ReadonlyArray<ReadonlyArray<ContextMenuItem<T>>>,
@@ -541,6 +572,7 @@ export function buildSidebarThreadMenuItems(
       ...(state.supports.hideFromAgents
         ? [agentVisibilityItem(state, resolve)].map(({ icon: _icon, ...item }) => item)
         : []),
+      ...reviewItems(state, resolve).map(({ icon: _icon, ...item }) => item),
       ...submenuOrSingle(
         {
           id: "organize",
@@ -781,6 +813,7 @@ export function buildThreadActionMenuItems(
         ]
       : []),
     ...(state.supports.hideFromAgents ? [agentVisibilityItem(state, resolve)] : []),
+    ...reviewItems(state, resolve),
     {
       id: "copy-thread",
       label: resolve(msg("Copy link")),

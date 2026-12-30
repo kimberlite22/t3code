@@ -1,4 +1,8 @@
 import {
+  agentReviewSettingsDiffer,
+  mergeSettingsPatches,
+} from "@t3tools/client-runtime/agent-review";
+import {
   T3_TOOLS_TITLE,
   alwaysAllowedCount,
   projectToolApprovals,
@@ -46,6 +50,7 @@ import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { prompt } from "../../ui/uikit.ts";
+import { AgentReviewSection } from "./AgentReviewSection.tsx";
 import { ChoiceRow, Note, SettingsPage, ToggleRow } from "./controls.tsx";
 import {
   type SettingsTarget,
@@ -77,6 +82,7 @@ const PAGE_PROJECT_KEYS: Record<ServerSettingsPage, readonly ProjectScopedServer
     "defaultRuntimeMode",
     "responseStreamingMode",
     "enableAgentBrowserAccess",
+    "agentReview",
     "sidebarAutoSettleOnMerge",
     "sidebarAutoSettleAfterDays",
   ],
@@ -519,7 +525,7 @@ export function ServerSettingsScreen() {
       const queued = queuedPatch.current;
       queuedPatch.current = {
         key: targetsKey,
-        patch: queued?.key === targetsKey ? { ...queued.patch, ...patch } : patch,
+        patch: queued?.key === targetsKey ? mergeSettingsPatches(queued.patch, patch) : patch,
       };
       return;
     }
@@ -535,7 +541,7 @@ export function ServerSettingsScreen() {
     executeWrites(writes, () => {
       const queued = queuedPatch.current;
       queuedPatch.current = null;
-      if (queued?.key === targetsKey) write({ ...patch, ...queued.patch });
+      if (queued?.key === targetsKey) write(mergeSettingsPatches(patch, queued.patch));
     });
   };
 
@@ -730,6 +736,27 @@ export function ServerSettingsScreen() {
                 m(msg("Allow agents to use the in-app preview browser.")),
               )}
             </GroupedSection>
+            {displayTargets.every(
+              ({ environment }) =>
+                environment.serverConfig.environment.capabilities.agentReview === true,
+            ) ? (
+              <AgentReviewSection
+                title={
+                  !pending &&
+                  agentReviewSettingsDiffer(
+                    displayTargets.map(({ settings }) => settings.agentReview),
+                  )
+                    ? `${m(msg("Reviews"))} · ${m(msg("Mixed"))}`
+                    : m(msg("Reviews"))
+                }
+                review={reference.settings.agentReview}
+                environmentId={reference.environment.environmentId}
+                projectId={reference.projectId}
+                disabled={disabledFor("agentReview")}
+                footer={managed("agentReview")}
+                onChange={(agentReview) => write({ agentReview })}
+              />
+            ) : null}
             {!projectSelected && autoSettleRef !== null ? (
               <GroupedSection title={m(msg("Usage limits"))}>
                 {toggle(

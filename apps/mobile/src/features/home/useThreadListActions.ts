@@ -1,3 +1,8 @@
+import {
+  agentReviewStartedMessage,
+  autoReviewSetup,
+  type AgentReviewThreadAction,
+} from "@t3tools/client-runtime/agent-review";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -16,6 +21,7 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { refreshArchivedThreadsForEnvironment } from "../archive/useArchivedThreadSnapshots";
 import { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { orchestrationEnvironment } from "../../state/orchestration";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { readEnvironmentScope, readEnvironmentScopeDenied } from "../../state/session";
@@ -40,6 +46,7 @@ import {
   threadDropLifecycle,
 } from "../threads/threadOrder";
 import { getThreadListOrderedSection } from "../threads/threadList";
+import { customizeReviews } from "../threads/autoReview";
 import { threadCanArchive } from "./threadArchive";
 import { resolveThreadTitleRename } from "../threads/thread-title-rename";
 import { useStableCallback } from "../../lib/useStableCallback";
@@ -295,6 +302,10 @@ export function useThreadListActions(): {
     thread: EnvironmentThreadShell,
     hidden: boolean,
   ) => Promise<boolean>;
+  readonly reviewThread: (
+    thread: EnvironmentThreadShell,
+    action: AgentReviewThreadAction,
+  ) => Promise<boolean>;
   readonly moveThread: (
     thread: EnvironmentThreadShell,
     direction: ThreadMoveDestination,
@@ -334,6 +345,12 @@ export function useThreadListActions(): {
   const unpinMutation = useAtomCommand(threadEnvironment.unpin, { reportFailure: false });
   const markUnreadMutation = useAtomCommand(threadEnvironment.markUnread, { reportFailure: false });
   const setHiddenFromAgentsMutation = useAtomCommand(threadEnvironment.setHiddenFromAgents, {
+    reportFailure: false,
+  });
+  const setAgentReviewMutation = useAtomCommand(threadEnvironment.setAgentReview, {
+    reportFailure: false,
+  });
+  const startAgentReviewMutation = useAtomCommand(orchestrationEnvironment.startAgentReview, {
     reportFailure: false,
   });
   const setAutoSettleMutation = useAtomCommand(threadEnvironment.setAutoSettle, {
@@ -782,6 +799,45 @@ export function useThreadListActions(): {
           : m(msg("The thread could not be changed.")),
       );
       return false;
+    }
+    return true;
+  };
+  const reviewThread = async (thread: EnvironmentThreadShell, action: AgentReviewThreadAction) => {
+    if (action === "customize") {
+      customizeReviews(thread, m);
+      return true;
+    }
+    const title =
+      action === "now" ? m(msg("Review not started")) : m(msg("Failed to change reviews"));
+    if (!checkThreadOperationPermission(m, thread, title)) return false;
+    selectionHaptic();
+    const { environmentId, id: threadId } = thread;
+    const result =
+      action === "now"
+        ? await startAgentReviewMutation({ environmentId, input: { threadId } })
+        : await setAgentReviewMutation({
+            environmentId,
+            input: {
+              threadId,
+              review:
+                action === "settings"
+                  ? null
+                  : autoReviewSetup({ mode: action }, thread.agentReview),
+            },
+          });
+    if (result._tag === "Failure") {
+      const cause: Cause.Cause<unknown> = result.cause;
+      const error = Cause.squash(cause);
+      Dialog.alert(
+        title,
+        error instanceof Error
+          ? (errorDisplayMessage(error, m) ?? error.message)
+          : m(msg("The thread could not be changed.")),
+      );
+      return false;
+    }
+    if ("startsWhenIdle" in result.value && result.value.startsWhenIdle) {
+      Dialog.alert(agentReviewStartedMessage(result.value, m));
     }
     return true;
   };
@@ -1820,6 +1876,10 @@ export function useThreadListActions(): {
     setThreadHiddenFromAgents: useStableCallback(
       (thread: EnvironmentThreadShell, hidden: boolean) =>
         setThreadHiddenFromAgents(liveThread(thread), hidden),
+    ),
+    reviewThread: useStableCallback(
+      (thread: EnvironmentThreadShell, action: AgentReviewThreadAction) =>
+        reviewThread(liveThread(thread), action),
     ),
     moveThread: useStableCallback(moveThread),
     renameThread: useStableCallback((thread: EnvironmentThreadShell) =>

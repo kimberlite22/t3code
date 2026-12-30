@@ -249,6 +249,7 @@ export interface EnvironmentThreadShell {
   readonly pinnedAt: string | null;
   readonly autoSettleDisabledAt?: string | null;
   readonly hiddenFromAgents?: boolean;
+  readonly agentReview?: OrchestrationV2ThreadShell["agentReview"];
   readonly pinOrderKey: string | null;
   readonly activeOrderKey: string | null;
   readonly activeOrderAt?: string | null;
@@ -440,6 +441,7 @@ export function presentThreadShell(
     pinnedAt: nullableIso(thread.pinnedAt ?? null),
     autoSettleDisabledAt: nullableIso(thread.autoSettleDisabledAt ?? null),
     ...(thread.hiddenFromAgents === true ? { hiddenFromAgents: true } : {}),
+    ...(thread.agentReview === undefined ? {} : { agentReview: thread.agentReview }),
     pinOrderKey: thread.pinOrderKey ?? null,
     activeOrderKey: thread.activeOrderKey ?? null,
     ...(thread.activeOrderAt === undefined

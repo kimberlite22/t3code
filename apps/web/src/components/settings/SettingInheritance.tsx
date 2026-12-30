@@ -1,3 +1,10 @@
+import {
+  AGENT_REVIEW_APPROVALS,
+  AGENT_REVIEW_FOLLOW_UPS,
+  AGENT_REVIEW_LATER_ROUNDS,
+  AGENT_REVIEW_TRIGGERS,
+  agentReviewRoundLimitLabel,
+} from "@t3tools/client-runtime/agent-review";
 import { idleCompactionModeLabel } from "@t3tools/client-runtime/contract-labels";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -53,6 +60,13 @@ const AGENT_FEEDBACK_MODE_LABELS: Record<string, string> = {
   auto: msg("Automatic"),
 };
 
+const AGENT_REVIEW_LABELS: Record<string, string> = {
+  ...AGENT_REVIEW_APPROVALS,
+  ...AGENT_REVIEW_FOLLOW_UPS,
+  ...AGENT_REVIEW_LATER_ROUNDS,
+  ...AGENT_REVIEW_TRIGGERS,
+};
+
 const BACKGROUND_ACTIVITY_PROFILE_LABELS: Record<string, string | Msg> = {
   balanced: msg("Balanced"),
   performance: msg("Performance"),
@@ -65,6 +79,11 @@ function formatValue(
   value: unknown,
   resolve: MessageResolver = mSource,
 ): string {
+  if (key === "agentReview") {
+    if (value === null) return agentReviewRoundLimitLabel(null, resolve);
+    const label = typeof value === "string" ? AGENT_REVIEW_LABELS[value] : undefined;
+    if (label !== undefined) return resolve(label);
+  }
   if (value === null || value === undefined) {
     return key === "pullRequestMergeMethod"
       ? resolve(msg("Last selected"))

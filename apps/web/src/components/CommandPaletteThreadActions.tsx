@@ -3,6 +3,7 @@ import {
   ArchiveIcon,
   CheckIcon,
   CircleCheckIcon,
+  ClipboardCheckIcon,
   ClockIcon,
   CopyIcon,
   FolderIcon,
@@ -40,6 +41,7 @@ const ICONS: Record<string, LucideIcon> = {
   ungroup: UngroupIcon,
   archive: ArchiveIcon,
   "circle-check": CircleCheckIcon,
+  "clipboard-check": ClipboardCheckIcon,
   clock: ClockIcon,
   copy: CopyIcon,
   folder: FolderIcon,
@@ -68,6 +70,7 @@ const SKIPPED: ReadonlySet<ThreadActionMenuId> = new Set([
 ]);
 
 const SEARCH_TERMS: Partial<Record<ThreadActionMenuId, ReadonlyArray<string>>> = {
+  review: ["review", "reviewer", "second opinion"],
   popout: ["popout", "pop out", "detach", "window", "new window", "main window"],
 };
 

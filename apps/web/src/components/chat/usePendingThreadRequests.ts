@@ -695,6 +695,12 @@ export function usePendingThreadRequests(input: {
     setPendingUserInputAnswersByRequestId,
   });
 
+  /** Replaces the answer in the composer. */
+  const setActivePendingAnswer = (answer: string) => {
+    const question = readPendingUserInputDraft(draftScope).activePendingProgress?.activeQuestion;
+    if (question) onChangeActivePendingUserInputCustomAnswer(question.id, answer);
+  };
+
   const onAdvanceActivePendingUserInput = () => {
     if (!activePendingUserInput || activePendingUserInput.responseCapability === "not_resumable") {
       return;
@@ -761,6 +767,7 @@ export function usePendingThreadRequests(input: {
     onDismissUserInput: onDismissUserInputStable,
     onSelectActivePendingUserInputOption: onSelectActivePendingUserInputOptionStable,
     onChangeActivePendingUserInputCustomAnswer,
+    setActivePendingAnswer,
     onAdvanceActivePendingUserInput,
     onAdvanceActivePendingUserInputStable,
     onPreviousActivePendingUserInputQuestion: onPreviousActivePendingUserInputQuestionStable,

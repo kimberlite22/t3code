@@ -1,3 +1,5 @@
+import { AUTO_REVIEW_UNAVAILABLE, autoReviewSetup } from "@t3tools/client-runtime/agent-review";
+import { autoReview } from "../home/threadListActions.ts";
 import { useAtomValue } from "@effect/atom-react";
 import {
   formatComposerModelMention,
@@ -56,6 +58,7 @@ import {
   isClearComposerCommand,
   isForkComposerCommand,
   isTriggerAtPromptStart,
+  parseAutoReviewCommand,
   parseSideChatCommand,
   replaceTextRange,
 } from "@t3tools/shared/composerTrigger";
@@ -148,7 +151,7 @@ import {
   useQueuedRunEditSaving,
 } from "../../state/threadRun.ts";
 import { pendingReviewCommentsAtom, takeReviewComments } from "../../state/reviewComments.ts";
-import { sendMessage } from "../../state/threads.ts";
+import { composerSettingsAtom, sendMessage } from "../../state/threads.ts";
 import {
   ComposerEditor,
   type ComposerEditorHandle,
@@ -1136,6 +1139,7 @@ export const Composer = memo(function Composer(props: {
     text: draft,
     holdsOnlyText: attachments.length === 0,
     sideChat: props.run !== undefined && props.onSend === undefined && !redirectsApproval,
+    autoReview: props.run !== undefined && props.onSend === undefined && !redirectsApproval,
     usageLimits: local.offersUsageLimits,
     codexFeedback: local.codexFeedback && !redirectsApproval,
     fork: local.handlesFork,
@@ -1220,6 +1224,24 @@ export const Composer = memo(function Composer(props: {
         clearDraft();
         return true;
       });
+      return;
+    }
+    const reviews = threadCommand ? parseAutoReviewCommand(text) : null;
+    if (reviews !== null) {
+      if (!local.offersAutoReview || sending.length > 0 || records.length > 0) {
+        void showAlert(m(msg("Reviews not turned on")), m(AUTO_REVIEW_UNAVAILABLE));
+        return;
+      }
+      clearDraft();
+      const { environmentId, threadId } = props.threadRef;
+      const changed = await autoReview(
+        { environmentId, id: threadId },
+        autoReviewSetup(reviews, local.agentReview),
+        appAtomRegistry.get(composerSettingsAtom(props.threadRef)).modelSelection,
+      );
+      if (!changed && readComposerDraft(draftKey).text === "") {
+        restoreDraft(text, records, sending);
+      }
       return;
     }
     const sideChat = threadCommand ? parseSideChatCommand(text) : null;

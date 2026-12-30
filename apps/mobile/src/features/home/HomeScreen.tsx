@@ -1,3 +1,4 @@
+import type { AgentReviewThreadAction } from "@t3tools/client-runtime/agent-review";
 import { createListedThreadGroupsCache } from "@t3tools/client-runtime/state/thread-groups";
 import { useGT, useMessages } from "gt-react-native";
 
@@ -182,6 +183,10 @@ interface HomeScreenProps {
   readonly onSetThreadAutoSettle: (
     thread: EnvironmentThreadShell,
     enabled: boolean,
+  ) => Promise<boolean>;
+  readonly onReviewThread: (
+    thread: EnvironmentThreadShell,
+    action: AgentReviewThreadAction,
   ) => Promise<boolean>;
   readonly onSetThreadHiddenFromAgents: (
     thread: EnvironmentThreadShell,
@@ -466,6 +471,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const handleUnpinThread = props.onUnpinThread;
   const handleSetThreadAutoSettle = props.onSetThreadAutoSettle;
   const handleSetThreadHiddenFromAgents = props.onSetThreadHiddenFromAgents;
+  const handleReviewThread = props.onReviewThread;
   const handleRegenerateThreadTitle = props.onRegenerateThreadTitle;
   const handleRenameThread = props.onRenameThread;
   const handleDeleteThread = props.onDeleteThread;
@@ -522,6 +528,7 @@ export function HomeScreen(props: HomeScreenProps) {
     pinningEnvironmentIds,
     autoSettleOptOutEnvironmentIds,
     hideFromAgentsEnvironmentIds,
+    reviewEnvironmentIds,
     pinReorderEnvironmentIds,
     activeReorderEnvironmentIds,
     titleRegenerationEnvironmentIds,
@@ -853,6 +860,7 @@ export function HomeScreen(props: HomeScreenProps) {
         pinningSupported={pinningEnvironmentIds.has(thread.environmentId)}
         autoSettleOptOutSupported={autoSettleOptOutEnvironmentIds.has(thread.environmentId)}
         hideFromAgentsSupported={hideFromAgentsEnvironmentIds.has(thread.environmentId)}
+        reviewSupported={reviewEnvironmentIds.has(thread.environmentId)}
         reorderSupported={item.reorderSupported}
         canMoveUp={item.canMoveUp}
         canMoveDown={item.canMoveDown}
@@ -863,6 +871,7 @@ export function HomeScreen(props: HomeScreenProps) {
         onUnpinThread={handleUnpinThread}
         onSetThreadAutoSettle={handleSetThreadAutoSettle}
         onSetThreadHiddenFromAgents={handleSetThreadHiddenFromAgents}
+        onReviewThread={handleReviewThread}
         onMoveThread={handleMoveThread}
         onSwipeableClose={handleSwipeableClose}
         onSwipeableWillOpen={handleSwipeableWillOpen}
@@ -888,6 +897,7 @@ export function HomeScreen(props: HomeScreenProps) {
     pinningEnvironmentIds,
     autoSettleOptOutEnvironmentIds,
     hideFromAgentsEnvironmentIds,
+    reviewEnvironmentIds,
     titleRegenerationEnvironmentIds,
     snoozePresetsByEnvironmentId,
     rowPermissionsByEnvironmentId,

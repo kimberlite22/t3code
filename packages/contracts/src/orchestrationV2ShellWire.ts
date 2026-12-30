@@ -117,6 +117,7 @@ export const THREAD_SHELL_WIRE_POLICY = {
   pinnedAt: "null",
   autoSettleDisabledAt: "null",
   hiddenFromAgents: "keep",
+  agentReview: "keep",
   pinOrderKey: "null",
   activeOrderKey: "keep",
   activeOrderAt: "keep",
