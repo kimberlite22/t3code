@@ -865,4 +865,103 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       assert.equal(reply?.creationSource, "mcp");
     }),
   );
+
+  it.effect("records an agent's async question answer as the agent's, not the user's", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("thread:message-question-agent-answer");
+      const requestId = RuntimeRequestId.make("request:message-question-agent-answer");
+      const nodeId = NodeId.make("node:message-question-agent-answer");
+      const now = yield* DateTime.now;
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create:message-question-agent-answer"),
+        threadId,
+        projectId,
+        title: "Message question",
+        modelSelection: { instanceId, model: "gpt-5" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const event = { threadId, occurredAt: now };
+      yield* projections.apply({
+        ...event,
+        id: EventId.make("message-question-agent-answer:request"),
+        type: "runtime-request.updated",
+        payload: {
+          id: requestId,
+          nodeId,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "message" },
+          createdAt: now,
+          resolvedAt: null,
+        },
+      });
+      yield* projections.apply({
+        ...event,
+        id: EventId.make("message-question-agent-answer:item"),
+        type: "turn-item.updated",
+        payload: {
+          id: TurnItemId.make("item:message-question-agent-answer"),
+          threadId,
+          runId: null,
+          nodeId,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "waiting",
+          title: null,
+          startedAt: now,
+          completedAt: null,
+          updatedAt: now,
+          type: "user_input_request",
+          requestId,
+          questions: [
+            {
+              id: "colour",
+              header: "Colour",
+              question: "Which colour?",
+              options: [
+                { label: "Red", description: "Red" },
+                { label: "Green", description: "Green" },
+              ],
+              multiSelect: false,
+            },
+          ],
+        },
+      });
+
+      const answered = yield* call(trusted, "t3_pending_request", {
+        action: "respond",
+        threadId,
+        requestId,
+        answers: { colour: "Green" },
+      });
+      assert.equal(answered.isError, false, JSON.stringify(answered.content));
+
+      const projection = yield* projections.getThreadProjection(threadId);
+      const reply = projection.messages.find((message) => message.role === "user");
+      assert.equal(reply?.text, "Which colour?\nGreen");
+      assert.equal(reply?.createdBy, "agent");
+      assert.equal(reply?.creationSource, "mcp");
+      const item = projection.turnItems.find(
+        (candidate) => candidate.type === "user_message" && candidate.messageId === reply?.id,
+      );
+      assert.equal(item?.type, "user_message");
+      if (item?.type === "user_message") {
+        assert.equal(item.createdBy, "agent");
+        assert.equal(item.creationSource, "mcp");
+      }
+    }),
+  );
 });
