@@ -722,7 +722,7 @@ function hasPendingChildRuns(
   );
 }
 
-/** Active or queued usage-limit continuation run continuing `delegatedRun`, following chains. */
+/** Active or queued usage-limit or restart continuation run continuing `delegatedRun`. */
 function activeLimitResumeRun(
   childProjection: Pick<OrchestrationV2ThreadProjection, "runs">,
   delegatedRun: OrchestrationV2Run | undefined,
@@ -731,10 +731,12 @@ function activeLimitResumeRun(
   const continued = new Set<RunId>([delegatedRun.id]);
   let latest: OrchestrationV2Run | undefined;
   for (const run of childProjection.runs.toSorted((left, right) => left.ordinal - right.ordinal)) {
-    if (
-      run.usageLimitContinuationOfRunId === undefined ||
-      !continued.has(run.usageLimitContinuationOfRunId)
-    ) {
+    const continues =
+      (run.usageLimitContinuationOfRunId !== undefined &&
+        continued.has(run.usageLimitContinuationOfRunId)) ||
+      (run.restartContinuationOfRunId !== undefined &&
+        continued.has(run.restartContinuationOfRunId));
+    if (!continues) {
       continue;
     }
     continued.add(run.id);
