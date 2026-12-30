@@ -232,7 +232,7 @@ export const make = Effect.gen(function* () {
           GH_ENTERPRISE_TOKEN: "",
           GITHUB_ENTERPRISE_TOKEN: "",
         },
-        timeoutMs: 10_000,
+        timeoutMs: 30_000,
         concurrency: GH_PROCESS_CONCURRENCY,
       })
       .pipe(
@@ -264,7 +264,7 @@ export const make = Effect.gen(function* () {
         args: ["config", "get", "user", "--host", host],
         cwd: workingDirectory,
         env: { GH_DEBUG: "", GH_PROMPT_DISABLED: "1" },
-        timeoutMs: 3_000,
+        timeoutMs: 10_000,
         concurrency: GH_PROCESS_CONCURRENCY,
       })
       .pipe(
