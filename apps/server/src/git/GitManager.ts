@@ -3777,16 +3777,47 @@ export const make = Effect.gen(function* () {
     }
     const push = needsPush
       ? yield* pushCurrentBranch(input.cwd, status.branch, input.headBranch).pipe(
-          Effect.mapError(
-            (cause) =>
-              pushHooksUnapproved(status.branch ?? "HEAD", cause) ??
-              new GitManagerError({
-                operation: "createPullRequest",
-                cwd: input.cwd,
-                reason: "push-failed",
-                detail: `Could not push ${status.branch}: ${cause.detail}${cause.reason === undefined ? "" : ` (${cause.reason})`}`,
-                cause,
-              }),
+          Effect.catch((cause) =>
+            Effect.gen(function* () {
+              const unapproved = pushHooksUnapproved(status.branch ?? "HEAD", cause);
+              if (unapproved !== undefined) return yield* unapproved;
+              const failPush = () =>
+                new GitManagerError({
+                  operation: "createPullRequest",
+                  cwd: input.cwd,
+                  reason: "push-failed",
+                  detail: `Could not push ${status.branch}: ${cause.detail}${cause.reason === undefined ? "" : ` (${cause.reason})`}`,
+                  cause,
+                });
+              if (!status.branch) return yield* failPush();
+              const target = yield* gitCore
+                .resolvePushTarget(input.cwd, {
+                  branch: status.branch,
+                  hasUpstream: status.hasUpstream,
+                })
+                .pipe(Effect.orElseSucceed(() => null));
+              // A push or its pre-push config write can fail after the remote already has HEAD.
+              const verified = yield* verifyPublishedPrHead(input.cwd, status.branch, target).pipe(
+                Effect.orElseSucceed(() => null),
+              );
+              if (verified === null) return yield* failPush();
+              yield* Effect.logWarning(
+                "GitManager.pushAndOpenPullRequest continuing after push failed because remote already holds HEAD",
+                {
+                  cwd: input.cwd,
+                  branch: status.branch,
+                  upstreamRef: verified.upstreamRef,
+                  reason: cause.reason,
+                  detail: cause.detail,
+                },
+              );
+              return {
+                status: "skipped_up_to_date" as const,
+                branch: status.branch,
+                upstreamBranch: verified.upstreamRef,
+                pushRemote: verified.remoteName,
+              };
+            }),
           ),
         )
       : null;
