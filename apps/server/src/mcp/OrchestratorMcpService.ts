@@ -2044,7 +2044,11 @@ const make = Effect.gen(function* () {
   const scanWorkspace = (
     instanceId: ServerProvider["instanceId"],
     cwd: string,
-    options?: { readonly fresh?: boolean; readonly modelsOnly?: boolean },
+    options?: {
+      readonly fresh?: boolean;
+      readonly keepOtherSnapshots?: boolean;
+      readonly modelsOnly?: boolean;
+    },
   ) =>
     projects
       .workspaceScanDirectory(cwd)
@@ -3434,28 +3438,22 @@ const make = Effect.gen(function* () {
         const toScan =
           cwd === undefined ? [] : cachedProviders.filter((provider) => provider.enabled);
         if (cwd !== undefined && toScan.length > 0) {
-          // `fresh: true` drops sibling snapshots for `cwd`; run it once first so concurrent scans don't drop each other.
-          const [first, ...rest] = toScan;
-          if (first !== undefined) {
-            yield* waitBoundedRefresh(
-              `workspace-scan:${first.instanceId}`,
-              scanWorkspace(first.instanceId, cwd, { fresh: true }),
-            );
-          }
-          if (rest.length > 0) {
-            yield* Effect.forEach(
-              rest,
-              (provider) =>
-                waitBoundedRefresh(
-                  `workspace-scan:${provider.instanceId}`,
-                  scanWorkspace(provider.instanceId, cwd),
-                ),
-              {
-                concurrency: "unbounded",
-                discard: true,
-              },
-            );
-          }
+          // Keep sibling snapshots intact so a timed-out scan cannot leave an incomplete model list.
+          yield* Effect.forEach(
+            toScan,
+            (provider) =>
+              waitBoundedRefresh(
+                `workspace-scan:${provider.instanceId}`,
+                scanWorkspace(provider.instanceId, cwd, {
+                  fresh: true,
+                  keepOtherSnapshots: true,
+                }),
+              ),
+            {
+              concurrency: "unbounded",
+              discard: true,
+            },
+          );
           providersToUse = yield* loadProviders;
         }
       } else {
