@@ -453,11 +453,9 @@ describe("bounded binary previews", () => {
         file={file}
       />,
     );
-    await vi.waitFor(() =>
-      expect(screen.container.querySelector("img")?.getAttribute("src")).toMatch(
-        /^data:image\/svg\+xml;base64,/,
-      ),
-    );
+    await expect
+      .element(screen.getByRole("img", { name: "logo.svg" }))
+      .toHaveAttribute("src", expect.stringMatching(/^data:image\/svg\+xml;base64,/));
   });
 
   it("reads a draft SVG again when retry is clicked after a failed read", async () => {
@@ -484,11 +482,9 @@ describe("bounded binary previews", () => {
       ),
     );
     await screen.getByRole("button", { name: "Try again" }).click();
-    await vi.waitFor(() =>
-      expect(screen.container.querySelector("img")?.getAttribute("src")).toMatch(
-        /^data:image\/svg\+xml;base64,/,
-      ),
-    );
+    await expect
+      .element(screen.getByRole("img", { name: "logo.svg" }))
+      .toHaveAttribute("src", expect.stringMatching(/^data:image\/svg\+xml;base64,/));
     expect(arrayBuffer).toHaveBeenCalledTimes(2);
   });
 });
