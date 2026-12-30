@@ -176,6 +176,7 @@ import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
 import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
 import { currentSwarm } from "@t3tools/client-runtime/state/swarms";
+import { useSwarmViewStore } from "../../state/swarmViewStore";
 import { useCoordinatedSwarms } from "../../state/swarms";
 
 // The fields thread rows show. Provider status pushes refresh `checkedAt`,
@@ -198,20 +199,33 @@ function compactSidebarTimeLabel(timestamp: string, nowMs: number, resolve: Mess
   return parts.suffix === null ? resolve(msg({ context: "relative time" })`now`) : parts.value;
 }
 
-function SwarmIndicator(props: { readonly active: boolean }) {
+function SwarmIndicator(props: { readonly active: boolean; readonly onOpen?: () => void }) {
   const gt = useGT();
-  const label = props.active ? gt`Swarm` : gt`Settled swarm`;
+  const label = props.onOpen ? gt`Open swarm` : props.active ? gt`Swarm` : gt`Settled swarm`;
   return (
     <SharedTooltipTrigger
       render={
-        <span
-          role="img"
-          aria-label={label}
-          className={cn(
-            "inline-flex h-5 shrink-0 items-center",
-            props.active ? "text-foreground/75" : "text-muted-foreground",
-          )}
-        />
+        props.onOpen ? (
+          <button
+            type="button"
+            aria-label={label}
+            className="-mx-1 inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-info hover:bg-sidebar-row-hover focus-visible:ring-inset focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={(event) => {
+              event.stopPropagation();
+              props.onOpen?.();
+            }}
+            onDoubleClick={(event) => event.stopPropagation()}
+          />
+        ) : (
+          <span
+            role="img"
+            aria-label={label}
+            className={cn(
+              "inline-flex h-5 shrink-0 items-center",
+              props.active ? "text-foreground/75" : "text-muted-foreground",
+            )}
+          />
+        )
       }
       side="top"
       label={label}
@@ -1095,7 +1109,18 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     (threads) => threads.has(thread.id),
   );
   const swarm = currentSwarm(useCoordinatedSwarms(props.preview ? null : threadRef));
-  const swarmIndicator = swarm ? <SwarmIndicator active={swarm.status === "active"} /> : null;
+  const swarmIndicator =
+    swarm?.status === "active" ? (
+      <SwarmIndicator
+        active
+        onOpen={() => {
+          useSwarmViewStore.getState().setMainView(threadRef, "swarm");
+          onThreadActivate(threadRef);
+        }}
+      />
+    ) : swarm ? (
+      <SwarmIndicator active={false} />
+    ) : null;
   const { leaseLiveStatus: leased, rowRef: leaseRowRef } = useSidebarRowSubscriptionLease(
     props.isActive,
   );
