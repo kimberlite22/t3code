@@ -210,6 +210,7 @@ const THREAD_PULL_REQUEST_PREVIEW_LIMIT = 5;
 // chars: CJK text runs near one token per char, which a char budget lets through at 30k tokens.
 const THREAD_RESULT_MAX_BYTES = 30_000;
 const CAPABILITIES_BACKGROUND_REFRESH_COOLDOWN_MS = 60_000;
+const CAPABILITIES_REFRESH_TIMEOUT = Duration.seconds(15);
 const CAPABILITIES_WORKSPACE_WARM_MAX_ENTRIES = 512;
 
 function promptTitle(prompt: string): string {
@@ -3342,9 +3343,24 @@ const make = Effect.gen(function* () {
       const providerInstances = yield* Effect.serviceOption(
         ProviderInstanceRegistry.ProviderInstanceRegistry,
       );
+      const waitBoundedRefresh = <A, E, R>(
+        operation: string,
+        effect: Effect.Effect<A, E, R>,
+      ): Effect.Effect<void, E, R> =>
+        effect.pipe(
+          Effect.timeoutOption(CAPABILITIES_REFRESH_TIMEOUT),
+          Effect.flatMap((result) =>
+            Option.isSome(result)
+              ? Effect.void
+              : Effect.logWarning("orchestrator-mcp.capabilities.refresh-timeout", {
+                  operation,
+                  timeoutMs: Duration.toMillis(CAPABILITIES_REFRESH_TIMEOUT),
+                }),
+          ),
+        );
       if (input.refresh === true) {
         yield* providerRegistry.invalidateModelCaches({ cwd, fresh: true });
-        yield* providerRegistry.refresh();
+        yield* waitBoundedRefresh("provider-refresh", providerRegistry.refresh());
         yield* refreshUsageLimits(providerRegistry);
         if (Option.isSome(providerInstances)) {
           const refreshedProviders = yield* loadProviders;
@@ -3361,9 +3377,12 @@ const make = Effect.gen(function* () {
                 ),
             ),
             (instance) =>
-              (instance.refreshModels?.() ?? Effect.void).pipe(
-                Effect.ignore({ log: true }),
-                Effect.andThen(providerRegistry.refreshInstance(instance.instanceId)),
+              waitBoundedRefresh(
+                `model-refresh:${instance.instanceId}`,
+                (instance.refreshModels?.() ?? Effect.void).pipe(
+                  Effect.ignore({ log: true }),
+                  Effect.andThen(providerRegistry.refreshInstance(instance.instanceId)),
+                ),
               ),
             { concurrency: "unbounded", discard: true },
           );
@@ -3378,13 +3397,24 @@ const make = Effect.gen(function* () {
           // `fresh: true` drops sibling snapshots for `cwd`; run it once first so concurrent scans don't drop each other.
           const [first, ...rest] = toScan;
           if (first !== undefined) {
-            yield* scanWorkspace(first.instanceId, cwd, { fresh: true });
+            yield* waitBoundedRefresh(
+              `workspace-scan:${first.instanceId}`,
+              scanWorkspace(first.instanceId, cwd, { fresh: true }),
+            );
           }
           if (rest.length > 0) {
-            yield* Effect.forEach(rest, (provider) => scanWorkspace(provider.instanceId, cwd), {
-              concurrency: "unbounded",
-              discard: true,
-            });
+            yield* Effect.forEach(
+              rest,
+              (provider) =>
+                waitBoundedRefresh(
+                  `workspace-scan:${provider.instanceId}`,
+                  scanWorkspace(provider.instanceId, cwd),
+                ),
+              {
+                concurrency: "unbounded",
+                discard: true,
+              },
+            );
           }
           providersToUse = yield* loadProviders;
         }
