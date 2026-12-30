@@ -16,6 +16,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as SqlClient from "effect/sql/SqlClient";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import { ProjectService } from "../project/ProjectService.ts";
 import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
@@ -24,6 +25,7 @@ import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import { ACTIVE_RUN_STATUSES, ThreadManagementService } from "./ThreadManagementService.ts";
 import { ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
 import { ThreadLaunchService } from "./ThreadLaunchService.ts";
+import { worktreeBlockingThreadIds } from "./ThreadSettlementService.ts";
 import { cachedUsageLimits } from "./DelegatedTaskUsage.ts";
 import { invalid, type Host, type Snapshot } from "./SwarmEngine.ts";
 import {
@@ -101,6 +103,7 @@ export const makeLocalHost = Effect.gen(function* () {
   const providers = yield* ProviderRegistry;
   const forwarding = yield* PeerForwarding;
   const remote = yield* RemoteDelegation;
+  const sql = yield* SqlClient.SqlClient;
   const here = yield* (yield* ServerEnvironment).getEnvironmentId;
   const root = Effect.fn("SwarmHost.root")(function* (projectId: Swarm["projectId"]) {
     const p = yield* projects.getById(projectId);
@@ -426,6 +429,29 @@ export const makeLocalHost = Effect.gen(function* () {
     }
     return false;
   }, Effect.mapError(asFailure));
+  const blockingThreads = Effect.fn("SwarmHost.blockingThreads")(function* (
+    swarmId: string,
+    threadId: ThreadId,
+    worktreePath: string,
+  ) {
+    const ownRows = yield* sql<{ readonly thread_id: ThreadId }>`
+      SELECT thread_id FROM swarm_peers WHERE swarm_id = ${swarmId}
+    `;
+    const ownPeerIds = new Set(ownRows.map((row) => row.thread_id));
+    const read = yield* threads.readShellSnapshot({ worktreePath });
+    const snapshot = yield* read;
+    // Exclude only this swarm's own peers (settle archives them after remove).
+    // Peers belonging to another swarm still hold the checkout and block removal.
+    const sameSwarmPeers = snapshot.threads.filter(
+      (other) => other.lineage.swarmPeer === true && ownPeerIds.has(other.id),
+    );
+    return worktreeBlockingThreadIds(threadId, {
+      threads: snapshot.threads.filter(
+        (other) => !(other.lineage.swarmPeer === true && ownPeerIds.has(other.id)),
+      ),
+      archivedThreads: [...snapshot.archivedThreads, ...sameSwarmPeers],
+    });
+  }, Effect.mapError(asFailure));
   const inspect: Host["inspect"] = Effect.fn("SwarmHost.inspect")(function* (s, p) {
     const t = yield* threads.getThreadShell(p.threadId);
     const worktreePath = p.worktreePath ?? t?.worktreePath ?? null;
@@ -439,7 +465,15 @@ export const makeLocalHost = Effect.gen(function* () {
     };
     if (p.workspaceMode === "inherit" || !worktreePath) return check;
     const cwd = yield* root(s.projectId);
-    return yield* inspectWorktree(git, fs, cwd, worktreePath, check, s);
+    const inspected = yield* inspectWorktree(git, fs, cwd, worktreePath, check, s);
+    if (
+      inspected.worktreePath !== null &&
+      !inspected.working &&
+      (yield* blockingThreads(s.swarmId, p.threadId, inspected.worktreePath)).length > 0
+    ) {
+      return { ...inspected, working: true };
+    }
+    return inspected;
   }, Effect.mapError(asFailure));
   // Git checks -d against the checkout it runs in, and the coordinator's has the peers' merges. A
   // linked peer's coordinator is on another machine.
@@ -458,6 +492,12 @@ export const makeLocalHost = Effect.gen(function* () {
     if (p.workspaceMode !== "worktree") return;
     if (!p.worktreePath || !(yield* fs.exists(p.worktreePath)))
       return yield* deleteBranch(s, p.name).pipe(Effect.ignore({ log: "Debug" }));
+    const blockers = yield* blockingThreads(s.swarmId, p.threadId, p.worktreePath);
+    if (blockers.length > 0)
+      return yield* invalid(
+        `Worktree is still used by thread(s) ${blockers.join(", ")}. Worktree retained. ` +
+          "Settle, archive, or delete those threads (or settle/kill their swarm) to remove it.",
+      );
     if (!force && (yield* working(yield* threads.getThreadShell(p.threadId))))
       return yield* invalid("Swarm checkout ownership changed. Worktree retained.");
     const cwd = yield* root(s.projectId);
