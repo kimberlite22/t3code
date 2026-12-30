@@ -11,6 +11,26 @@ import { PortalContainerContext } from "../ui/portal-container";
 import { ExpandedImageDialog } from "./ExpandedImageDialog";
 import { ZoomableImage } from "./ZoomableImage";
 
+// Wait on DOM mutations instead of vi.waitFor's 1s poll so busy runners do not fail early.
+function waitForDom<T>(root: Element, read: () => T | null | undefined): Promise<T> {
+  const initial = read();
+  if (initial !== null && initial !== undefined) return Promise.resolve(initial);
+  return new Promise((resolve) => {
+    const observer = new MutationObserver(() => {
+      const next = read();
+      if (next === null || next === undefined) return;
+      observer.disconnect();
+      resolve(next);
+    });
+    observer.observe(root, {
+      attributes: true,
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+  });
+}
+
 describe("ExpandedImageDialog", () => {
   it("cancels unfinished images when advancing and closing the gallery", async () => {
     const session = cdp();
@@ -91,7 +111,11 @@ describe("ExpandedImageDialog", () => {
     canvas.height = 64;
     const src = canvas.toDataURL("image/png");
     const file = new File([await (await fetch(src)).blob()], "shot.png", { type: "image/png" });
-    const save = vi.fn(async (saved: File) => ({ src, file: saved }));
+    const saved = Promise.withResolvers<void>();
+    const save = vi.fn(async (fileToSave: File) => {
+      saved.resolve();
+      return { src, file: fileToSave };
+    });
     const edit = { file, name: "shot.png", mimeType: "image/png", save };
     await using screen = await render(
       <ExpandedImageDialog
@@ -122,7 +146,7 @@ describe("ExpandedImageDialog", () => {
       await mouse("mousePressed", box.left + 10, box.top + yOffset);
       await mouse("mouseMoved", box.left + 40, box.top + yOffset);
       await mouse("mouseReleased", box.left + 40, box.top + yOffset);
-      await vi.waitFor(() => expect(strokeCount()).toBe(before + 1));
+      await waitForDom(overlay.element(), () => (strokeCount() === before + 1 ? true : null));
     };
     const erase = screen.getByRole("button", { name: "Erase a stroke (E)" });
     const done = screen.getByRole("button", { name: "Done" });
@@ -134,11 +158,12 @@ describe("ExpandedImageDialog", () => {
     const box = overlay.element().getBoundingClientRect();
     await mouse("mousePressed", box.left + 25, box.top + 36);
     await mouse("mouseReleased", box.left + 25, box.top + 36);
-    await vi.waitFor(() => expect(strokeCount()).toBe(1));
+    await waitForDom(overlay.element(), () => (strokeCount() === 1 ? true : null));
     await expect.element(done).toHaveFocus();
 
     await userEvent.keyboard("{Enter}");
-    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+    await saved.promise;
+    expect(save).toHaveBeenCalledOnce();
     await expect.element(done).not.toBeInTheDocument();
     await expect.element(page.getByRole("button", { name: "Draw on image" })).toHaveFocus();
   });
@@ -153,10 +178,10 @@ describe("ExpandedImageDialog", () => {
     context.fillRect(0, 0, canvas.width, canvas.height);
     const src = canvas.toDataURL("image/png");
     const file = new File([await (await fetch(src)).blob()], "shot.png", { type: "image/png" });
-    let savedFile: File | null = null;
-    const save = vi.fn(async (saved: File) => {
-      savedFile = saved;
-      return { src, file: saved };
+    const saved = Promise.withResolvers<File>();
+    const save = vi.fn(async (fileToSave: File) => {
+      saved.resolve(fileToSave);
+      return { src, file: fileToSave };
     });
     await using screen = await render(
       <ExpandedImageDialog
@@ -204,16 +229,18 @@ describe("ExpandedImageDialog", () => {
     await userEvent.type(input, "Bug");
     await userEvent.click(screen.getByRole("radio", { name: "Red" }));
     await userEvent.type(input, " here");
-    await vi.waitFor(() => {
+    await waitForDom(overlay.element(), () => {
       const label = overlay.element().querySelector("text");
-      expect(label?.textContent).toBe("Bug here");
-      expect(label?.getAttribute("fill")).toBe("#ef4444");
-      expect(label?.getAttribute("stroke")).toBe("rgba(0,0,0,0.6)");
+      return label?.textContent === "Bug here" &&
+        label.getAttribute("fill") === "#ef4444" &&
+        label.getAttribute("stroke") === "rgba(0,0,0,0.6)"
+        ? label
+        : null;
     });
 
     await userEvent.click(screen.getByRole("button", { name: "Done" }));
-    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
-    if (!savedFile) throw new Error("Expected flattened image file");
+    const savedFile = await saved.promise;
+    expect(save).toHaveBeenCalledOnce();
 
     const bitmap = await createImageBitmap(savedFile);
     using _bitmap = { [Symbol.dispose]: () => bitmap.close() };
@@ -268,24 +295,18 @@ describe("ExpandedImageDialog", () => {
       { router: false },
     );
 
-    const drawButton = await vi.waitFor(() => {
-      const button = popoutWindow.document.querySelector<HTMLButtonElement>(
+    const drawButton = await waitForDom(popoutWindow.document.body, () =>
+      popoutWindow.document.querySelector<HTMLButtonElement>(
         'button[aria-label="Draw on image"]:not(:disabled)',
-      );
-      if (button === null) throw new Error("waiting for enabled Draw on image button");
-      return button;
-    });
+      ),
+    );
     await act(async () => {
       drawButton.click();
     });
 
-    const overlay = await vi.waitFor(() => {
-      const svg = popoutWindow.document.querySelector<SVGSVGElement>(
-        'svg[aria-label="Draw on shot.png"]',
-      );
-      if (svg === null) throw new Error("waiting for annotation overlay");
-      return svg;
-    });
+    const overlay = await waitForDom(popoutWindow.document.body, () =>
+      popoutWindow.document.querySelector<SVGSVGElement>('svg[aria-label="Draw on shot.png"]'),
+    );
 
     const PopoutKeyboardEvent = (popoutWindow as typeof window).KeyboardEvent;
     const PopoutPointerEvent = (popoutWindow as typeof window).PointerEvent;
