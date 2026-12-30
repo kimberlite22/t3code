@@ -1,4 +1,6 @@
 import { createFileRoute, redirect, useRouter } from "@tanstack/react-router";
+import { getPairingTokenFromUrl } from "@t3tools/shared/remote";
+import { useEffect } from "react";
 
 import {
   HostedPairingRouteSurface,
@@ -33,6 +35,17 @@ export const Route = createFileRoute("/pair")({
 function PairRouteView() {
   const router = useRouter();
   const { authGateState } = Route.useRouteContext();
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hashchange listener reloads the page when a pairing link is opened while /pair is already mounted
+  useEffect(() => {
+    const onHashChange = () => {
+      const hashOnly = new URL(window.location.href);
+      hashOnly.search = "";
+      if (getPairingTokenFromUrl(hashOnly)) window.location.reload();
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
 
   if (!authGateState) {
     return null;
