@@ -450,6 +450,7 @@ it.layer(
     () =>
       Effect.gen(function* () {
         const tempDir = yield* makeTempDir("t3-npm-capabilities");
+        const npmPrefix = tempDir.replaceAll("\\", "/");
         const link = linkIntoPackage(tempDir, "package-tool", [
           "lib",
           "node_modules",
@@ -474,13 +475,13 @@ it.layer(
           lookupLatestVersion: expect.anything(),
           latestVersionCacheKey: expect.any(String),
           update: {
-            command: `npm install -g --prefix ${tempDir} --allow-scripts=@example/package-tool @example/package-tool@latest`,
+            command: `npm install -g --prefix ${npmPrefix} --allow-scripts=@example/package-tool @example/package-tool@latest`,
             executable: "npm",
             args: [
               "install",
               "-g",
               "--prefix",
-              tempDir,
+              npmPrefix,
               "--allow-scripts=@example/package-tool",
               "@example/package-tool@latest",
             ],
@@ -514,7 +515,7 @@ it.layer(
   // Omarchy puts a plain-script dispatcher first on PATH; it drops its own folder from PATH and execs the next match.
   // Omarchy 4.6.1 moved the dispatchers to ~/.local/state; older sessions keep ~/.local/share.
   for (const base of [".local/share", ".local/state"]) {
-    it.effect.skipIf(!symlinksSupported)(
+    it.effect.skipIf(!symlinksSupported || windowsHost)(
       `sees past Omarchy's account dispatcher in ~/${base}/omarchy to the npm install it runs`,
       () =>
         Effect.gen(function* () {

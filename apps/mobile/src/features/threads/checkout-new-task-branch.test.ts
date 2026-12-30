@@ -70,7 +70,7 @@ const readRefs: CheckoutInput["readRefs"] = (request) =>
     ]);
     const refs = stdout
       .trimEnd()
-      .split("\n")
+      .split(/\r?\n/)
       .map((line) => {
         const [name = "", path, upstreamRef] = line.split("\t");
         return {
@@ -85,7 +85,8 @@ const readRefs: CheckoutInput["readRefs"] = (request) =>
       .filter((ref) => ref.name.includes(input.query ?? ""));
     const cursor = input.cursor ?? 0;
     return {
-      isAtRepositoryRoot: (await NodeFSP.realpath(input.cwd)) === rootPath.trim(),
+      isAtRepositoryRoot:
+        (await NodeFSP.realpath(input.cwd)) === (await NodeFSP.realpath(rootPath.trim())),
       refs: refs.slice(cursor, cursor + REF_PAGE_SIZE),
       isRepo: true,
       hasPrimaryRemote: false,
