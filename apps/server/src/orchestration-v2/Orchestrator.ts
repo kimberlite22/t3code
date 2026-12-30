@@ -19275,7 +19275,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         const queued = runs.filter((run) => run.status === "queued");
         const { messages } = yield* loadProjectionForCommand(command, ["messages"], {
-          messageIds: queued.map((run) => run.userMessageId),
+          messageIds: runs.map((run) => run.userMessageId),
           messageRoles: ["user"],
         });
         const projection = { thread, runs, messages };

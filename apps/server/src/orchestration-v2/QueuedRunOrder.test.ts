@@ -253,5 +253,12 @@ describe("queued run delivery order", () => {
         runs: [firstTurn, completedWake1, nextTask, wake2],
       } as never).map((run) => run.id),
     ).toEqual(["run:task-2", "run:wake-2"]);
+
+    expect(
+      queuedRunsInDeliveryOrder({
+        messages,
+        runs: [{ ...firstTurn, status: "interrupted" }, nextTask, wake1],
+      } as never).map((run) => run.id),
+    ).toEqual(["run:task-2", "run:wake-1"]);
   });
 });

@@ -84,10 +84,7 @@ export function queuedRunsInDeliveryOrder(
         latest === null ||
         latestMessage === undefined ||
         latestMessage.notification?.source.kind === "background_task" ||
-        latest.status === "preparing" ||
-        latest.status === "starting" ||
-        latest.status === "running" ||
-        latest.status === "waiting"
+        latest.status !== "completed"
       ) {
         return ordered;
       }

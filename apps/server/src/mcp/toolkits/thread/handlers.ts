@@ -444,6 +444,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       Effect.gen(function* () {
         const { threads, projection: queued } = yield* readThread(input.threadId, ["runs"], {
           runStatuses: ["queued"],
+          includeLatestExecutedRun: true,
         });
         const messages = yield* threads
           .getMessagesById(
@@ -466,7 +467,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         }
         const queuedRunId = yield* required(input.queuedRunId, "queuedRunId");
         return (
-          queueEntry(projection, queuedRunId, 16000) ??
+          (queued.runs.some((run) => run.id === queuedRunId && run.status === "queued")
+            ? queueEntry(projection, queuedRunId, 16000)
+            : undefined) ??
           (yield* new OrchestratorMcpFailure({
             code: "invalid_request",
             message: "The queued message was not found.",
