@@ -5407,14 +5407,20 @@ it.effect(
           enqueueCommand: (effect) => effect,
         }),
       ),
-      Layer.succeed(
-        AnalyticsService.AnalyticsService,
-        AnalyticsService.AnalyticsService.of({
-          record: () => Effect.succeed(false),
-          flush: Effect.void,
-          recordOwners: () => Effect.void,
-        }),
+      AnalyticsService.layer.pipe(
+        Layer.provide(
+          ManagedPolicy.layerTest({
+            schemaVersion: 1,
+            organization: "Test",
+            limits: { telemetry: false },
+          }),
+        ),
+        Layer.provide(FetchHttpClient.layer),
       ),
+      RpcInstrumentation.makeRpcInstrumentationLayer({
+        userAgent: undefined,
+        surface: undefined,
+      }),
       RpcAuthorization.layer([AuthOrchestrationOperateScope]),
     ).pipe(Layer.provideMerge(base));
     const dispatchLayer = Ws.layerOrchestrationDispatchWsRpc({
