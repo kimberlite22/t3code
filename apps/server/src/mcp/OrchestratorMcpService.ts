@@ -721,6 +721,32 @@ function hasPendingChildRuns(
   );
 }
 
+/** Active or queued usage-limit continuation run continuing `delegatedRun`, following chains. */
+function activeLimitResumeRun(
+  childProjection: Pick<OrchestrationV2ThreadProjection, "runs">,
+  delegatedRun: OrchestrationV2Run | undefined,
+): OrchestrationV2Run | undefined {
+  if (delegatedRun === undefined) return undefined;
+  const continued = new Set<RunId>([delegatedRun.id]);
+  let latest: OrchestrationV2Run | undefined;
+  for (const run of childProjection.runs.toSorted((left, right) => left.ordinal - right.ordinal)) {
+    if (
+      run.usageLimitContinuationOfRunId === undefined ||
+      !continued.has(run.usageLimitContinuationOfRunId)
+    ) {
+      continue;
+    }
+    continued.add(run.id);
+    if (
+      !ThreadManagementService.isTerminalRunStatus(run.status) &&
+      !(run.status === "queued" && run.queueHeld === true)
+    ) {
+      latest = run;
+    }
+  }
+  return latest;
+}
+
 function isTerminalTaskStatus(
   status: OrchestratorMcpDelegateTaskResult["status"],
 ): status is TerminalTaskStatus {
@@ -2388,27 +2414,41 @@ const make = Effect.gen(function* () {
       childRun,
       heldForRestart ? taskResultRun : undefined,
     );
+    const resumedRun =
+      task.result !== null &&
+      task.status === "failed" &&
+      task.completionDelivery?.state !== "disposed"
+        ? activeLimitResumeRun(childControls, childRun)
+        : undefined;
     const workState =
-      task.result !== null ? "result_available" : heldForRestart ? "working" : taskWorkState;
+      resumedRun !== undefined
+        ? "working"
+        : task.result !== null
+          ? "result_available"
+          : heldForRestart
+            ? "working"
+            : taskWorkState;
     const runStatus = taskStatusForRun(taskResultRun ?? childRun);
     const status =
-      task.result !== null
-        ? taskStatusForRun(
-            task.status === "completed" ||
-              task.status === "failed" ||
-              task.status === "cancelled" ||
-              task.status === "interrupted"
-              ? { status: task.status }
-              : childRun,
-          )
-        : workState === "result_available"
-          ? // A cancelled task's finished turn settles it as interrupted.
-            task.cancelledRunId !== undefined && runStatus === "completed"
-            ? "interrupted"
-            : runStatus
-          : runStatus === "queued" || runStatus === "starting"
-            ? runStatus
-            : "running";
+      resumedRun !== undefined
+        ? taskStatusForRun(resumedRun)
+        : task.result !== null
+          ? taskStatusForRun(
+              task.status === "completed" ||
+                task.status === "failed" ||
+                task.status === "cancelled" ||
+                task.status === "interrupted"
+                ? { status: task.status }
+                : childRun,
+            )
+          : workState === "result_available"
+            ? // A cancelled task's finished turn settles it as interrupted.
+              task.cancelledRunId !== undefined && runStatus === "completed"
+              ? "interrupted"
+              : runStatus
+            : runStatus === "queued" || runStatus === "starting"
+              ? runStatus
+              : "running";
     // Fetch assistant transcript records only when deriving an unstored result or a distinct follow-up summary.
     const summaryRun =
       task.result === null && isTerminalTaskStatus(status) ? taskResultRun : undefined;
