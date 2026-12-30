@@ -23,6 +23,7 @@ import {
   threadLinkRefs,
 } from "@t3tools/shared/threadLinks";
 import { hasPendingBackgroundSubagent } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -374,6 +375,37 @@ export const assertSendableThread = Effect.fn("mcp.assertSendableThread")(functi
       callerIsParent: scope.thread !== undefined && scope.thread.threadId === parentThreadId,
     }),
   });
+});
+
+/** Rejects sends when the target's latest unstarted run failed worktree setup. */
+export const assertWorktreeReadyForSend = Effect.fn("mcp.assertWorktreeReadyForSend")(function* (
+  threads: Pick<
+    ThreadManagement.ThreadManagementService["Service"],
+    "hasReceipt" | "getProjectThreadRecords"
+  >,
+  target: Pick<OrchestrationV2ThreadShell, "id" | "projectId" | "worktreePath">,
+  commandId: CommandId,
+) {
+  if (target.worktreePath !== null || (yield* threads.hasReceipt(commandId))) return;
+  const { runs } = yield* threads
+    .getProjectThreadRecords({ projectId: target.projectId, threadId: target.id }, ["runs"])
+    .pipe(Effect.mapError(unavailable));
+  const latestRun = latestExecutedRun(runs);
+  const hasActiveRun = runs.some((run) =>
+    ThreadManagement.ACTIVE_RUN_STATUSES.some((status) => status === run.status),
+  );
+  if (
+    !hasActiveRun &&
+    latestRun !== null &&
+    (latestRun.status === "failed" || latestRun.status === "interrupted") &&
+    latestRun.startedAt === null &&
+    latestRun.workspacePreparation?.type === "worktree"
+  ) {
+    return yield* new OrchestratorMcpFailure({
+      code: "thread_not_sendable",
+      message: `Nothing was sent: thread ${target.id} has no worktree because workspace preparation on run ${latestRun.id} ${latestRun.status}. Retry its worktree setup or start a new task.`,
+    });
+  }
 });
 
 /** Background subagents retain credentials until provider exit; archived threads and other instances cannot act. */

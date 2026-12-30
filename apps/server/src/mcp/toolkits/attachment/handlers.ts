@@ -19,6 +19,7 @@ import {
 import {
   assertNotSignOut,
   assertSendableThread,
+  assertWorktreeReadyForSend,
   dispatchFailure,
   newCommandId,
   outboundAuthor,
@@ -143,6 +144,7 @@ export const layer = McpToolAccess.toLayer(
             yield* assertNotSignOut(caller, { text: input.message ?? "", attachments });
             const ids = yield* attachmentSendIds(scope, projection.thread.id, input);
             const { commandId } = ids;
+            yield* assertWorktreeReadyForSend(threads, projection.thread, commandId);
             const messageId = sendsAsUser(caller, projection.thread.id)
               ? MessageId.make(yield* plainId(ids.messageId))
               : ids.messageId;
