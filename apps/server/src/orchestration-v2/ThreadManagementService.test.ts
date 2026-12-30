@@ -152,6 +152,15 @@ it("stamps authoritative provenance on commands that create threads or messages"
   expect(stamped).not.toHaveProperty("swarm");
 });
 
+it("clamps client creationSource values to web or mobile", () => {
+  expect(ThreadManagementService.clientCreationSource("mobile")).toBe("mobile");
+  expect(ThreadManagementService.clientCreationSource("web")).toBe("web");
+  expect(ThreadManagementService.clientCreationSource(undefined)).toBe("web");
+  expect(ThreadManagementService.clientCreationSource("mcp")).toBe("web");
+  expect(ThreadManagementService.clientCreationSource("provider")).toBe("web");
+  expect(ThreadManagementService.clientCreationSource("server")).toBe("web");
+});
+
 it.effect(
   "refuses continuation dispatch on a project-disabled instance but allows replaying an accepted command",
   () => {

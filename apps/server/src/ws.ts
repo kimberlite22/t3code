@@ -3223,9 +3223,9 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                     : ThreadMessageIntake.dispatchCommand(
                         ThreadManagementService.withCreationProvenance(command, {
                           createdBy: "user",
-                          creationSource:
-                            ("creationSource" in command ? command.creationSource : undefined) ??
-                            "web",
+                          creationSource: ThreadManagementService.clientCreationSource(
+                            "creationSource" in command ? command.creationSource : undefined,
+                          ),
                         }),
                         {
                           managesProviders:
@@ -3831,7 +3831,9 @@ const layerWsRpc = (
                               },
                             }),
                         createdBy: "user",
-                        creationSource: input.creationSource ?? "web",
+                        creationSource: ThreadManagementService.clientCreationSource(
+                          input.creationSource,
+                        ),
                       });
                     }).pipe(Effect.provide(intakeContext)),
                   )

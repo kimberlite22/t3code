@@ -100,6 +100,12 @@ export interface ThreadManagementProvenance {
   readonly creationSource: OrchestrationV2CreationSource;
 }
 
+export function clientCreationSource(
+  source: OrchestrationV2CreationSource | undefined,
+): "web" | "mobile" {
+  return source === "mobile" ? "mobile" : "web";
+}
+
 export function withCreationProvenance(
   command: OrchestrationV2Command,
   provenance: ThreadManagementProvenance,
