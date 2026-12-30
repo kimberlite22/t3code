@@ -1,6 +1,4 @@
-import type { Wakeups } from "@t3tools/client-runtime/connection";
-
-const MOBILE_LONG_BACKGROUND_AFTER_MS = 10_000;
+import { Wakeups } from "@t3tools/client-runtime/connection";
 
 export type MobileApplicationActiveWakeup = Extract<
   Wakeups.ConnectionWakeup,
@@ -13,7 +11,7 @@ export function mobileApplicationActiveWakeup(
 ): MobileApplicationActiveWakeup | null {
   // iOS goes inactive without suspending for Control Center, alerts, and the app switcher.
   if (backgroundedAtMs === null) return null;
-  return activeAtMs - backgroundedAtMs >= MOBILE_LONG_BACKGROUND_AFTER_MS
+  return activeAtMs - backgroundedAtMs >= Wakeups.LONG_SUSPENSION_MS
     ? "application-active-long"
     : "application-active-probe";
 }
