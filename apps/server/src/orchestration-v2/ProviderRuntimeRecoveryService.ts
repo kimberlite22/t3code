@@ -3,6 +3,7 @@ import {
   CommandId,
   isProviderNativeSubagentThread,
   type OrchestrationV2DomainEvent,
+  parseGoalCommand,
   type ProviderThreadId,
   type RunAttemptId,
   type OrchestrationV2RestartCancelledBackgroundWork,
@@ -433,6 +434,11 @@ export const make = Effect.gen(function* () {
       const bufferedMessageIds = new Set(
         queuedMessages.filter(isBufferedProviderNotification).map((message) => message.id),
       );
+      const goalClearMessageIds = new Set(
+        queuedMessages
+          .filter((message) => parseGoalCommand(message)?.type === "clear")
+          .map((message) => message.id),
+      );
       const retryableMessageIds = new Set(
         queuedMessages
           .filter(
@@ -444,29 +450,32 @@ export const make = Effect.gen(function* () {
           )
           .map((message) => message.id),
       );
-      const resendCandidates = continueAfterRestart
-        ? unstartedRuns.filter((run) => {
-            if (retryableMessageIds.has(run.userMessageId)) {
-              // Only the first send, before even a speculative start that recovery rewound.
-              return (
-                run.ordinal === 1 &&
-                stored.runs.length === 1 &&
-                stored.runs[0]?.status === "starting" &&
-                stored.runs[0].startedAt === null &&
-                run.queueHeld !== true &&
-                pendingRequests.length === 0
-              );
-            }
-            // Nobody reviews a delegated, agent-sent or scheduled prompt.
-            return queuedMessages.some(
-              (message) =>
-                message.id === run.userMessageId &&
-                message.notification === undefined &&
-                message.delegatedCompletion === undefined &&
-                (message.scheduledTaskId !== undefined || message.creationSource === "mcp"),
-            );
-          })
-        : [];
+      const resendCandidates = unstartedRuns.filter((run) => {
+        if (goalClearMessageIds.has(run.userMessageId)) {
+          // `/goal clear` is idempotent; resending keeps a restart from leaving a withdrawn Stop hook active.
+          return run.queueHeld !== true && pendingRequests.length === 0;
+        }
+        if (!continueAfterRestart) return false;
+        if (retryableMessageIds.has(run.userMessageId)) {
+          // Only the first send, before even a speculative start that recovery rewound.
+          return (
+            run.ordinal === 1 &&
+            stored.runs.length === 1 &&
+            stored.runs[0]?.status === "starting" &&
+            stored.runs[0].startedAt === null &&
+            run.queueHeld !== true &&
+            pendingRequests.length === 0
+          );
+        }
+        // Nobody reviews a delegated, agent-sent or scheduled prompt.
+        return queuedMessages.some(
+          (message) =>
+            message.id === run.userMessageId &&
+            message.notification === undefined &&
+            message.delegatedCompletion === undefined &&
+            (message.scheduledTaskId !== undefined || message.creationSource === "mcp"),
+        );
+      });
       const resentRuns: Array<OrchestrationV2ThreadProjection["runs"][number]> = [];
       const resends: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
       for (const run of resendCandidates) {
@@ -500,6 +509,7 @@ export const make = Effect.gen(function* () {
         if (
           trigger === "startup" &&
           retryableMessageIds.has(run.userMessageId) &&
+          !goalClearMessageIds.has(run.userMessageId) &&
           !earlierResends.some(
             (effect) =>
               effect.status === "pending" &&
