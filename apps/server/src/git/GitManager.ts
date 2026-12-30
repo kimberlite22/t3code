@@ -3301,7 +3301,10 @@ export const make = Effect.gen(function* () {
         Effect.catch((error) =>
           findOpenPr(cwd, headContext, undefined, baseBranch).pipe(
             Effect.orElseSucceed(() => null),
-            Effect.flatMap((found) => (found ? Effect.succeed(found) : Effect.fail(error))),
+            Effect.filterOrFail(
+              (found): found is NonNullable<typeof found> => found !== null,
+              () => error,
+            ),
           ),
         ),
         Effect.ensuring(fileSystem.remove(bodyFile).pipe(Effect.ignore)),
