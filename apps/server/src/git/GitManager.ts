@@ -3221,12 +3221,19 @@ export const make = Effect.gen(function* () {
         : "";
     const tracksOwnRemoteBranch =
       details.hasUpstream && (upstreamBranchName.length === 0 || upstreamBranchName === branch);
+    // Only re-verify a differently named upstream when a push ran or aheadCount is positive;
+    // up-to-date fork PR checkouts (e.g. t3code/pr-N/head -> fork/head) intentionally track it.
+    const verifyDifferentUpstream =
+      details.hasUpstream &&
+      !tracksOwnRemoteBranch &&
+      (pushRemoteRef !== undefined || details.aheadCount > 0);
     // A restricted fetch refspec can leave a published branch without a local upstream,
     // and a new branch can still track its base (e.g. origin/main) instead of itself.
     // In either case verify the published remote head instead of trusting aheadCount.
-    const headRef = tracksOwnRemoteBranch
-      ? pushRemoteRef
-      : yield* verifyPublishedPrHead(
+    const headRef =
+      details.hasUpstream && !verifyDifferentUpstream
+        ? pushRemoteRef
+        : yield* verifyPublishedPrHead(
           cwd,
           branch,
           pushRemoteRef
