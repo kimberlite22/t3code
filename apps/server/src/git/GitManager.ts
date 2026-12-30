@@ -3187,8 +3187,9 @@ export const make = Effect.gen(function* () {
       readonly headBranch: string;
     }) => Effect.Effect<{ readonly title: string; readonly body: string }, E>,
     expectedBranch?: string,
+    preResolvedProvider?: SourceControlProvider.SourceControlProvider["Service"],
   ) {
-    const provider = yield* sourceControlProvider(cwd);
+    const provider = preResolvedProvider ?? (yield* sourceControlProvider(cwd));
     const terms = sourceControlDefinitions.get(provider.kind).changeRequest;
     const details = yield* gitCore.statusDetails(cwd, { includeNumstat: false });
     yield* requireHeadBranch({ cwd, headBranch: expectedBranch }, details.branch);
@@ -3276,7 +3277,7 @@ export const make = Effect.gen(function* () {
       phase: "pr",
       label: `Creating ${terms.singular}...`,
     });
-    yield* provider
+    const createdAfterError = yield* provider
       .createChangeRequest({
         cwd,
         baseRefName: baseBranch,
@@ -3295,7 +3296,26 @@ export const make = Effect.gen(function* () {
         bodyFile,
         ...(draft ? { draft: true } : {}),
       })
-      .pipe(Effect.ensuring(fileSystem.remove(bodyFile).pipe(Effect.ignore)));
+      .pipe(
+        Effect.as(null),
+        Effect.catch((error) =>
+          findOpenPr(cwd, headContext, undefined, baseBranch).pipe(
+            Effect.orElseSucceed(() => null),
+            Effect.flatMap((found) => (found ? Effect.succeed(found) : Effect.fail(error))),
+          ),
+        ),
+        Effect.ensuring(fileSystem.remove(bodyFile).pipe(Effect.ignore)),
+      );
+    if (createdAfterError) {
+      return {
+        status: "opened_existing" as const,
+        url: createdAfterError.url,
+        number: createdAfterError.number,
+        baseBranch: createdAfterError.baseRefName,
+        headBranch: createdAfterError.headRefName,
+        title: createdAfterError.title,
+      };
+    }
 
     // The PR already exists at this point, so a failed lookup only loses its metadata.
     const created = yield* findOpenPr(cwd, headContext, undefined, baseBranch).pipe(
@@ -3604,11 +3624,17 @@ export const make = Effect.gen(function* () {
     const status = yield* gitCore.statusDetails(input.cwd, { includeNumstat: false });
     yield* requireHeadBranch(input, status.branch);
     const needsPush = yield* createPrNeedsPush(input.cwd, status);
+    const resolvedProvider =
+      needsPush && status.branch
+        ? yield* sourceControlProvider(input.cwd).pipe(Effect.orElseSucceed(() => undefined))
+        : undefined;
     if (needsPush && status.branch) {
       yield* ensurePrHeadIsNotBase(
         input.cwd,
         { ...status, branch: status.branch },
-        (yield* changeRequestTermsFor(input.cwd)).shortLabelWithArticle,
+        resolvedProvider
+          ? sourceControlDefinitions.get(resolvedProvider.kind).changeRequest.shortLabelWithArticle
+          : UNKNOWN_SOURCE_CONTROL_CLIENT.changeRequest.shortLabelWithArticle,
       );
       if (!status.hasUpstream) yield* requireCommitsForPr(input, status.branch);
       yield* requireApprovedPushHooks(input.cwd, status.branch);
@@ -3649,6 +3675,7 @@ export const make = Effect.gen(function* () {
         input.draft === true,
         () => Effect.succeed({ title: input.title, body: input.body }),
         input.headBranch,
+        resolvedProvider,
       );
       if (!status.branch || (push === null && !status.hasUpstream)) return yield* opened;
       return yield* opened.pipe(
