@@ -107,6 +107,9 @@ function filterPrivateCheckpointRefs(stdout: string): string {
 }
 
 export const GIT_COMMAND_TIMEOUT_DETAIL = "Git command timed out.";
+const WINDOWS_CONFIG_WRITE_DENIED_PATTERN = /could not write config file .+: Permission denied/i;
+const WINDOWS_CONFIG_WRITE_DENIED_DETAIL =
+  "Git could not write the configuration file (permission denied).";
 const DEFAULT_TIMEOUT_MS = 30_000;
 /** T3's record of the branch, named as on the host, that a branch was cut from. */
 const branchBaseConfigKey = (branch: string) => `branch.${branch}.t3-merge-base`;
@@ -1915,8 +1918,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         yield* trace2Monitor.flush;
 
         if (!input.allowNonZeroExit && exitCode !== 0) {
-          const detail = prePush?.failedDetail() ?? null;
-          const reason = detail === null ? classifyGitFailure(stderr.text) : "push_hook_failed";
+          const prePushDetail = prePush?.failedDetail() ?? null;
+          const reason =
+            prePushDetail === null ? classifyGitFailure(stderr.text) : "push_hook_failed";
+          const detail =
+            prePushDetail ??
+            (hostPlatform === "win32" &&
+            input.writesSharedConfig === true &&
+            reason === null &&
+            WINDOWS_CONFIG_WRITE_DENIED_PATTERN.test(stderr.text)
+              ? WINDOWS_CONFIG_WRITE_DENIED_DETAIL
+              : null);
           return yield* new GitCommandError({
             ...gitCommandContext(commandInput),
             ...(reason === null ? {} : { reason }),
@@ -2055,8 +2067,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         if (options.allowNonZeroExit || result.exitCode === 0) {
           return Effect.succeed(result);
         }
-        const detail = prePush?.failedDetail() ?? null;
-        const reason = detail === null ? classifyGitFailure(result.stderr) : "push_hook_failed";
+        const prePushDetail = prePush?.failedDetail() ?? null;
+        const reason =
+          prePushDetail === null ? classifyGitFailure(result.stderr) : "push_hook_failed";
+        const detail =
+          prePushDetail ??
+          (hostPlatform === "win32" &&
+          options.writesSharedConfig === true &&
+          reason === null &&
+          WINDOWS_CONFIG_WRITE_DENIED_PATTERN.test(result.stderr)
+            ? WINDOWS_CONFIG_WRITE_DENIED_DETAIL
+            : null);
         return Effect.fail(
           new GitCommandError({
             ...gitCommandContext({ operation, cwd, args }),
@@ -6289,18 +6310,25 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   // `push -u` exits 0 without the upstream when another writer holds the config lock.
   const recordPushedUpstream = Effect.fn("recordPushedUpstream")(
     function* (cwd: string, branch: string, remoteName: string, publishBranch: string) {
+      // On Windows, renaming .git/config.lock over .git/config fails transiently with Permission denied
+      // while another reader or AV hook holds the file open; keep POSIX permission errors non-retryable.
+      const writeUpstreamConfig = (key: string, value: string) =>
+        writeConfigValue({ cwd, key, value }).pipe(
+          Effect.retry({
+            while: (error) =>
+              hostPlatform === "win32" && error.detail === WINDOWS_CONFIG_WRITE_DENIED_DETAIL,
+            times: 3,
+            schedule: Schedule.spaced("150 millis"),
+          }),
+        );
       // Without a prior upstream, Git ignores a merge ref with no remote, so losing the second
       // write leaves none rather than a wrong one.
-      yield* writeConfigValue({
-        cwd,
-        key: `branch.${branch}.merge`,
-        value: `refs/heads/${publishBranch}`,
-      });
-      yield* writeConfigValue({ cwd, key: `branch.${branch}.remote`, value: remoteName });
+      yield* writeUpstreamConfig(`branch.${branch}.merge`, `refs/heads/${publishBranch}`);
+      yield* writeUpstreamConfig(`branch.${branch}.remote`, remoteName);
       // Matches what `push -u` sets for a remote upstream.
       const autoSetupRebase = yield* readConfigValue(cwd, "branch.autoSetupRebase");
       if (autoSetupRebase === "always" || autoSetupRebase === "remote") {
-        yield* writeConfigValue({ cwd, key: `branch.${branch}.rebase`, value: "true" });
+        yield* writeUpstreamConfig(`branch.${branch}.rebase`, "true");
       }
       return true;
     },
