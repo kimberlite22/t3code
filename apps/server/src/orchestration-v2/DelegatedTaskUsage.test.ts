@@ -191,7 +191,7 @@ describe("delegated usage", () => {
     const tokens = delegatedTokens([first], [turn(first, complete)]);
     assert.equal(
       usageSummary({ tokens, subscription }),
-      "Tokens 15 (10 in, 5 out). Account usage: Session 13.25% (+0.75 pp)",
+      "Tokens 15 (10 in, 5 out). Account usage: Session 13% (+1 pp)",
     );
     const reset = accountUsageLimits({
       ...end,
