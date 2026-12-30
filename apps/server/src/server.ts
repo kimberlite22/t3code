@@ -1048,12 +1048,7 @@ const layerMakeRoutes = Layer.mergeAll(
     Layer.provide(McpOAuth.layerMcpClientAuthenticator),
     Layer.provide(ProjectionStoreV2.layer),
   ),
-  Layer.effectDiscard(
-    Swarm.SwarmService.pipe(
-      Effect.flatMap((s) => s.start),
-      Effect.orDie,
-    ),
-  ),
+  Layer.effectDiscard(Swarm.SwarmService.pipe(Effect.flatMap((s) => s.start))),
   // Follows delegated tasks running in linked environments, including after a restart.
   Layer.effectDiscard(
     RemoteDelegation.RemoteDelegation.pipe(Effect.flatMap((remote) => remote.start())),
