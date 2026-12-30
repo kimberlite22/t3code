@@ -454,6 +454,9 @@ export function delegatedTaskEffectiveRuns(
   taskRuns: ReadonlyArray<OrchestrationV2Run>,
   child: {
     readonly runs: ReadonlyArray<OrchestrationV2Run>;
+    readonly messages: ReadonlyArray<
+      Pick<OrchestrationV2ConversationMessage, "runId" | "delegatedCompletion">
+    >;
     readonly providerThreads: ReadonlyArray<
       Pick<OrchestrationV2ProviderThread, "backgroundWorkReceivers">
     >;
@@ -469,6 +472,24 @@ export function delegatedTaskEffectiveRuns(
   }
   if (receiversByOwner.size === 0) return taskRuns;
   const runById = new Map<string, OrchestrationV2Run>(child.runs.map((run) => [run.id, run]));
+  const parentByRunId = new Map<string, string>();
+  for (const { runId, delegatedCompletion } of child.messages) {
+    if (runId !== null && delegatedCompletion !== undefined) {
+      parentByRunId.set(runId, delegatedCompletion.parentRunId);
+    }
+  }
+  const taskIdOfRun = (runId: string): NodeId | undefined => {
+    const seen = new Set<string>();
+    let current: string | undefined = runId;
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      const run = runById.get(current);
+      if (run?.delegatedTaskId !== undefined) return run.delegatedTaskId;
+      current = parentByRunId.get(current);
+    }
+    return undefined;
+  };
+  const runsByTaskId = new Map<NodeId, ReadonlyArray<OrchestrationV2Run>>();
   const owned = new Set<string>(taskRuns.map((run) => run.id));
   const queue = [...owned];
   const include = (runId: string) => {
@@ -482,14 +503,18 @@ export function delegatedTaskEffectiveRuns(
     for (const receiverId of receiversByOwner.get(ownerId) ?? []) {
       include(receiverId);
       const receiverRun = runById.get(receiverId);
-      if (receiverRun?.delegatedTaskId === undefined) continue;
-      // Follow the receiving follow-up's later runs so a receiver that also ends waiting
-      // keeps the original held task waiting for that follow-up's final run.
-      for (const other of child.runs) {
-        if (
-          other.delegatedTaskId === receiverRun.delegatedTaskId &&
-          (other.id === receiverRun.id || runRanAfter(other, receiverRun))
-        ) {
+      if (receiverRun === undefined) continue;
+      const receiverTaskId = taskIdOfRun(receiverId);
+      if (receiverTaskId === undefined) continue;
+      let receiverTaskRuns = runsByTaskId.get(receiverTaskId);
+      if (receiverTaskRuns === undefined) {
+        receiverTaskRuns = delegatedTaskRuns(child, receiverTaskId);
+        runsByTaskId.set(receiverTaskId, receiverTaskRuns);
+      }
+      // Follow the receiving follow-up's later runs, including untagged wakes, so a receiver
+      // that also ends waiting keeps the original held task waiting for that task's final run.
+      for (const other of receiverTaskRuns) {
+        if (other.id === receiverRun.id || runRanAfter(other, receiverRun)) {
           include(other.id);
         }
       }

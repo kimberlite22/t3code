@@ -2401,7 +2401,9 @@ const make = Effect.gen(function* () {
     });
     const followupRuns =
       childRun?.delegatedTaskId === task.id
-        ? delegatedTaskEffectiveRuns(delegatedTaskRuns(childControls, task.id), childControls)
+        ? task.cancelledRunId === undefined
+          ? delegatedTaskEffectiveRuns(delegatedTaskRuns(childControls, task.id), childControls)
+          : delegatedTaskRuns(childControls, task.id)
         : undefined;
     const taskResultRun =
       followupRuns === undefined ? progress.resultRun : delegatedTaskResultRun(followupRuns);

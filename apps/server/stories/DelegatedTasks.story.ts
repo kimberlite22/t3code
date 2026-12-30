@@ -634,6 +634,7 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
     () => {
       const parent = Thread.ref("bg-recv-parent");
       const child = Thread.ref("bg-recv-child");
+      const grandchild = Thread.ref("bg-recv-grandchild");
       return story(
         Story.runningTurn(parent, "delegate initial work"),
         Story.when(Thread.delegate(parent, "initial", { as: child, completionWake: "always" })),
@@ -659,16 +660,15 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
 
         Story.when(Thread.send(child, "collect bg-a result")),
         Story.turnStarts(child, /collect bg-a result/),
-        // bg-a leaves mid-turn during B, then B starts bg-b and re-sends a stale empty link list.
-        Story.emit(
-          Provider.backgroundTasks(child, [{ taskId: "bg-b", kind: "command", awaited: true }]),
+        // bg-a leaves mid-turn during B, then B re-sends a stale empty link list and waits on a
+        // grandchild whose wake belongs to B with no new backgroundWorkReceivers link.
+        Story.emit(Provider.backgroundTasks(child, [])),
+        Story.emit(Provider.backgroundTasks(child, [], { backgroundWorkReceivers: [] })),
+        Story.when(
+          Thread.delegate(child, "run sub check", { as: grandchild, completionWake: "always" }),
         ),
-        Story.emit(
-          Provider.backgroundTasks(child, [{ taskId: "bg-b", kind: "command", awaited: true }], {
-            backgroundWorkReceivers: [],
-          }),
-        ),
-        Story.emit(Provider.assistantMessage(child, "Waiting for bg-b")),
+        Story.turnStarts(grandchild, /run sub check/),
+        Story.emit(Provider.assistantMessage(child, "Waiting for sub check")),
         Story.emit(Provider.turnCompleted(child)),
         Story.projection(parent, (p) => {
           const taskA = p.subagents.find((s) => s.prompt.includes("start awaited build"));
@@ -679,9 +679,9 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
           assert.isNull(taskB.result);
         }),
 
-        Story.when(Thread.send(child, "finish bg-b")),
-        Story.turnStarts(child, /finish bg-b/),
-        Story.emit(Provider.backgroundTasks(child, [], { backgroundWorkReceivers: [] })),
+        Story.emit(Provider.assistantMessage(grandchild, "SUB_CHECK_DONE")),
+        Story.emit(Provider.turnCompleted(grandchild)),
+        Story.turnStarts(child, /SUB_CHECK_DONE/),
         Story.emit(Provider.assistantMessage(child, "FINAL_REPORT_OK")),
         Story.emit(Provider.turnCompleted(child)),
 
@@ -690,13 +690,10 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
         Story.projection(parent, (p) => {
           const taskA = p.subagents.find((s) => s.prompt.includes("start awaited build"));
           const taskB = p.subagents.find((s) => s.prompt.includes("collect bg-a result"));
-          const taskC = p.subagents.find((s) => s.prompt.includes("finish bg-b"));
           assert.isDefined(taskA);
           assert.isDefined(taskB);
-          assert.isDefined(taskC);
           assert.equal(taskA.result, "FINAL_REPORT_OK");
           assert.equal(taskB.result, "FINAL_REPORT_OK");
-          assert.equal(taskC.result, "FINAL_REPORT_OK");
         }),
       );
     },
