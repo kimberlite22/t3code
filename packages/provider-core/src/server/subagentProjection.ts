@@ -347,6 +347,89 @@ export function subagentResultForRun(
   return result;
 }
 
+function assistantMessagesForRun(
+  projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems">,
+  run: OrchestrationV2Run,
+): ReadonlyArray<{
+  readonly text: string;
+  readonly messageId: OrchestrationV2ConversationMessage["id"] | null;
+  readonly turnItemId: OrchestrationV2TurnItem["id"] | null;
+}> {
+  const turnItems = projection.turnItems
+    .filter(
+      (
+        candidate,
+      ): candidate is Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }> =>
+        candidate.runId === run.id &&
+        candidate.type === "assistant_message" &&
+        candidate.text.trim().length > 0,
+    )
+    .toSorted((left, right) => left.ordinal - right.ordinal);
+  const messages = projection.messages.filter(
+    (candidate) =>
+      candidate.runId === run.id &&
+      candidate.role === "assistant" &&
+      candidate.text.trim().length > 0,
+  );
+  if (turnItems.length > 0) {
+    const usedMessageIds = new Set<OrchestrationV2ConversationMessage["id"]>();
+    const entries = turnItems.map((item) => {
+      const matched = messages.find((candidate) => candidate.id === item.messageId);
+      if (matched !== undefined) usedMessageIds.add(matched.id);
+      return {
+        text: matched?.text ?? item.text,
+        messageId: matched?.id ?? item.messageId ?? null,
+        turnItemId: item.id,
+      };
+    });
+    const unmatched = messages
+      .filter((candidate) => !usedMessageIds.has(candidate.id))
+      .toSorted(
+        (left, right) =>
+          DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt) ||
+          DateTime.toEpochMillis(left.updatedAt) - DateTime.toEpochMillis(right.updatedAt),
+      )
+      .map((candidate) => ({ text: candidate.text, messageId: candidate.id, turnItemId: null }));
+    return [...unmatched, ...entries];
+  }
+  return messages
+    .toSorted(
+      (left, right) =>
+        DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt) ||
+        DateTime.toEpochMillis(left.updatedAt) - DateTime.toEpochMillis(right.updatedAt),
+    )
+    .map((candidate) => ({ text: candidate.text, messageId: candidate.id, turnItemId: null }));
+}
+
+/**
+ * Earlier non-empty assistant messages from `run` and its completed task predecessors in
+ * chronological order, excluding the entry selected for `summary`.
+ */
+export function earlierSubagentMessages(
+  projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems" | "providerTurns"> & {
+    readonly runs?: ReadonlyArray<OrchestrationV2Run>;
+  },
+  run: OrchestrationV2Run,
+): ReadonlyArray<string> {
+  const selected = subagentResultForRun(projection, run);
+  const priorRuns = delegatedTaskReportRuns(
+    { runs: projection.runs ?? [], messages: projection.messages },
+    run,
+  );
+  const runs = [...priorRuns.toReversed(), run];
+  const entries = runs.flatMap((candidate) => assistantMessagesForRun(projection, candidate));
+  const selectedIndex =
+    selected.messageId !== null || selected.turnItemId !== null
+      ? entries.findLastIndex(
+          (entry) =>
+            (selected.messageId !== null && entry.messageId === selected.messageId) ||
+            (selected.turnItemId !== null && entry.turnItemId === selected.turnItemId),
+        )
+      : -1;
+  const earlier = selectedIndex === -1 ? entries : entries.slice(0, selectedIndex);
+  return earlier.map((entry) => entry.text);
+}
+
 function resultOfRun(
   projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems" | "providerTurns">,
   run: OrchestrationV2Run,

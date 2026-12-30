@@ -108,6 +108,7 @@ import * as Stream from "effect/Stream";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
+  earlierSubagentMessages,
   subagentResultForRun,
   subagentStopNotice,
   delegatedTaskProgress,
@@ -2475,14 +2476,22 @@ const make = Effect.gen(function* () {
     const runsNeedingText = [summaryRun, latestSummaryRun].filter(
       (run): run is OrchestrationV2Run => run !== undefined,
     );
-    // Only the task's own result looks back for its report, and only among its own runs.
+    // Only the task's own result looks back for its report and earlier messages.
+    const includeEarlierMessages = isTerminalTaskStatus(status) && taskResultRun !== undefined;
     const reportRuns =
-      task.result === null &&
       taskResultRun !== undefined &&
-      runsNeedingText.some((run) => run.id === taskResultRun.id)
+      (runsNeedingText.some((run) => run.id === taskResultRun.id) || includeEarlierMessages)
         ? delegatedTaskReportRuns(childControls, taskResultRun)
         : [];
-    const resultRunIds = [...new Set([...runsNeedingText, ...reportRuns].map((run) => run.id))];
+    const resultRunIds = [
+      ...new Set(
+        [
+          ...runsNeedingText,
+          ...reportRuns,
+          ...(includeEarlierMessages ? [taskResultRun] : []),
+        ].map((run) => run.id),
+      ),
+    ];
     const resultRecords =
       resultRunIds.length === 0
         ? { messages: [], turnItems: [] }
@@ -2494,17 +2503,20 @@ const make = Effect.gen(function* () {
               turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
             })
             .pipe(Effect.mapError(threadManagementFailure));
+    const resultProjection = {
+      providerTurns: childControls.providerTurns,
+      messages: [...childControls.messages, ...resultRecords.messages],
+      turnItems: resultRecords.turnItems,
+    };
     const resultText = (run: OrchestrationV2Run) =>
       subagentResultForRun(
-        {
-          providerTurns: childControls.providerTurns,
-          messages: [...childControls.messages, ...resultRecords.messages],
-          turnItems: resultRecords.turnItems,
-          runs: run.id === taskResultRun?.id ? reportRuns : [],
-        },
+        { ...resultProjection, runs: run.id === taskResultRun?.id ? reportRuns : [] },
         run,
       ).text;
     const derivedResult = summaryRun === undefined ? task.result : resultText(summaryRun);
+    const earlierMessages = includeEarlierMessages
+      ? earlierSubagentMessages({ ...resultProjection, runs: reportRuns }, taskResultRun)
+      : [];
     const latestTerminalSummary =
       latestSummaryRun === undefined ? null : resultText(latestSummaryRun);
     const resultTransfers = childControls.contextTransfers.filter(
@@ -2580,6 +2592,7 @@ const make = Effect.gen(function* () {
       executedModel: runExecutedModel(childControls, executionRun),
       options: modelSelection.options ?? [],
       summary: derivedResult,
+      ...(earlierMessages.length > 0 ? { earlierMessages } : {}),
       resultContextTransferId,
       latestTerminalRunId: terminalRun?.id ?? null,
       latestTerminalStatus:

@@ -313,6 +313,12 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   executedModel: Schema.optional(OrchestratorMcpExecutedModel),
   options: Schema.optional(Schema.Array(ProviderOptionSelection)),
   summary: Schema.NullOr(Schema.String),
+  earlierMessages: Schema.optional(
+    Schema.Array(Schema.String).annotate({
+      description:
+        "Earlier non-empty assistant messages written by this task before `summary` in chronological order, present only when there is at least one.",
+    }),
+  ),
   resultContextTransferId: Schema.NullOr(ContextTransferId),
   hasPendingQuestion: Schema.Boolean.annotate({
     description:
