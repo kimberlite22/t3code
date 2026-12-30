@@ -6,6 +6,8 @@ import type {
   ProviderInstanceId,
   ServerProviderUsageLimits,
 } from "@t3tools/contracts";
+import { resetCountdown } from "@t3tools/shared/usageLimits";
+import { formatDuration } from "@t3tools/shared/usageLimitsCopy";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -16,20 +18,36 @@ type Registry = Pick<ProviderRegistry["Service"], "getProviders" | "refreshUsage
 type Limits = OrchestrationV2UsageLimits;
 type Usage = OrchestrationV2DelegatedTaskUsage;
 
+function formatWindowResetsIn(
+  window: ServerProviderUsageLimits["windows"][number],
+  now: number,
+): string | undefined {
+  const countdown = resetCountdown(window, now);
+  if (countdown === null) return undefined;
+  if (countdown.kind === "now") return "now";
+  if (countdown.kind === "momentarily") return "<1m";
+  return formatDuration(countdown.ms);
+}
+
 // Registry snapshots also contain credential identifiers, links and raw probe errors.
-export function accountUsageLimits(limits: ServerProviderUsageLimits): Limits {
+export function accountUsageLimits(limits: ServerProviderUsageLimits, now?: number): Limits {
   const available = !limits.unavailable && !limits.needsUsageAccess;
   return {
     checkedAt: limits.checkedAt,
-    windows: limits.windows.map(({ id, label, kind, usedPercent, resetsAt, modelIds }) => ({
-      id,
-      label,
-      kind,
-      ...(modelIds === undefined ? {} : { modelIds }),
-      status: available ? "available" : "unavailable",
-      usedPercent: available ? usedPercent : null,
-      resetAt: resetsAt ?? null,
-    })),
+    windows: limits.windows.map((window) => {
+      const { id, label, kind, usedPercent, resetsAt, modelIds } = window;
+      const resetsIn = now === undefined ? undefined : formatWindowResetsIn(window, now);
+      return {
+        id,
+        label,
+        kind,
+        ...(modelIds === undefined ? {} : { modelIds }),
+        status: available ? "available" : "unavailable",
+        usedPercent: available ? usedPercent : null,
+        resetAt: resetsAt ?? null,
+        ...(resetsIn === undefined ? {} : { resetsIn }),
+      };
+    }),
   };
 }
 

@@ -2120,13 +2120,32 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         usedPercent: 42,
         modelIds: ["one"],
       } as const;
+      const weeklyWindow = {
+        id: "weekly",
+        kind: "weekly",
+        label: "Weekly",
+        usedPercent: 10,
+        resetsAt: "2026-09-15T06:45:00Z",
+      } as const;
       yield* Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-09-13T00:15:00Z"));
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         const result = yield* service.capabilities(scope);
         assert.equal(probes, 0);
         assert.deepEqual(result.providers[0]?.usageLimits, {
           checkedAt,
-          windows: [{ ...window, status: "available", resetAt: null }],
+          windows: [
+            { ...window, status: "available", resetAt: null },
+            {
+              id: weeklyWindow.id,
+              kind: weeklyWindow.kind,
+              label: weeklyWindow.label,
+              usedPercent: weeklyWindow.usedPercent,
+              status: "available",
+              resetAt: weeklyWindow.resetsAt,
+              resetsIn: "2d 6h",
+            },
+          ],
         });
         assert.notInclude(JSON.stringify(result), "private-value");
         const refreshed = yield* service.capabilities(scope, { refresh: true });
@@ -2152,6 +2171,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                       },
                       windows: [
                         { ...window, usedPercent: 42 + probes, providerIds: ["private-value"] },
+                        weeklyWindow,
                       ],
                     },
                   },
