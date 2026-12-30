@@ -299,6 +299,16 @@ const withSenderThread = (
     : { ...invocation, client: { ...invocation.client, senderThread: decoded.value } };
 };
 
+/** Marks a handoff import from a thread hidden from agents on its source peer. */
+const withSourceHidden = (
+  invocation: McpInvocationContext.McpInvocationScope,
+  request: HttpServerRequest.HttpServerRequest,
+): McpInvocationContext.McpInvocationScope =>
+  invocation.client?.linked === true &&
+  request.headers[McpInvocationContext.SOURCE_HIDDEN_HEADER] === "1"
+    ? { ...invocation, client: { ...invocation.client, sourceHidden: true } }
+    : invocation;
+
 /** Same bound as a client name at registration (`McpOAuth`). */
 const LINK_LABEL_MAX_LENGTH = 100;
 
@@ -464,7 +474,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       });
     }
     const asked = withModeLimit(
-      withLinkLabel(withSenderThread(invocation, request), request),
+      withSourceHidden(withLinkLabel(withSenderThread(invocation, request), request), request),
       request,
     );
     if (asked === undefined) return invalidModeLimit;

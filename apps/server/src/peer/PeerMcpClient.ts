@@ -51,6 +51,8 @@ export class PeerMcpClient extends Context.Service<
       readonly questionCursor?: string | undefined;
       /** The thread here the call is made for, sent as `T3-Sender-Thread`. */
       readonly sender?: OrchestrationV2LinkedSender;
+      /** Set on `t3_thread_import` when the moved thread is hidden from agents here. */
+      readonly sourceHidden?: boolean | undefined;
       readonly success: S;
     }) => Effect.Effect<S["Type"], OrchestratorMcpFailure>;
   }
@@ -289,6 +291,9 @@ const make = Effect.gen(function* () {
           {
             ...limitHeader,
             ...senderHeader,
+            ...(input.sourceHidden === true
+              ? { [McpInvocationContext.SOURCE_HIDDEN_HEADER]: "1" }
+              : {}),
             ...(input.questionCursor === undefined
               ? {}
               : { [McpInvocationContext.QUESTION_CURSOR_HEADER]: input.questionCursor }),
