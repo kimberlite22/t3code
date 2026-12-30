@@ -10,6 +10,9 @@ export type ConnectionWakeup =
   | "credentials-changed"
   | "network-changed";
 
+/** iOS has usually dropped the sockets of an app or page it suspended for this long. */
+export const LONG_SUSPENSION_MS = 10_000;
+
 function isApplicationActiveWakeup(reason: ConnectionWakeup): boolean {
   return (
     reason === "application-active" ||

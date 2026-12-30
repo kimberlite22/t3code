@@ -63,7 +63,7 @@ import {
 } from "./desktopLocal";
 import * as ConnectionStorage from "./storage";
 import { browserThreadTriageOutboxStore } from "./threadTriageOutboxStore";
-import { clientPresentationMetadata } from "./clientMetadata";
+import { browserClientOs, clientPresentationMetadata } from "./clientMetadata";
 import { translatableDetail } from "@t3tools/client-runtime/errors";
 
 function currentNetworkStatus(): "unknown" | "offline" | "online" {
@@ -138,13 +138,26 @@ const layerWakeups = Layer.effect(
           (unsubscribe) => Effect.sync(() => unsubscribe?.()),
         ).pipe(Effect.asVoid),
       ),
-      Stream.callback<"application-active">((queue) =>
+      Stream.callback<"application-active" | "application-active-long">((queue) =>
         Effect.acquireRelease(
           Effect.sync(() => {
+            // Other browsers keep a hidden page's sockets open.
+            const suspendsHiddenPages = browserClientOs(navigator) === "iOS";
+            let hiddenAt: number | null = null;
             const listener = () => {
-              if (document.visibilityState === "visible") {
-                Queue.offerUnsafe(queue, "application-active");
+              if (document.visibilityState !== "visible") {
+                hiddenAt = Date.now();
+                return;
               }
+              const suspended =
+                suspendsHiddenPages &&
+                hiddenAt !== null &&
+                Date.now() - hiddenAt >= Wakeups.LONG_SUSPENSION_MS;
+              hiddenAt = null;
+              Queue.offerUnsafe(
+                queue,
+                suspended ? "application-active-long" : "application-active",
+              );
             };
             document.addEventListener("visibilitychange", listener);
             return listener;
