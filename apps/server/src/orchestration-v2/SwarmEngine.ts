@@ -50,6 +50,7 @@ export interface Host {
   base: (
     scope: McpThreadInvocationScope,
     branch: string | undefined,
+    startFromOrigin?: boolean,
   ) => Operation<Pick<Swarm, "projectId" | "baseBranch" | "baseCommit">>;
   launch: (
     scope: McpThreadInvocationScope | "user",
@@ -837,7 +838,7 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
     input: SwarmManage,
   ) {
     if (!input.title) return yield* invalid("Create requires title.");
-    const base = yield* host.base(scope, input.baseBranch);
+    const base = yield* host.base(scope, input.baseBranch, input.startFromOrigin);
     const id = yield* random.uuidV4();
     const s: Swarm = {
       ...base,

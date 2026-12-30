@@ -125,10 +125,27 @@ export const makeLocalHost = Effect.gen(function* () {
     if (!thread || thread.deletedAt !== null) return yield* invalid("Swarm thread is missing.");
     return thread;
   }, Effect.mapError(asFailure));
-  const base: Host["base"] = Effect.fn("SwarmHost.base")(function* (scope, requested) {
+  const base: Host["base"] = Effect.fn("SwarmHost.base")(function* (
+    scope,
+    requested,
+    startFromOrigin,
+  ) {
     const thread = yield* shell(scope.thread.threadId);
     const cwd = thread.worktreePath ?? (yield* root(thread.projectId));
     const baseBranch = requested ?? (yield* git.readCurrentBranch(cwd)) ?? "HEAD";
+    if (startFromOrigin === true) {
+      const fetched = yield* git.fetchWorktreeBaseCommit({ cwd, refName: baseBranch });
+      if (fetched === null) {
+        return yield* invalid(
+          `Could not fetch remote tracking ref for "${baseBranch}". No swarm was created.`,
+        );
+      }
+      return {
+        projectId: thread.projectId,
+        baseCommit: fetched.commitSha,
+        baseBranch: fetched.remoteRefName,
+      };
+    }
     const { commitSha } = yield* git.resolveCommit({ cwd, revision: requested ?? "HEAD" });
     return {
       projectId: thread.projectId,

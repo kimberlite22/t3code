@@ -152,6 +152,9 @@ export const SwarmManage = Schema.Struct({
   baseBranch: Schema.optional(GitRefName).annotate({
     description: "Create base. Defaults to the coordinator branch at creation.",
   }),
+  startFromOrigin: Schema.optional(Schema.Boolean).annotate({
+    description: "Create option: fetch and branch from the remote tracking ref.",
+  }),
   stallTimeoutSeconds: Schema.optional(
     NonNegativeInt.annotate({
       description:
