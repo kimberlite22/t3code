@@ -1272,12 +1272,15 @@ function threadDetail(
   nowMs: number,
   firstPage: boolean,
   hidden: ReadonlySet<ThreadId>,
+  includeUsage = true,
 ): OrchestratorMcpThreadDetail {
   const pendingQuestionRequestIds = liveQuestionRequestIds(projection);
   const backgroundWork = threadBackgroundWork(shell, hidden);
   const pendingBackgroundTasks = backgroundWork.pendingBackgroundTasks ?? [];
   return {
-    ...(projection.threadTokens === undefined ? {} : { threadTokens: projection.threadTokens }),
+    ...(includeUsage && projection.threadTokens !== undefined
+      ? { threadTokens: projection.threadTokens }
+      : {}),
     threadId: projection.thread.id,
     projectId: projection.thread.projectId,
     title: projection.thread.title,
@@ -1343,10 +1346,11 @@ function runExecutedModel(
 function threadRun(
   projection: Pick<OrchestrationV2ThreadProjection, "providerTurns">,
   run: OrchestrationV2Run,
+  includeUsage = true,
 ): OrchestratorMcpThreadRun {
   const executedModel = runExecutedModel(projection, run);
   return {
-    ...(run.usage === undefined ? {} : { usage: run.usage }),
+    ...(includeUsage && run.usage !== undefined ? { usage: run.usage } : {}),
     runId: run.id,
     ordinal: run.ordinal,
     status: run.status,
@@ -4461,6 +4465,7 @@ const make = Effect.gen(function* () {
         input.afterPosition === undefined &&
         input.itemId === undefined &&
         (input.beforePosition === undefined || input.beforePosition >= timeline.totalItems);
+      const includeUsage = input.includeUsage ?? true;
       const thread = threadDetail(
         scope,
         target,
@@ -4470,6 +4475,7 @@ const make = Effect.gen(function* () {
         yield* Clock.currentTimeMillis,
         firstPage,
         hidden,
+        includeUsage,
       );
       const effectiveRunLimit = input.runLimit ?? (firstPage ? DEFAULT_THREAD_RUN_LIMIT : 0);
       const recentRuns =
@@ -4478,7 +4484,7 @@ const make = Effect.gen(function* () {
           : target.runs
               .toSorted((left, right) => right.ordinal - left.ordinal)
               .slice(0, effectiveRunLimit)
-              .map((run) => threadRun(target, run));
+              .map((run) => threadRun(target, run, includeUsage));
       const { items, start } = timelineItemsWithinBudget(
         {
           thread,

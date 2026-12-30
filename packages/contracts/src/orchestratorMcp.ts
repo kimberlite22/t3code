@@ -430,6 +430,17 @@ export const clampedPositiveInt = (maximum: number) =>
     ),
   );
 
+export const clampedNonNegativeInt = (maximum: number) =>
+  NonNegativeInt.pipe(
+    Schema.decodeTo(
+      NonNegativeInt.check(Schema.isLessThanOrEqualTo(maximum)),
+      SchemaTransformation.transform({
+        decode: (value) => Math.min(value, maximum),
+        encode: (value) => value,
+      }),
+    ),
+  );
+
 export const OrchestratorMcpThreadListInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   projectId: OrchestratorMcpProjectTarget,
@@ -534,7 +545,12 @@ export const OrchestratorMcpThreadReadInput = Schema.Struct({
   afterPosition: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(-1))),
   beforePosition: Schema.optional(NonNegativeInt),
   limit: Schema.optional(clampedPositiveInt(100)).annotate({ description: "Max 100." }),
-  runLimit: Schema.optional(clampedPositiveInt(50)).annotate({ description: "Max 50." }),
+  runLimit: Schema.optional(clampedNonNegativeInt(50)).annotate({
+    description: "Max 50. 0 omits recentRuns.",
+  }),
+  includeUsage: Schema.optional(Schema.Boolean).annotate({
+    description: "Default true. false omits threadTokens and per-run usage.",
+  }),
   maxCharsPerItem: Schema.optional(clampedPositiveInt(20_000)).annotate({
     description: "Max 20000.",
   }),
