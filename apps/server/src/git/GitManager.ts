@@ -3259,6 +3259,7 @@ export const make = Effect.gen(function* () {
     }
     const resolved = yield* resolvePrBase(cwd, branch, details.upstreamRef, headContext);
     const baseBranch = requestedBase ?? resolved.baseBranch;
+    let actualBaseBranch = baseBranch;
     const generated = yield* content({
       provider,
       baseBranch,
@@ -3286,10 +3287,10 @@ export const make = Effect.gen(function* () {
       phase: "pr",
       label: `Creating ${terms.singular}...`,
     });
-    const createdAfterError = yield* provider
-      .createChangeRequest({
+    const submitCreate = (targetBase: string) =>
+      provider.createChangeRequest({
         cwd,
-        baseRefName: baseBranch,
+        baseRefName: targetBase,
         headSelector: headContext.preferredHeadSelector,
         ...(provider.kind === "gitlab" &&
         headContext.isCrossRepository &&
@@ -3304,20 +3305,56 @@ export const make = Effect.gen(function* () {
         title: generated.title,
         bodyFile,
         ...(draft ? { draft: true } : {}),
-      })
-      .pipe(
-        Effect.as(null),
-        Effect.catch((error) =>
-          findOpenPr(cwd, headContext, undefined, baseBranch, provider).pipe(
-            Effect.orElseSucceed(() => null),
-            Effect.filterOrFail(
-              (found): found is NonNullable<typeof found> => found !== null,
-              () => error,
+      });
+    const createdAfterError = yield* submitCreate(baseBranch).pipe(
+      Effect.as(null),
+      Effect.catch((error) =>
+        Effect.gen(function* () {
+          const text = `${error.detail} ${error.message}`;
+          if (
+            requestedBase !== undefined ||
+            !/\bbase\b[^\r\n]*\binvalid\b|\binvalid\b[^\r\n]*\bbase\b/i.test(text)
+          ) {
+            return yield* findOpenPr(cwd, headContext, undefined, baseBranch, provider).pipe(
+              Effect.orElseSucceed(() => null),
+              Effect.filterOrFail(
+                (found): found is NonNullable<typeof found> => found !== null,
+                () => error,
+              ),
+            );
+          }
+          const fallbackBase =
+            (yield* provider.getDefaultBranch({ cwd }).pipe(Effect.orElseSucceed(() => null))) ??
+            (yield* gitCore.resolvePrimaryRemoteName(cwd).pipe(
+              Effect.flatMap((remoteName) => gitCore.resolveDefaultBranchName(cwd, remoteName)),
+              Effect.orElseSucceed(() => null),
+            )) ??
+            "main";
+          if (fallbackBase === baseBranch || fallbackBase === headContext.headBranch) {
+            return yield* error;
+          }
+          yield* Effect.logWarning("GitManager.openPrFromBranch retrying with default base", {
+            provider: provider.kind,
+            inferredBase: baseBranch,
+            fallbackBase,
+          });
+          actualBaseBranch = fallbackBase;
+          return yield* submitCreate(fallbackBase).pipe(
+            Effect.as(null),
+            Effect.catch((retryError) =>
+              findOpenPr(cwd, headContext, undefined, fallbackBase, provider).pipe(
+                Effect.orElseSucceed(() => null),
+                Effect.filterOrFail(
+                  (found): found is NonNullable<typeof found> => found !== null,
+                  () => retryError,
+                ),
+              ),
             ),
-          ),
-        ),
-        Effect.ensuring(fileSystem.remove(bodyFile).pipe(Effect.ignore)),
-      );
+          );
+        }),
+      ),
+      Effect.ensuring(fileSystem.remove(bodyFile).pipe(Effect.ignore)),
+    );
     if (createdAfterError) {
       return {
         status: "opened_existing" as const,
@@ -3330,7 +3367,7 @@ export const make = Effect.gen(function* () {
     }
 
     // The PR already exists at this point, so a failed lookup only loses its metadata.
-    const created = yield* findOpenPr(cwd, headContext, undefined, baseBranch, provider).pipe(
+    const created = yield* findOpenPr(cwd, headContext, undefined, actualBaseBranch, provider).pipe(
       Effect.catch((error) =>
         Effect.logWarning("GitManager.runPrStep lookup after create failed", {
           provider: provider.kind,
@@ -3341,7 +3378,7 @@ export const make = Effect.gen(function* () {
     if (!created) {
       return {
         status: "created" as const,
-        baseBranch,
+        baseBranch: actualBaseBranch,
         headBranch: headContext.headBranch,
         title: generated.title,
       };
