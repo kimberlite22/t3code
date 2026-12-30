@@ -2120,15 +2120,17 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         usedPercent: 42,
         modelIds: ["one"],
       } as const;
+      const now = yield* DateTime.now;
       const weeklyWindow = {
         id: "weekly",
         kind: "weekly",
         label: "Weekly",
         usedPercent: 10,
-        resetsAt: "2026-09-15T06:45:00Z",
+        resetsAt: DateTime.formatIso(
+          DateTime.add(now, { milliseconds: (2 * 24 + 6) * 3_600_000 + 30 * 60_000 }),
+        ),
       } as const;
       yield* Effect.gen(function* () {
-        yield* TestClock.setTime(Date.parse("2026-09-13T00:15:00Z"));
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         const result = yield* service.capabilities(scope);
         assert.equal(probes, 0);
