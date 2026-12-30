@@ -143,7 +143,7 @@ describe("React Compiler coverage", () => {
     }) => { ast: { program: { body: unknown } } };
   };
 
-  // Loading Metro's config alone can exceed a test's 60 s limit on a busy machine.
+  // oxlint-disable-next-line t3code/no-test-timeout-or-unreasoned-skip -- Loading Metro's config alone can exceed a test's 60 s limit on a busy machine.
   beforeAll(async () => {
     const { transformer } = await (requireFromMobile("./metro.config.js") as Promise<{
       transformer: { babelTransformerPath: string };
