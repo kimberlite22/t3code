@@ -272,14 +272,14 @@ export function usageSummary({ tokens, subscription }: Usage): string {
       : `Tokens ${tokens.totalTokens} (${tokens.inputTokens} in, ${tokens.outputTokens} out${tokens.status === "partial" ? ", partial" : ""})`;
   const windows = subscription.windows;
   if (windows.length === 0) return counts;
-  const quota = windows
-    .slice(0, 3)
-    .map(({ label, afterUsedPercent, status, observedDeltaPercentagePoints: delta }) => {
-      const used = afterUsedPercent === null ? "" : `${afterUsedPercent}% `;
-      const change = delta === null ? status : `${delta >= 0 ? "+" : ""}${delta} pp`;
+  const quota = windows.map(
+    ({ label, afterUsedPercent, status, observedDeltaPercentagePoints: delta }) => {
+      const used = afterUsedPercent === null ? "" : `${Math.round(afterUsedPercent)}% `;
+      const roundedDelta = delta === null ? null : Math.round(delta) || 0;
+      const change =
+        roundedDelta === null ? status : `${roundedDelta >= 0 ? "+" : ""}${roundedDelta} pp`;
       return `${label.replace(/\s+/gu, " ").slice(0, 32)} ${used}(${change})`;
-    });
-  if (windows.length > quota.length)
-    quota.push(`${windows.length - quota.length} more in task_status`);
+    },
+  );
   return `${counts}. Account usage: ${quota.join(", ")}`;
 }
