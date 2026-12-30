@@ -106,6 +106,7 @@ function filterPrivateCheckpointRefs(stdout: string): string {
   return hasTrailingNewline ? `${kept.join("\n")}\n` : kept.join("\n");
 }
 
+const GIT_COMMAND_TIMEOUT_DETAIL = "Git command timed out.";
 const DEFAULT_TIMEOUT_MS = 30_000;
 /** T3's record of the branch, named as on the host, that a branch was cut from. */
 const branchBaseConfigKey = (branch: string) => `branch.${branch}.t3-merge-base`;
@@ -1948,7 +1949,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             () =>
               new GitCommandError({
                 ...gitCommandContext(commandInput),
-                detail: "Git command timed out.",
+                detail: GIT_COMMAND_TIMEOUT_DETAIL,
               }),
           ),
         ),
@@ -2211,16 +2212,20 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ),
     );
 
-  const branchExists = (cwd: string, refName: string): Effect.Effect<boolean, GitCommandError> =>
-    executeGit(
+  const branchExists = (cwd: string, refName: string): Effect.Effect<boolean, GitCommandError> => {
+    const check = executeGit(
       "GitVcsDriver.branchExists",
       cwd,
       ["show-ref", "--verify", "--quiet", `refs/heads/${refName}`],
-      {
-        allowNonZeroExit: true,
-        timeoutMs: 5_000,
-      },
+      { allowNonZeroExit: true },
     ).pipe(Effect.map((result) => result.exitCode === 0));
+    return check.pipe(
+      Effect.catchIf(
+        (error) => error.detail === GIT_COMMAND_TIMEOUT_DETAIL,
+        () => check,
+      ),
+    );
+  };
 
   const resolveAvailableBranchName = Effect.fn("resolveAvailableBranchName")(function* (
     cwd: string,
