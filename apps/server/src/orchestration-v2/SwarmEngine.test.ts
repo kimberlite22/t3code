@@ -1753,7 +1753,8 @@ it.live(
         const refusedRemove = yield* Effect.flip(host.remove(swarm, reopenedPeer, true));
         expect(refusedRemove.message).toBe(
           `Worktree is still used by thread(s) ${sharedTopLevel}. Worktree retained. ` +
-            "Settle, archive, or delete those threads (or settle/kill their swarm) to remove it.",
+            "Settle, archive, or delete those threads (or settle/kill their swarm), " +
+            "or pass force: true and removeSharedWorktrees: true to remove it anyway.",
         );
         expect(yield* fs.exists(localEnv)).toBe(true);
         yield* threads.dispatch({
@@ -1787,8 +1788,13 @@ it.live(
         const refusedNested = yield* Effect.flip(host.remove(swarm, reopenedPeer, true));
         expect(refusedNested.message).toBe(
           `Worktree is still used by thread(s) ${nestedPeer.threadId}. Worktree retained. ` +
-            "Settle, archive, or delete those threads (or settle/kill their swarm) to remove it.",
+            "Settle, archive, or delete those threads (or settle/kill their swarm), " +
+            "or pass force: true and removeSharedWorktrees: true to remove it anyway.",
         );
+        const refusedWithoutForce = yield* Effect.flip(
+          host.remove(swarm, reopenedPeer, false, true),
+        );
+        expect(refusedWithoutForce.message).toBe(refusedNested.message);
         expect(yield* fs.exists(localEnv)).toBe(true);
         yield* threads.dispatch({
           type: "thread.delete",

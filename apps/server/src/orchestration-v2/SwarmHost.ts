@@ -488,15 +488,21 @@ export const makeLocalHost = Effect.gen(function* () {
         : yield* root(s.projectId);
     yield* deleteMergedBranch(git, cwd, branchName(s.swarmId, name), s);
   });
-  const remove: Host["remove"] = Effect.fn("SwarmHost.remove")(function* (s, p, force) {
+  const remove: Host["remove"] = Effect.fn("SwarmHost.remove")(function* (
+    s,
+    p,
+    force,
+    removeSharedWorktrees = false,
+  ) {
     if (p.workspaceMode !== "worktree") return;
     if (!p.worktreePath || !(yield* fs.exists(p.worktreePath)))
       return yield* deleteBranch(s, p.name).pipe(Effect.ignore({ log: "Debug" }));
     const blockers = yield* blockingThreads(s.swarmId, p.threadId, p.worktreePath);
-    if (blockers.length > 0)
+    if (blockers.length > 0 && !(force && removeSharedWorktrees))
       return yield* invalid(
         `Worktree is still used by thread(s) ${blockers.join(", ")}. Worktree retained. ` +
-          "Settle, archive, or delete those threads (or settle/kill their swarm) to remove it.",
+          "Settle, archive, or delete those threads (or settle/kill their swarm), " +
+          "or pass force: true and removeSharedWorktrees: true to remove it anyway.",
       );
     if (!force && (yield* working(yield* threads.getThreadShell(p.threadId))))
       return yield* invalid("Swarm checkout ownership changed. Worktree retained.");

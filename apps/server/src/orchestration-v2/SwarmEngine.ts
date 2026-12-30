@@ -82,7 +82,12 @@ export interface Host {
   ) => Operation<void>;
   stop: (s: Swarm, p: SwarmPeer) => Operation<void>;
   inspect: (s: Swarm, p: SwarmPeer) => Operation<SwarmStranded>;
-  remove: (s: Swarm, p: SwarmPeer, force: boolean) => Operation<void>;
+  remove: (
+    s: Swarm,
+    p: SwarmPeer,
+    force: boolean,
+    removeSharedWorktrees?: boolean,
+  ) => Operation<void>;
   archive: (s: Swarm, p: SwarmPeer) => Operation<void>;
 }
 export const invalid = (message: string) =>
@@ -1100,7 +1105,12 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
     }
     yield* lock(id)(append(s, { author: who, kind: "system", text: note }));
   });
-  const settle = Effect.fn("Swarm.settle")(function* (id: string, actor: Actor, force: boolean) {
+  const settle = Effect.fn("Swarm.settle")(function* (
+    id: string,
+    actor: Actor,
+    force: boolean,
+    removeSharedWorktrees = false,
+  ) {
     const { s, who, roster } = yield* authorize(id, actor, "settle");
     if (s.status === "settled") return {};
     const stranded: SwarmStranded[] = [];
@@ -1116,7 +1126,9 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
       return {
         stranded,
         notice:
-          "All worktrees retained. force: true stops working peers and deletes dirty worktrees. Unmerged local branches remain.",
+          "All worktrees retained. force: true stops working peers and deletes dirty worktrees " +
+          "(worktrees used by other active threads remain retained unless " +
+          "removeSharedWorktrees: true is also passed). Unmerged local branches remain.",
       };
     const summary = yield* details(id);
     // Each write starts from the stored peer, because its turn can end while the host works.
@@ -1141,11 +1153,12 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
     }
     for (const { peer: p, row } of yield* members(id)) {
       if (p.workspaceMode !== "worktree" || row.worktree_removed) continue;
-      if (p.worktreePath && !missing.has(p.name)) yield* host.remove(s, p, force);
+      if (p.worktreePath && !missing.has(p.name))
+        yield* host.remove(s, p, force, removeSharedWorktrees);
       // Nothing is checked out, but a merged branch can be left behind.
       else
         yield* host
-          .remove(s, p, force)
+          .remove(s, p, force, removeSharedWorktrees)
           .pipe(Effect.ignore({ log: "Debug", message: "Swarm branch cleanup skipped." }));
       if (p.worktreePath)
         yield* update(p.name, (p) =>
@@ -1239,7 +1252,9 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
       }
       case "settle": {
         const result = yield* operation(id, (gate) =>
-          gate.withPermits(OPERATIONS)(settle(id, actor, input.force === true)),
+          gate.withPermits(OPERATIONS)(
+            settle(id, actor, input.force === true, input.removeSharedWorktrees === true),
+          ),
         );
         if (result.stranded) return { ...(yield* details(id)), ...result };
         break;
