@@ -2483,25 +2483,29 @@ const make = Effect.gen(function* () {
       (runsNeedingText.some((run) => run.id === taskResultRun.id) || includeEarlierMessages)
         ? delegatedTaskReportRuns(childControls, taskResultRun)
         : [];
-    const resultRunIds = [
-      ...new Set(
-        [
-          ...runsNeedingText,
-          ...reportRuns,
-          ...(includeEarlierMessages ? [taskResultRun] : []),
-        ].map((run) => run.id),
-      ),
-    ];
+    const resultRuns = includeEarlierMessages
+      ? [...runsNeedingText, ...reportRuns, taskResultRun]
+      : [...runsNeedingText, ...reportRuns];
+    const resultRunIds = [...new Set(resultRuns.map((run) => run.id))];
+    const needsTurnItems = runsNeedingText.length > 0;
     const resultRecords =
       resultRunIds.length === 0
         ? { messages: [], turnItems: [] }
         : yield* threadManagement
-            .getThreadRecords(task.childThreadId, ["messages", "turnItems"], {
-              messageRoles: ["assistant"],
-              messageRunIds: resultRunIds,
-              turnItemRunIds: resultRunIds,
-              turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
-            })
+            .getThreadRecords(
+              task.childThreadId,
+              needsTurnItems ? ["messages", "turnItems"] : ["messages"],
+              {
+                messageRoles: ["assistant"],
+                messageRunIds: resultRunIds,
+                ...(needsTurnItems
+                  ? {
+                      turnItemRunIds: resultRunIds,
+                      turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
+                    }
+                  : {}),
+              },
+            )
             .pipe(Effect.mapError(threadManagementFailure));
     const resultProjection = {
       providerTurns: childControls.providerTurns,
