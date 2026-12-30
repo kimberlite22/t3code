@@ -5,9 +5,7 @@ function supportsStatementStat(db: NodeSqlite.DatabaseSync): boolean {
   if (typeof db.prepare("SELECT 1").stat === "function") return true;
   if (!warnedMissingStatementStat) {
     warnedMissingStatementStat = true;
-    console.warn(
-      `Skipping vmStep: node:sqlite statement.stat unavailable on ${process.version}.`,
-    );
+    console.warn(`Skipping vmStep: node:sqlite statement.stat unavailable on ${process.version}.`);
   }
   return false;
 }
@@ -6932,6 +6930,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         const livePath = "file:/thread-window-live-steps?vfs=memdb";
         using copy = new NodeSqlite.DatabaseSync(livePath);
         yield* sql`VACUUM INTO ${livePath}`;
+        // The rows themselves are read only from the newest page, not from all 502.
+        const rowStatements = liveStatements.filter(([query]) =>
+          query.includes("retained AS MATERIALIZED"),
+        );
+        assert.lengthOf(rowStatements, 1);
         if (supportsStatementStat(copy)) {
           const liveSteps = (statements = liveStatements) =>
             statements.reduce((steps, [query, params]) => {
@@ -6949,11 +6952,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           assert.isAbove(fullSteps, 0);
           deleteOrdinals(2, 498);
           assert.isAtMost(fullSteps, liveSteps() * 1.1);
-          // The rows themselves are read only from the newest page, not from all 502.
-          const rowStatements = liveStatements.filter(([query]) =>
-            query.includes("retained AS MATERIALIZED"),
-          );
-          assert.lengthOf(rowStatements, 1);
           const pageSteps = liveSteps(rowStatements);
           deleteOrdinals(499, 900);
           assert.isAtMost(pageSteps, liveSteps(rowStatements) * 1.1);
