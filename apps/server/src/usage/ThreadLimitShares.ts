@@ -12,8 +12,11 @@ import {
 import type { UsageRecord } from "@t3tools/provider-core/server/usage";
 import { sumTurnTokens } from "@t3tools/shared/turnTokens";
 import { antigravityWindowLimitsModel } from "@t3tools/shared/usageLimits";
+import * as Cache from "effect/Cache";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -395,6 +398,9 @@ function accountOf(provider: ServerProvider): string {
     : JSON.stringify([provider.driver, provider.auth.email, provider.auth.workspaceId ?? null]);
 }
 
+const ACCOUNT_CACHE_TTL = Duration.seconds(30);
+const ACCOUNT_CACHE_CAPACITY = 32;
+
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const registry = yield* ProviderRegistry;
@@ -584,6 +590,23 @@ export const make = Effect.gen(function* () {
     };
   });
 
+  const tasksCache = yield* Cache.makeWith(
+    (key: string) =>
+      Effect.gen(function* () {
+        const instanceIds = key.split("\u0000") as ReadonlyArray<ProviderInstanceId>;
+        const since = DateTime.subtract(yield* DateTime.now, { days: LOOKBACK_DAYS });
+        return yield* readTasks(instanceIds, since);
+      }),
+    {
+      capacity: ACCOUNT_CACHE_CAPACITY,
+      timeToLive: (exit) => (Exit.isSuccess(exit) ? ACCOUNT_CACHE_TTL : Duration.zero),
+    },
+  );
+  const ratesCache = yield* Cache.makeWith(() => usage.readRates, {
+    capacity: 1,
+    timeToLive: (exit) => (Exit.isSuccess(exit) ? ACCOUNT_CACHE_TTL : Duration.zero),
+  });
+
   return Effect.fn("ThreadLimitShares.read")(
     function* ({ threadId }: { readonly threadId: ThreadId }) {
       const used = (yield* sql<{ readonly instanceId: ProviderInstanceId }>`
@@ -617,8 +640,13 @@ export const make = Effect.gen(function* () {
         });
       const since = DateTime.subtract(yield* DateTime.now, { days: LOOKBACK_DAYS });
       const instanceIds = [...accounts.values()].flatMap((account) => account.instanceIds);
+      const tasksKey = [...instanceIds].sort().join("\u0000");
       const [runs, tasks, rates] = yield* Effect.all(
-        [readRuns(threadId, instanceIds, since), readTasks(instanceIds, since), usage.readRates],
+        [
+          readRuns(threadId, instanceIds, since),
+          Cache.get(tasksCache, tasksKey),
+          Cache.get(ratesCache, "rates"),
+        ],
         { concurrency: 3 },
       );
       const saved = yield* recoverTokens(
