@@ -14,6 +14,7 @@ import { assert, it } from "@effect/vitest";
 import {
   AuthAccessReadScope,
   AuthEnvironmentScope,
+  AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
   AuthSessionId,
@@ -21,6 +22,7 @@ import {
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
+  CommandId,
   NodeId,
   ORCHESTRATION_PROTOCOL_VERSION,
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
@@ -42,6 +44,8 @@ import {
   WsServerRefreshProvidersRpc,
   WsSubscribeServerConfigRpc,
   isListedThreadLineage,
+  isProviderNativeSubagentThread,
+  orchestratorMcpThreadReadOnly,
   OrchestrationV2ThreadStreamItem,
   SERVER_SETTINGS_DEFAULTS_DIGEST,
   ServerConfigStreamEvent,
@@ -138,6 +142,10 @@ import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import * as ProjectEnrichment from "./project/ProjectEnrichmentService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
+import * as ProviderAdapterRegistry from "./orchestration-v2/ProviderAdapterRegistry.ts";
+import * as DocumentText from "./provider/DocumentText.ts";
+import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeMcpTestBaseLayer } from "../testkit/McpToolkitSupport.ts";
 import {
   sameProvidersIgnoringCheckedAt,
@@ -5369,4 +5377,135 @@ it.effect(
         assert.strictEqual(omittedVisibleCheckpointItem.filesOmitted, true);
       }
     }).pipe(Effect.provide(Layer.fresh(ReplayTestLayer)), Effect.scoped),
+);
+
+it.effect(
+  "rejects delegated_task.request with creationSource provider over WebSocket and keeps valid children writable",
+  () => {
+    const driver = ProviderDriverKind.make("codex");
+    const instanceId = ProviderInstanceId.make("codex");
+    const modelSelection = { instanceId, model: "gpt-5.4" };
+    const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
+      instanceId,
+      driver,
+      getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+      planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+      openSession: () => Effect.die("ws delegated_task test does not run provider turns"),
+    };
+    const base = makeMcpTestBaseLayer({
+      prefix: "t3-ws-delegated-",
+      adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([adapter]),
+      settings: { providerInstances: { [instanceId]: { driver: "codex", enabled: true } } },
+    });
+    const support = Layer.mergeAll(
+      DocumentText.layer,
+      Layer.succeed(
+        ServerRuntimeStartup.ServerRuntimeStartup,
+        ServerRuntimeStartup.ServerRuntimeStartup.of({
+          awaitCommandReady: Effect.void,
+          markHttpListening: Effect.void,
+          enqueueCommand: (effect) => effect,
+        }),
+      ),
+      Layer.succeed(
+        AnalyticsService.AnalyticsService,
+        AnalyticsService.AnalyticsService.of({
+          record: () => Effect.succeed(false),
+          flush: Effect.void,
+          recordOwners: () => Effect.void,
+        }),
+      ),
+      RpcAuthorization.layer([AuthOrchestrationOperateScope]),
+    ).pipe(Layer.provideMerge(base));
+    const dispatchLayer = Ws.layerOrchestrationDispatchWsRpc({
+      currentSession: {
+        sessionId: AuthSessionId.make("session:ws-delegated"),
+        subject: "client",
+        method: "browser-session-cookie",
+        scopes: [AuthOrchestrationOperateScope],
+      },
+      clientAnalyticsProps: {},
+    }).pipe(Layer.provideMerge(support));
+
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const client = yield* RpcTest.makeClient(Ws.OrchestrationDispatchWsRpcGroup);
+      const dispatch = client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand];
+      const parentThreadId = ThreadId.make("thread:ws-delegated-parent");
+      yield* dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-ws-delegated-parent"),
+        threadId: parentThreadId,
+        projectId: ProjectId.make("project:ws-delegated"),
+        title: "Parent",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("start-ws-delegated-parent"),
+        threadId: parentThreadId,
+        messageId: MessageId.make("message:ws-delegated-parent"),
+        text: "Delegate work",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const parentRun = (yield* orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
+
+      const rejected = yield* dispatch({
+        type: "delegated_task.request",
+        commandId: CommandId.make("delegate-ws-provider"),
+        parentThreadId,
+        parentRunId: parentRun.id,
+        parentNodeId: parentRun.rootNodeId!,
+        task: "Do work",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        createdBy: "user",
+        creationSource: "provider",
+      }).pipe(Effect.flip);
+      assert.include(rejected.message, "provider");
+      assert.lengthOf((yield* orchestrator.getThreadProjection(parentThreadId)).subagents, 0);
+
+      yield* dispatch({
+        type: "delegated_task.request",
+        commandId: CommandId.make("delegate-ws-web"),
+        parentThreadId,
+        parentRunId: parentRun.id,
+        parentNodeId: parentRun.rootNodeId!,
+        task: "Do work",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const task = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents[0]!;
+      const child = (yield* orchestrator.getThreadProjection(task.childThreadId!)).thread;
+      assert.isFalse(isProviderNativeSubagentThread(child));
+      assert.deepEqual(orchestratorMcpThreadReadOnly(child), {});
+
+      yield* dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("follow-up-ws-web-child"),
+        threadId: child.id,
+        messageId: MessageId.make("message:ws-web-child-follow-up"),
+        text: "Follow up on the task",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const childMessages = (yield* orchestrator.getThreadProjection(child.id)).messages;
+      assert.isTrue(childMessages.some((message) => message.text === "Follow up on the task"));
+    }).pipe(Effect.provide(Layer.fresh(dispatchLayer)), Effect.scoped);
+  },
 );

@@ -11664,6 +11664,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : `Parent run ${command.parentRunId} is not active.`,
         });
       }
+      if (command.creationSource === "provider") {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause:
+            'App-owned child threads cannot use creationSource "provider". ' +
+            'Use "web", "mobile", "mcp", or "server".',
+        });
+      }
       if (
         command.type === "delegated_task.request" &&
         (yield* stopReachedRun(command, command.parentThreadId, parentRun.id))
