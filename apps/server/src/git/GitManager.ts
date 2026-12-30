@@ -2570,8 +2570,12 @@ export const make = Effect.gen(function* () {
   // A branch whose upstream is on another forge than the checkout's remotes name (a TanStack
   // Source companion in a GitHub checkout) has its pull request on that forge.
   const branchChangeRequestProvider = Effect.fn("GitManager.branchChangeRequestProvider")(
-    function* (cwd: string, remoteName: string | null) {
-      const provider = yield* sourceControlProvider(cwd);
+    function* (
+      cwd: string,
+      remoteName: string | null,
+      preResolvedProvider?: SourceControlProvider.SourceControlProvider["Service"],
+    ) {
+      const provider = preResolvedProvider ?? (yield* sourceControlProvider(cwd));
       if (remoteName === null) return provider;
       const remoteUrl = yield* readRemoteUrlNullable(cwd, remoteName);
       const remoteProvider =
@@ -2603,8 +2607,13 @@ export const make = Effect.gen(function* () {
     >,
     ownerHeadSelector?: string,
     baseBranch?: string,
+    preResolvedProvider?: SourceControlProvider.SourceControlProvider["Service"],
   ) {
-    const provider = yield* branchChangeRequestProvider(cwd, headContext.remoteName);
+    const provider = yield* branchChangeRequestProvider(
+      cwd,
+      headContext.remoteName,
+      preResolvedProvider,
+    );
     const probe = headBranchProbe(provider, headContext.headSelectors, "open", ownerHeadSelector);
     for (const headSelector of probe.headSelectors) {
       const pullRequests = yield* provider.listChangeRequests({
@@ -3226,7 +3235,7 @@ export const make = Effect.gen(function* () {
     );
 
     // A head can have open PRs into several bases; only one into the requested base is this PR.
-    const existing = yield* findOpenPr(cwd, headContext, undefined, requestedBase);
+    const existing = yield* findOpenPr(cwd, headContext, undefined, requestedBase, provider);
     if (existing) {
       return {
         status: "opened_existing" as const,
@@ -3299,7 +3308,7 @@ export const make = Effect.gen(function* () {
       .pipe(
         Effect.as(null),
         Effect.catch((error) =>
-          findOpenPr(cwd, headContext, undefined, baseBranch).pipe(
+          findOpenPr(cwd, headContext, undefined, baseBranch, provider).pipe(
             Effect.orElseSucceed(() => null),
             Effect.filterOrFail(
               (found): found is NonNullable<typeof found> => found !== null,
@@ -3321,7 +3330,7 @@ export const make = Effect.gen(function* () {
     }
 
     // The PR already exists at this point, so a failed lookup only loses its metadata.
-    const created = yield* findOpenPr(cwd, headContext, undefined, baseBranch).pipe(
+    const created = yield* findOpenPr(cwd, headContext, undefined, baseBranch, provider).pipe(
       Effect.catch((error) =>
         Effect.logWarning("GitManager.runPrStep lookup after create failed", {
           provider: provider.kind,
