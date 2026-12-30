@@ -4032,6 +4032,35 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       expect(created(locked.providerCalls)).toEqual([]);
       yield* runGit(repoDir, ["checkout", "feature/unpushed"]);
 
+      // A branch already pushed to origin still opens its PR if the pre-push config write fails.
+      yield* runGit(repoDir, ["checkout", "-b", "feature/already-pushed", "origin/main"]);
+      NodeFS.writeFileSync(NodePath.join(repoDir, "already-pushed.txt"), "already pushed\n");
+      yield* runGit(repoDir, ["add", "already-pushed.txt"]);
+      yield* runGit(repoDir, ["commit", "-m", "Already pushed"]);
+      yield* runGit(repoDir, [
+        "push",
+        "origin",
+        "refs/heads/feature/already-pushed:refs/heads/feature/already-pushed",
+      ]);
+      NodeFS.writeFileSync(lockPath, "");
+      const alreadyPushed = yield* makeManager({ providerScenario: { prListSequence: [[], []] } });
+      const alreadyPushedResult = yield* TestClock.withLive(
+        alreadyPushed.manager.createPullRequest({
+          cwd: repoDir,
+          projectId: ProjectId.make("project-1"),
+          title: "Feature",
+          body: "Body",
+        }),
+      ).pipe(Effect.ensuring(Effect.sync(() => NodeFS.rmSync(lockPath, { force: true }))));
+      expect(alreadyPushedResult).toMatchObject({
+        status: "created",
+        baseBranch: "main",
+        headBranch: "feature/already-pushed",
+        title: "Feature",
+      });
+      expect(created(alreadyPushed.providerCalls)).toHaveLength(1);
+      yield* runGit(repoDir, ["checkout", "feature/unpushed"]);
+
       const open = {
         number: 7,
         title: "Feature",
