@@ -24,6 +24,7 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { EnvironmentAuth } from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
+import { forkParked } from "../serverActivation.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { type McpThreadInvocationScope } from "../mcp/McpInvocationContext.ts";
 import { makeBridge, route } from "../peer/SwarmLink.ts";
@@ -222,63 +223,72 @@ const make = Effect.gen(function* () {
   });
   // A peer whose machine is slow to answer delays only its own later events.
   const reactions = yield* KeyedLock.makeRunner<ThreadId>();
-  const start = Effect.gen(function* () {
-    yield* Effect.suspend(() => {
-      const isForegroundItem = makeForegroundWorkTracker();
-      return threads.streamDomainEvents.pipe(
-        Stream.runForEach((event) => {
-          const foreground = isForegroundItem(event);
-          const id = localIds.get(event.threadId);
-          const lifecycle =
-            event.type === "run.updated" ||
-            event.type === "run.created" ||
-            event.type === "thread.deleted" ||
-            event.type === "thread.pull-request-synced" ||
-            event.type === "thread.pull-request-link-updated" ||
-            event.type === "run.background-work-cancelled" ||
-            (event.type === "subagent.updated" &&
-              !isOrchestrationV2WorkActive(event.payload.status)) ||
-            (event.type === "provider-thread.updated" &&
-              !backgroundWorkHoldsCompletion(event.payload.pendingBackgroundTasks ?? [])) ||
-            (event.type === "turn-item.updated" &&
-              !foreground &&
-              turnItemUpdateCanEndBackgroundWork(event.payload));
-          if (!id) return lifecycle ? bridge.signal(event.threadId) : Effect.void;
-          return Effect.gen(function* () {
-            activity.set(event.threadId, yield* Clock.currentTimeMillis);
-            if (lifecycle)
-              yield* reactions.run(
-                event.threadId,
-                engine.reconcile(id, event.threadId).pipe(Effect.ignoreCause({ log: true })),
-              );
-          });
-        }),
+  // Park startup until server recovery finishes so swarm wakes never race outbox cleanup.
+  const start = forkParked(
+    Effect.gen(function* () {
+      yield* Effect.suspend(() => {
+        const isForegroundItem = makeForegroundWorkTracker();
+        return threads.streamDomainEvents.pipe(
+          Stream.runForEach((event) => {
+            const foreground = isForegroundItem(event);
+            const id = localIds.get(event.threadId);
+            const lifecycle =
+              event.type === "run.updated" ||
+              event.type === "run.created" ||
+              event.type === "thread.deleted" ||
+              event.type === "thread.pull-request-synced" ||
+              event.type === "thread.pull-request-link-updated" ||
+              event.type === "run.background-work-cancelled" ||
+              (event.type === "subagent.updated" &&
+                !isOrchestrationV2WorkActive(event.payload.status)) ||
+              (event.type === "provider-thread.updated" &&
+                !backgroundWorkHoldsCompletion(event.payload.pendingBackgroundTasks ?? [])) ||
+              (event.type === "turn-item.updated" &&
+                !foreground &&
+                turnItemUpdateCanEndBackgroundWork(event.payload));
+            if (!id) return lifecycle ? bridge.signal(event.threadId) : Effect.void;
+            return Effect.gen(function* () {
+              activity.set(event.threadId, yield* Clock.currentTimeMillis);
+              if (lifecycle)
+                yield* reactions.run(
+                  event.threadId,
+                  engine.reconcile(id, event.threadId).pipe(Effect.ignoreCause({ log: true })),
+                );
+            });
+          }),
+        );
+      }).pipe(
+        // oxlint-disable-next-line t3code/no-unbounded-retry -- The event subscription lives for the server scope.
+        Effect.retry(Schedule.spaced("1 second")),
+        Effect.forkIn(scope, { startImmediately: true }),
+      );
+      for (const { id, status } of yield* engine.tracked()) {
+        if (devHoldOnStart) {
+          // Hold pre-existing swarms on dev startup so copied databases never wake real providers.
+          held.add(id);
+          continue;
+        }
+        yield* syncSwarm(id, status === "active");
+      }
+      yield* Effect.gen(function* () {
+        for (const [id, time] of activity) {
+          activity.delete(id);
+          yield* engine.activity(id, time);
+        }
+        if (watched.size) yield* engine.tick(held);
+      }).pipe(
+        Effect.ignoreCause({ log: true }),
+        Effect.repeat(Schedule.spaced("1 second")),
+        Effect.forkIn(scope),
       );
     }).pipe(
-      // oxlint-disable-next-line t3code/no-unbounded-retry -- The event subscription lives for the server scope.
-      Effect.retry(Schedule.spaced("1 second")),
-      Effect.forkIn(scope, { startImmediately: true }),
-    );
-    for (const { id, status } of yield* engine.tracked()) {
-      if (devHoldOnStart) {
-        // Hold pre-existing swarms on dev startup so copied databases never wake real providers.
-        held.add(id);
-        continue;
-      }
-      yield* syncSwarm(id, status === "active");
-    }
-    yield* Effect.gen(function* () {
-      for (const [id, time] of activity) {
-        activity.delete(id);
-        yield* engine.activity(id, time);
-      }
-      if (watched.size) yield* engine.tick(held);
-    }).pipe(
-      Effect.ignoreCause({ log: true }),
-      Effect.repeat(Schedule.spaced("1 second")),
-      Effect.forkIn(scope),
-    );
-  });
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.logError("Swarm service startup failed", { cause }),
+      ),
+    ),
+  );
   return { ...engine, manage, post, read, start, handle: bridge.handle };
 });
 export class SwarmService extends Context.Service<SwarmService, Effect.Success<typeof make>>()(
