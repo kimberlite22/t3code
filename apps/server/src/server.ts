@@ -85,6 +85,7 @@ import * as PullRequestReviewGuides from "./persistence/PullRequestReviewGuides.
 import * as PullRequestReviewGuideService from "./pullRequest/PullRequestReviewGuideService.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerLifecycleLog from "./serverLifecycleLog.ts";
+import { refreshPackagedWindowsCliShim } from "./cli/windowsCliShim.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import * as DelegatedTaskAnalytics from "./telemetry/DelegatedTaskAnalytics.ts";
 import * as ProviderUsageAnalytics from "./telemetry/ProviderUsageAnalytics.ts";
@@ -1139,6 +1140,7 @@ const layerMakeServer = Layer.unwrap(
       mode: config.mode,
       ownerId: ownership.ownerId,
     });
+    yield* refreshPackagedWindowsCliShim(config.baseDir);
     const activation = yield* Deferred.make<void>();
     const awaitActivation = Deferred.await(activation);
     const layerActivation = Layer.succeed(ServerActivation.ServerActivation, awaitActivation);
