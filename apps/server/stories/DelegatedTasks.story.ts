@@ -635,7 +635,8 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
       const parent = Thread.ref("bg-recv-parent");
       const child = Thread.ref("bg-recv-child");
       const grandchild = Thread.ref("bg-recv-grandchild");
-      return story(
+      const bgRecvStory = Story.make({ name: "delegated-bg-receiver" });
+      return bgRecvStory(
         Story.runningTurn(parent, "delegate initial work"),
         Story.when(Thread.delegate(parent, "initial", { as: child, completionWake: "always" })),
         Story.turnStarts(child, /initial/),
@@ -704,7 +705,8 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
     () => {
       const parent = Thread.ref("bg-pong-parent");
       const child = Thread.ref("bg-pong-child");
-      return story(
+      const bgPongStory = Story.make({ name: "delegated-bg-pong" });
+      return bgPongStory(
         Story.runningTurn(parent, "delegate initial work"),
         Story.when(Thread.delegate(parent, "initial", { as: child, completionWake: "always" })),
         Story.turnStarts(child, /initial/),
