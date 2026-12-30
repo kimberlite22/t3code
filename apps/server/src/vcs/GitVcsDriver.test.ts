@@ -2390,6 +2390,52 @@ it.effect("copies a checkpoint only while a capture would record the same files"
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect("prunes stale checkpoint scratch orphans and keeps recent or unrelated locks", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-checkpoint-stale-lock-" });
+    const { checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+    const gitDir = path.join(cwd, ".git");
+    const staleAt = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    const staleLock = path.join(
+      gitDir,
+      "t3-checkpoint-index-3d641eb3-8ca4-4c3b-b7d2-7167451cb3d4.lock",
+    );
+    const staleKeep = path.join(
+      gitDir,
+      "t3-checkpoint-index-5c62670a-927a-47d6-92c7-86a60da7e569.keep",
+    );
+    const staleIndex = path.join(
+      gitDir,
+      "t3-checkpoint-index-5c62670a-927a-47d6-92c7-86a60da7e569",
+    );
+    const freshLock = path.join(
+      gitDir,
+      "t3-checkpoint-index-76cf3806-85a5-43b4-9908-034eb462f23f.lock",
+    );
+    const realIndexLock = path.join(gitDir, "index.lock");
+    for (const file of [staleLock, staleKeep, staleIndex, freshLock, realIndexLock]) {
+      yield* fileSystem.writeFileString(file, "");
+    }
+    for (const file of [staleLock, staleKeep, staleIndex, realIndexLock]) {
+      yield* fileSystem.utimes(file, staleAt, staleAt);
+    }
+
+    yield* driver.checkpoints.captureCheckpoint({
+      cwd,
+      checkpointRef: CheckpointRef.make(`${checkpointRef}/1`),
+    });
+
+    assert.isFalse(yield* fileSystem.exists(staleLock));
+    assert.isFalse(yield* fileSystem.exists(staleKeep));
+    assert.isFalse(yield* fileSystem.exists(staleIndex));
+    assert.isTrue(yield* fileSystem.exists(freshLock));
+    assert.isTrue(yield* fileSystem.exists(realIndexLock));
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 // The real VCS process, spawning `command` wherever the driver runs git.
 const vcsProcessSpawning = (command: string) =>
   Layer.effect(
