@@ -45,6 +45,8 @@ export interface TaskFoldersTestState {
   onForget?: Effect.Effect<void, TaskFolderError>;
   /** Folders of other registered projects. */
   otherProjectRoots?: ReadonlyArray<string>;
+  /** Wait for initial worktree index refresh before returning from createWorktree. */
+  refreshIndexBeforeReturning?: boolean;
 }
 
 /** The real service, workflow, and stores over real Git, with hooks for concurrency tests. */
@@ -60,7 +62,14 @@ export const layerTaskFoldersWithGit = (
         ...workflow,
         createWorktree: (input, options) =>
           (state.onCreateWorktree?.(input.cwd) ?? Effect.void).pipe(
-            Effect.andThen(workflow.createWorktree(input, options)),
+            Effect.andThen(
+              workflow.createWorktree(
+                input,
+                state.refreshIndexBeforeReturning === undefined
+                  ? options
+                  : { ...options, refreshIndexBeforeReturning: state.refreshIndexBeforeReturning },
+              ),
+            ),
           ),
         listLocalBranchNames: (cwd) =>
           workflow

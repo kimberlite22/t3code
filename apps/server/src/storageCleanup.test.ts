@@ -1230,6 +1230,7 @@ it.live("removes a task folder's clean worktrees and keeps the one with uncommit
           workspaceRoot: repo,
           trackedFolders: [api, web],
           thread: null,
+          refreshIndexBeforeReturning: true,
         }).pipe(Layer.provide(NodeCrypto.layer)),
       );
       const taskFolders = Context.get(context, TaskFolders.TaskFolders);
@@ -1390,6 +1391,7 @@ it.live.each([
           workspaceRoot: repo,
           trackedFolders: [{ name: "api", path: folder }],
           thread: null,
+          refreshIndexBeforeReturning: true,
         }).pipe(Layer.provide(NodeCrypto.layer)),
       );
       const taskFolders = Context.get(context, TaskFolders.TaskFolders);
@@ -1509,6 +1511,7 @@ it.live.each([
           workspaceRoot: repo,
           trackedFolders: [{ name: "api", path: folder }],
           thread: null,
+          refreshIndexBeforeReturning: true,
         }).pipe(Layer.provide(NodeCrypto.layer)),
       );
       const taskFolders = Context.get(context, TaskFolders.TaskFolders);
@@ -1672,6 +1675,7 @@ if (operation === "create") {
           workspaceRoot: repo,
           trackedFolders: [{ name: "nested", path: folder }],
           thread: null,
+          refreshIndexBeforeReturning: true,
         }).pipe(Layer.provide(NodeCrypto.layer)),
       );
       if (withTeardown) yield* Effect.provideContext(approveLayoutCommands, context);
