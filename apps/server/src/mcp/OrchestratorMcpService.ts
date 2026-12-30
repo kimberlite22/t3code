@@ -122,6 +122,7 @@ import type {
 } from "../orchestration-v2/ProjectionStore.ts";
 import {
   delegatedTaskAwaitsWork,
+  delegatedTaskEffectiveRuns,
   delegatedTaskResultRun,
   delegatedTaskRuns,
   runOutcome,
@@ -2399,7 +2400,11 @@ const make = Effect.gen(function* () {
       unsettled: task.result === null && task.cancelledRunId === undefined,
     });
     const followupRuns =
-      childRun?.delegatedTaskId === task.id ? delegatedTaskRuns(childControls, task.id) : undefined;
+      childRun?.delegatedTaskId === task.id
+        ? task.cancelledRunId === undefined
+          ? delegatedTaskEffectiveRuns(delegatedTaskRuns(childControls, task.id), childControls)
+          : delegatedTaskRuns(childControls, task.id)
+        : undefined;
     const taskResultRun =
       followupRuns === undefined ? progress.resultRun : delegatedTaskResultRun(followupRuns);
     const taskWorkState =

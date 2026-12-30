@@ -628,4 +628,118 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
       );
     },
   );
+
+  it.effect(
+    "settles a held follow-up from the final run of the task that received its background work",
+    () => {
+      const parent = Thread.ref("bg-recv-parent");
+      const child = Thread.ref("bg-recv-child");
+      const grandchild = Thread.ref("bg-recv-grandchild");
+      const bgRecvStory = Story.make({ name: "delegated-bg-receiver" });
+      return bgRecvStory(
+        Story.runningTurn(parent, "delegate initial work"),
+        Story.when(Thread.delegate(parent, "initial", { as: child, completionWake: "always" })),
+        Story.turnStarts(child, /initial/),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.emit(Provider.assistantMessage(child, "INITIAL_DONE")),
+        Story.emit(Provider.turnCompleted(child)),
+        Story.turnStarts(parent, /INITIAL_DONE/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.when(Thread.send(child, "start awaited build")),
+        Story.turnStarts(child, /start awaited build/),
+        Story.emit(
+          Provider.backgroundTasks(child, [{ taskId: "bg-a", kind: "command", awaited: true }]),
+        ),
+        Story.emit(Provider.assistantMessage(child, "Waiting for bg-a")),
+        Story.emit(Provider.turnCompleted(child)),
+        Story.projection(parent, (p) => {
+          const taskA = p.subagents.find((s) => s.prompt.includes("start awaited build"));
+          assert.isDefined(taskA);
+          assert.isNull(taskA.result);
+        }),
+
+        Story.when(Thread.send(child, "collect bg-a result")),
+        Story.turnStarts(child, /collect bg-a result/),
+        // bg-a leaves mid-turn during B, then B re-sends a stale empty link list and waits on a
+        // grandchild whose wake belongs to B with no new backgroundWorkReceivers link.
+        Story.emit(Provider.backgroundTasks(child, [])),
+        Story.emit(Provider.backgroundTasks(child, [], { backgroundWorkReceivers: [] })),
+        Story.when(
+          Thread.delegate(child, "run sub check", { as: grandchild, completionWake: "always" }),
+        ),
+        Story.turnStarts(grandchild, /run sub check/),
+        Story.emit(Provider.assistantMessage(child, "Waiting for sub check")),
+        Story.emit(Provider.turnCompleted(child)),
+        Story.projection(parent, (p) => {
+          const taskA = p.subagents.find((s) => s.prompt.includes("start awaited build"));
+          const taskB = p.subagents.find((s) => s.prompt.includes("collect bg-a result"));
+          assert.isDefined(taskA);
+          assert.isDefined(taskB);
+          assert.isNull(taskA.result);
+          assert.isNull(taskB.result);
+        }),
+
+        Story.emit(Provider.assistantMessage(grandchild, "SUB_CHECK_DONE")),
+        Story.emit(Provider.turnCompleted(grandchild)),
+        Story.turnStarts(child, /SUB_CHECK_DONE/),
+        Story.emit(Provider.assistantMessage(child, "FINAL_REPORT_OK")),
+        Story.emit(Provider.turnCompleted(child)),
+
+        Story.turnStarts(parent, /FINAL_REPORT_OK/),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.projection(parent, (p) => {
+          const taskA = p.subagents.find((s) => s.prompt.includes("start awaited build"));
+          const taskB = p.subagents.find((s) => s.prompt.includes("collect bg-a result"));
+          assert.isDefined(taskA);
+          assert.isDefined(taskB);
+          assert.equal(taskA.result, "FINAL_REPORT_OK");
+          assert.equal(taskB.result, "FINAL_REPORT_OK");
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "settles an unrelated follow-up while an earlier follow-up's awaited background work runs",
+    () => {
+      const parent = Thread.ref("bg-pong-parent");
+      const child = Thread.ref("bg-pong-child");
+      const bgPongStory = Story.make({ name: "delegated-bg-pong" });
+      return bgPongStory(
+        Story.runningTurn(parent, "delegate initial work"),
+        Story.when(Thread.delegate(parent, "initial", { as: child, completionWake: "always" })),
+        Story.turnStarts(child, /initial/),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.emit(Provider.assistantMessage(child, "INITIAL_DONE")),
+        Story.emit(Provider.turnCompleted(child)),
+        Story.turnStarts(parent, /INITIAL_DONE/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.when(Thread.send(child, "start awaited build")),
+        Story.turnStarts(child, /start awaited build/),
+        Story.emit(
+          Provider.backgroundTasks(child, [{ taskId: "bg-a", kind: "command", awaited: true }]),
+        ),
+        Story.emit(Provider.assistantMessage(child, "Waiting for bg-a")),
+        Story.emit(Provider.turnCompleted(child)),
+
+        Story.when(Thread.send(child, "Reply with exactly PONG.")),
+        Story.turnStarts(child, /Reply with exactly PONG\./),
+        Story.emit(Provider.assistantMessage(child, "PONG")),
+        Story.emit(Provider.turnCompleted(child)),
+
+        Story.turnStarts(parent, /PONG/),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.projection(parent, (p) => {
+          const taskA = p.subagents.find((s) => s.prompt.includes("start awaited build"));
+          const taskB = p.subagents.find((s) => s.prompt.includes("Reply with exactly PONG."));
+          assert.isDefined(taskA);
+          assert.isDefined(taskB);
+          assert.isNull(taskA.result);
+          assert.equal(taskB.result, "PONG");
+        }),
+      );
+    },
+  );
 });
