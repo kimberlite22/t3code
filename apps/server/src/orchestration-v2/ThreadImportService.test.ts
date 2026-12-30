@@ -1,7 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
-  type CommandId,
+  CommandId,
   EnvironmentId,
   ProjectId,
   ProviderDriverKind,
@@ -184,5 +184,55 @@ it.effect("a continuation failure still confirms the imported thread", () =>
       const retried = yield* imports.importThread(request);
       assert.deepEqual(retried, { ...first, created: false });
     }).pipe(Effect.provide(layerFor(dispatched, true)));
+  }),
+);
+
+it.effect("a retried import carrying hiddenFromAgents hides a thread that landed visibly", () =>
+  Effect.gen(function* () {
+    const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+    yield* Effect.gen(function* () {
+      const imports = yield* ThreadImportService.ThreadImportService;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+
+      const first = yield* imports.importThread(request);
+      assert.isTrue(first.created);
+      assert.notEqual(
+        (yield* projections.getThreadProjection(first.threadId)).thread.hiddenFromAgents,
+        true,
+      );
+
+      const retried = yield* imports.importThread({ ...request, hiddenFromAgents: true });
+      assert.deepEqual(retried, { ...first, created: false });
+      assert.strictEqual(
+        (yield* projections.getThreadProjection(first.threadId)).thread.hiddenFromAgents,
+        true,
+      );
+      assert.isTrue((yield* projections.listHiddenThreadIds()).has(first.threadId));
+
+      // A repeated retry stays hidden without dispatching the hide command again.
+      const dispatchedAfterFirstHide = (yield* Ref.get(dispatched)).length;
+      const retriedAgain = yield* imports.importThread({ ...request, hiddenFromAgents: true });
+      assert.deepEqual(retriedAgain, { ...first, created: false });
+      assert.strictEqual(
+        (yield* projections.getThreadProjection(first.threadId)).thread.hiddenFromAgents,
+        true,
+      );
+      assert.equal((yield* Ref.get(dispatched)).length, dispatchedAfterFirstHide + 1);
+
+      // A later retry does not override an explicit unhide by the user.
+      yield* threads.dispatch({
+        type: "thread.agent-visibility.set",
+        commandId: CommandId.make("command:user-unhide-imported"),
+        threadId: first.threadId,
+        hidden: false,
+      });
+      yield* imports.importThread({ ...request, hiddenFromAgents: true });
+      assert.strictEqual(
+        (yield* projections.getThreadProjection(first.threadId)).thread.hiddenFromAgents,
+        false,
+      );
+      assert.isFalse((yield* projections.listHiddenThreadIds()).has(first.threadId));
+    }).pipe(Effect.provide(layerFor(dispatched)));
   }),
 );
