@@ -1599,6 +1599,13 @@ export const OrchestrationV2ProviderGoal = Schema.Struct({
 });
 export type OrchestrationV2ProviderGoal = typeof OrchestrationV2ProviderGoal.Type;
 
+export const OrchestrationV2BackgroundWorkReceiver = Schema.Struct({
+  ownerRunId: RunId,
+  receiverRunId: RunId,
+});
+export type OrchestrationV2BackgroundWorkReceiver =
+  typeof OrchestrationV2BackgroundWorkReceiver.Type;
+
 export const OrchestrationV2ProviderThread = Schema.Struct({
   id: ProviderThreadId,
   driver: ProviderDriverKind,
@@ -1622,6 +1629,11 @@ export const OrchestrationV2ProviderThread = Schema.Struct({
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestrationV2PendingBackgroundTask)).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
+  /**
+   * Maps a run whose awaited background work left the roster during another run to that
+   * receiving run, so held follow-up tasks report from the run that took in the outcome.
+   */
+  backgroundWorkReceivers: Schema.optional(Schema.Array(OrchestrationV2BackgroundWorkReceiver)),
   contextUsage: Schema.optional(Schema.NullOr(ThreadTokenUsageSnapshot)).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),

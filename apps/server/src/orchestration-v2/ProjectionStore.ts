@@ -16,6 +16,7 @@ import { HANDOFF_COMMAND_OUTPUT_CHARS } from "@t3tools/provider-core/server/hand
 import { threadTokens } from "./DelegatedTaskUsage.ts";
 import { makeThreadFind } from "./ThreadFind.ts";
 import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import { truncatedCommandNotificationPrefix } from "@t3tools/shared/toolActivity";
 import type {
@@ -1364,31 +1365,68 @@ const pendingBackgroundTasksNeedStamps = (
  */
 function attributePendingBackgroundTasks(
   next: OrchestrationV2ProviderThread,
-  previous: Pick<OrchestrationV2ProviderThread, "pendingBackgroundTasks"> | undefined,
+  previous:
+    | Pick<OrchestrationV2ProviderThread, "pendingBackgroundTasks" | "backgroundWorkReceivers">
+    | undefined,
   event: Pick<OrchestrationV2DomainEvent, "runId" | "occurredAt">,
 ): OrchestrationV2ProviderThread {
   const tasks = next.pendingBackgroundTasks ?? [];
-  if (!pendingBackgroundTasksNeedStamps(tasks)) return next;
-  const known = new Map(
-    (previous?.pendingBackgroundTasks ?? []).map((task) => [task.taskId, task]),
-  );
+  const priorTasks = previous?.pendingBackgroundTasks ?? [];
+  const priorReceivers = previous?.backgroundWorkReceivers ?? [];
+  const nextTaskIds = new Set(tasks.map((task) => task.taskId));
+  const receiverRunId = event.runId;
+  // Record when held work leaves the roster during another run so held tasks settle from it.
+  const addedReceivers =
+    receiverRunId == null
+      ? []
+      : priorTasks.flatMap((prior) =>
+          prior.runId !== undefined &&
+          prior.runId !== receiverRunId &&
+          !nextTaskIds.has(prior.taskId) &&
+          backgroundWorkHoldsCompletion([prior])
+            ? [{ ownerRunId: prior.runId, receiverRunId }]
+            : [],
+        );
+  let backgroundWorkReceivers = next.backgroundWorkReceivers;
+  if (addedReceivers.length > 0) {
+    const byOwner = new Map<RunId, RunId>();
+    for (const link of priorReceivers) byOwner.set(link.ownerRunId, link.receiverRunId);
+    for (const link of next.backgroundWorkReceivers ?? []) {
+      byOwner.set(link.ownerRunId, link.receiverRunId);
+    }
+    for (const link of addedReceivers) byOwner.set(link.ownerRunId, link.receiverRunId);
+    backgroundWorkReceivers = [...byOwner].map(([ownerRunId, receiverRunId]) => ({
+      ownerRunId,
+      receiverRunId,
+    }));
+  } else if (backgroundWorkReceivers === undefined && priorReceivers.length > 0) {
+    backgroundWorkReceivers = priorReceivers;
+  }
+  const needsStamps = pendingBackgroundTasksNeedStamps(tasks);
+  if (!needsStamps && backgroundWorkReceivers === next.backgroundWorkReceivers) return next;
+  const known = new Map(priorTasks.map((task) => [task.taskId, task]));
   return {
     ...next,
-    pendingBackgroundTasks: tasks.map((task) => {
-      const prior = known.get(task.taskId);
-      const owner = task.runId ?? (prior === undefined ? event.runId : prior.runId);
-      const markedAt =
-        task.needsUserAction !== true
-          ? undefined
-          : (task.needsUserActionAt ??
-            (prior?.needsUserAction === true ? prior.needsUserActionAt : undefined) ??
-            DateTime.formatIso(event.occurredAt));
-      return {
-        ...task,
-        ...(owner === undefined ? {} : { runId: owner }),
-        ...(markedAt === undefined ? {} : { needsUserActionAt: markedAt }),
-      };
-    }),
+    ...(needsStamps
+      ? {
+          pendingBackgroundTasks: tasks.map((task) => {
+            const prior = known.get(task.taskId);
+            const owner = task.runId ?? (prior === undefined ? event.runId : prior.runId);
+            const markedAt =
+              task.needsUserAction !== true
+                ? undefined
+                : (task.needsUserActionAt ??
+                  (prior?.needsUserAction === true ? prior.needsUserActionAt : undefined) ??
+                  DateTime.formatIso(event.occurredAt));
+            return {
+              ...task,
+              ...(owner === undefined ? {} : { runId: owner }),
+              ...(markedAt === undefined ? {} : { needsUserActionAt: markedAt }),
+            };
+          }),
+        }
+      : {}),
+    ...(backgroundWorkReceivers === undefined ? {} : { backgroundWorkReceivers }),
   };
 }
 
@@ -3600,10 +3638,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               break;
             }
             case "provider-thread.updated": {
-              const existingRows = pendingBackgroundTasksNeedStamps(
-                event.payload.pendingBackgroundTasks ?? [],
-              )
-                ? yield* readProjectionRow(
+              const existingRows =
+                pendingBackgroundTasksNeedStamps(event.payload.pendingBackgroundTasks ?? []) ||
+                event.runId !== undefined ||
+                event.payload.backgroundWorkReceivers === undefined
+                  ? yield* readProjectionRow(
                     writes,
                     sql<PayloadRow>`
                     SELECT payload_json

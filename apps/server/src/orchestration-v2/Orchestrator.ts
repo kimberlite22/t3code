@@ -188,6 +188,7 @@ import {
   continuationStartRetryDelayMs,
   delegatedDeliveryStartRetry,
   delegatedTaskAwaitsWork,
+  delegatedTaskEffectiveRuns,
   delegatedTaskResultRun,
   delegatedTaskRuns,
   isRestartContinuationSource,
@@ -17960,17 +17961,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return;
       }
       const taskRuns = delegatedTaskRuns(childControls, options.task.id);
+      const effectiveRuns =
+        options.task.cancelledRunId === undefined
+          ? delegatedTaskEffectiveRuns(taskRuns, childControls)
+          : taskRuns;
       const childRun =
         taskRuns.length === 0
           ? options.task.id === forkedFrom.nodeId
             ? options.resultRun
             : undefined
-          : delegatedTaskResultRun(taskRuns);
+          : delegatedTaskResultRun(effectiveRuns);
       if (childRun === undefined) return;
       let outcome = runOutcome(childRun);
       let terminalStatus = delegatedTaskTerminalStatus(outcome);
       if (terminalStatus === null) {
-        if (childRun.delegatedTaskId === undefined || childRun.id !== options.syncRunId) return;
+        if (
+          childRun.delegatedTaskId === undefined ||
+          childRun.delegatedTaskId !== options.task.id ||
+          childRun.id !== options.syncRunId
+        )
+          return;
         const task = options.task;
         const status: OrchestrationV2Subagent["status"] =
           childRun.status === "queued"
@@ -18029,7 +18039,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // does not wait for the background work its cancel is stopping.
       if (
         delegatedTaskAwaitsWork(
-          taskRuns,
+          effectiveRuns,
           options.task.cancelledRunId === undefined
             ? childControls
             : { subagents: childControls.subagents, providerThreads: [] },
@@ -18039,7 +18049,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (
         yield* childAwaitsFollowUp(
           childControls,
-          taskRuns.length === 0 ? childControls.runs : taskRuns,
+          taskRuns.length === 0 ? childControls.runs : effectiveRuns,
           childRun,
           options?.settledContinuationOf,
         )
@@ -20738,7 +20748,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
       );
       if (taskId !== undefined) {
-        const runs = delegatedTaskRuns(child, taskId);
+        const runs = delegatedTaskEffectiveRuns(delegatedTaskRuns(child, taskId), child);
         const run = delegatedTaskResultRun(runs);
         if (
           run === undefined ||

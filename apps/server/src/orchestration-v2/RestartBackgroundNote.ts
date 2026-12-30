@@ -447,6 +447,43 @@ export function delegatedTaskRuns(
 }
 
 /**
+ * Includes later runs that took in awaited background work started by this task's runs,
+ * following chains transitively so a held follow-up reports from the run that received it.
+ */
+export function delegatedTaskEffectiveRuns(
+  taskRuns: ReadonlyArray<OrchestrationV2Run>,
+  child: {
+    readonly runs: ReadonlyArray<OrchestrationV2Run>;
+    readonly providerThreads: ReadonlyArray<
+      Pick<OrchestrationV2ProviderThread, "backgroundWorkReceivers">
+    >;
+  },
+): ReadonlyArray<OrchestrationV2Run> {
+  const receiversByOwner = new Map<string, Array<string>>();
+  for (const thread of child.providerThreads) {
+    for (const link of thread.backgroundWorkReceivers ?? []) {
+      const list = receiversByOwner.get(link.ownerRunId);
+      if (list === undefined) receiversByOwner.set(link.ownerRunId, [link.receiverRunId]);
+      else list.push(link.receiverRunId);
+    }
+  }
+  if (receiversByOwner.size === 0) return taskRuns;
+  const owned = new Set<string>(taskRuns.map((run) => run.id));
+  const queue = [...owned];
+  while (queue.length > 0) {
+    const ownerId = queue.shift();
+    if (ownerId === undefined) continue;
+    for (const receiverId of receiversByOwner.get(ownerId) ?? []) {
+      if (owned.has(receiverId)) continue;
+      owned.add(receiverId);
+      queue.push(receiverId);
+    }
+  }
+  if (owned.size === taskRuns.length) return taskRuns;
+  return child.runs.filter((run) => owned.has(run.id));
+}
+
+/**
  * A follow-up task's runs still owe a subagent they started its result, or still await
  * background work they started, as the original task waits on both.
  */
