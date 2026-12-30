@@ -7,6 +7,7 @@ import {
 import type { AgentReviewThread, ModelSelection, ScopedThreadRef } from "@t3tools/contracts";
 import { msg, useMessages } from "gt-react";
 
+import { unsavedModelPick } from "../components/chat/useApplyThreadModelPick";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { orchestrationEnvironment } from "../state/orchestration";
@@ -28,6 +29,14 @@ export function useAutoReview() {
     /** The composer's model pick when it is not saved on the thread yet. */
     picked?: ModelSelection,
   ): Promise<boolean> => {
+    const ref = { environmentId, threadId };
+    const drafts = useComposerDraftStore.getState();
+    const released =
+      review.mode !== "off" && picked !== undefined && unsavedModelPick(ref) === picked
+        ? picked
+        : undefined;
+    // Release before awaiting so a follow-up sent immediately uses the agent's model.
+    if (released !== undefined) drafts.releaseModelSelection(ref, released);
     const result =
       review.mode === "off"
         ? await setReview({ environmentId, input: { threadId, review } })
@@ -42,15 +51,16 @@ export function useAutoReview() {
     if (result._tag === "Success") {
       const outcome = "startsWhenIdle" in result.value ? result.value : "off";
       if (outcome !== "off" && outcome.picked !== undefined) {
-        // The pick reviews now, so the composer and new threads go back to the agent's model.
-        const drafts = useComposerDraftStore.getState();
-        if (picked !== undefined) {
-          drafts.releaseModelSelection({ environmentId, threadId }, picked);
-        }
-        drafts.setStickyModelSelection(outcome.picked.agent);
+        // The pick reviews now, so new threads go back to the agent's model.
+        useComposerDraftStore.getState().setStickyModelSelection(outcome.picked.agent);
+      } else if (released !== undefined && outcome !== "off") {
+        useComposerDraftStore.getState().restoreModelSelection(ref, released);
       }
       toastManager.add({ type: "success", title: autoReviewMessage(outcome, m) });
       return true;
+    }
+    if (released !== undefined) {
+      useComposerDraftStore.getState().restoreModelSelection(ref, released);
     }
     if (!isAtomCommandInterrupted(result)) {
       toastManager.add(

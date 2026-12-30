@@ -206,11 +206,13 @@ import {
   mergeComposerDraftContentState,
   migrateLegacyNewTaskDraft,
   modelOptionMemoryAtom,
+  releaseComposerDraftModelSelection,
   releaseUnusedComposerAttachmentFiles,
   removeComposerDraftsForEnvironment,
   replaceComposerDraftAttachments,
   resetComposerDraftsLoadState,
   restoreCloudComposerDrafts,
+  restoreComposerDraftModelSelection,
   retargetNewTaskDraft,
   setComposerDraftText,
   cutComposerDraftImageIds,
@@ -1885,5 +1887,28 @@ describe("mobile composer drafts", () => {
       },
     });
     expect(composerAttachmentCleanupMocks.remove).not.toHaveBeenCalled();
+  });
+
+  it("restores a released model pick only when no other model was picked meanwhile", () => {
+    const draftKey = "environment-1:thread-restore-model";
+    const first: ModelSelection = {
+      instanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-5.5",
+    };
+    const replacement: ModelSelection = {
+      instanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-5.4",
+    };
+    updateComposerDraftSettings(draftKey, { modelSelection: first });
+    releaseComposerDraftModelSelection(draftKey, first);
+    expect(getComposerDraftSnapshot(draftKey).modelSelection).toBeUndefined();
+
+    restoreComposerDraftModelSelection(draftKey, first);
+    expect(getComposerDraftSnapshot(draftKey).modelSelection).toBe(first);
+
+    releaseComposerDraftModelSelection(draftKey, first);
+    updateComposerDraftSettings(draftKey, { modelSelection: replacement });
+    restoreComposerDraftModelSelection(draftKey, first);
+    expect(getComposerDraftSnapshot(draftKey).modelSelection).toBe(replacement);
   });
 });

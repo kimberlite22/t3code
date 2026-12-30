@@ -323,6 +323,13 @@ export function releaseSavedModelPick(ref: ThreadRef, saved: ModelSelection) {
   );
 }
 
+/** Puts a released pick back if the user has not picked another model since. */
+export function restoreSavedModelPick(ref: ThreadRef, pick: ModelSelection) {
+  updateComposerSettings(ref, (current) =>
+    current.modelSelection === undefined ? { ...current, modelSelection: pick } : current,
+  );
+}
+
 // A successful answer may have steered a running turn instead of consuming the pick.
 // Wait for its commit in the live shell, even if the user has left the thread.
 export function reconcileAnswerModel(ref: ThreadRef, pick: ModelSelection, sequence: number) {

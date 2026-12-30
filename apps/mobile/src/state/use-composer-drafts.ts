@@ -1740,6 +1740,21 @@ export function releaseComposerDraftModelSelection(
   });
 }
 
+/** Puts a released pick back if the user has not picked another model since. */
+export function restoreComposerDraftModelSelection(
+  draftKey: string,
+  modelSelection: ModelSelection,
+): void {
+  updateComposerDrafts((current) => {
+    const existing = current[draftKey];
+    if (existing?.modelSelection !== undefined) return current;
+    return withComposerDraft(current, draftKey, {
+      ...normalizeDraft(existing),
+      modelSelection,
+    });
+  });
+}
+
 export function setFreshSessionPending(draftKey: string, pending: boolean): void {
   if ((getComposerDraftSnapshot(draftKey).freshContext === true) === pending) return;
   updateComposerDraftSettings(draftKey, { freshContext: pending ? true : undefined });
