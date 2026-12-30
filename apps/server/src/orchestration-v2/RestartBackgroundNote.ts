@@ -525,6 +525,50 @@ export function delegatedTaskEffectiveRuns(
 }
 
 /**
+ * Names awaited background tasks or subagents owned by other runs on the same child when a
+ * follow-up settles early, so the parent knows this may not be the child's final report.
+ */
+export function otherAwaitedWorkNotice(
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  child: {
+    readonly subagents: ReadonlyArray<
+      Pick<OrchestrationV2Subagent, "runId" | "status" | "completionDelivery">
+    >;
+    readonly providerThreads: ReadonlyArray<
+      Pick<OrchestrationV2ProviderThread, "pendingBackgroundTasks">
+    >;
+  },
+): string | null {
+  const runIds = new Set<string | null>(runs.map((run) => run.id));
+  const backgroundCount = child.providerThreads.reduce(
+    (total, thread) =>
+      total +
+      (thread.pendingBackgroundTasks ?? []).filter(
+        (task) =>
+          (task.runId === undefined || !runIds.has(task.runId)) &&
+          backgroundWorkHoldsCompletion([task]),
+      ).length,
+    0,
+  );
+  const subagentCount = child.subagents.filter(
+    (task) => !runIds.has(task.runId) && subagentHoldsCompletion(task),
+  ).length;
+  const parts = [
+    ...(backgroundCount === 0
+      ? []
+      : [`${backgroundCount} background task${backgroundCount === 1 ? "" : "s"}`]),
+    ...(subagentCount === 0
+      ? []
+      : [`${subagentCount} subagent${subagentCount === 1 ? "" : "s"}`]),
+  ];
+  if (parts.length === 0) return null;
+  return (
+    `Note: this child still has earlier awaited work running (${parts.join(", ")}), ` +
+    "so this may not be its final report."
+  );
+}
+
+/**
  * A follow-up task's runs still owe a subagent they started its result, or still await
  * background work they started, as the original task waits on both.
  */

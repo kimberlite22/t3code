@@ -193,6 +193,7 @@ import {
   delegatedTaskEffectiveRuns,
   delegatedTaskResultRun,
   delegatedTaskRuns,
+  otherAwaitedWorkNotice,
   isRestartContinuationSource,
   isRestartNoteSource,
   latestRestartContinuation,
@@ -18224,6 +18225,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         reviewed === undefined
           ? {}
           : { title: reviewTitleWithVerdict(task.title ?? "Review", reviewed.verdict) };
+      const earlyWorkNotice =
+        task.id !== forkedFrom.nodeId &&
+        options.task.cancelledRunId === undefined &&
+        !cancelled &&
+        !stopped &&
+        terminalStatus === "completed"
+          ? otherAwaitedWorkNotice(effectiveRuns, childControls)
+          : null;
+      const resultText =
+        earlyWorkNotice === null
+          ? result.text
+          : result.text.length > 0
+            ? `${earlyWorkNotice}\n\n${result.text}`
+            : earlyWorkNotice;
       const { parentRun, ...parentProjection } = yield* readDelegatedCompletionPlanRecords(
         parentThreadId,
         task,
@@ -18236,7 +18251,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...task,
         providerThreadId: childRun.providerThreadId,
         status: terminalStatus,
-        result: result.text,
+        result: resultText,
         ...reviewTitle,
         ...(task.review === undefined || reviewed?.verdict === undefined
           ? {}
