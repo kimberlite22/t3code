@@ -4322,11 +4322,9 @@ const make = Effect.gen(function* () {
       const delegates =
         owner === null
           ? null
-          : new Set(
-              yield* threadManagement
-                .listAppOwnedChildThreadIds(owner.thread.threadId)
-                .pipe(Effect.mapError(listFailure)),
-            );
+          : yield* threadManagement
+              .listAppOwnedChildResults(owner.thread.threadId)
+              .pipe(Effect.mapError(listFailure));
       const listProjectThreads = (threadId: ThreadId | undefined) =>
         threadManagement
           .listProjectThreads({
@@ -4409,7 +4407,10 @@ const make = Effect.gen(function* () {
         counted = page;
       }
       const currentThreadId = parent?.thread.id ?? null;
-      const rows = page.map((shell) => listItemFromShell(scope, shell, nowMs, hidden));
+      const rows = page.map((shell) => {
+        const row = listItemFromShell(scope, shell, nowMs, hidden);
+        return delegates === null ? row : { ...row, latestResult: delegates.get(shell.id) ?? null };
+      });
       const kept = threadListRowsWithinBudget({ projectId, currentThreadId, total }, rows);
       // A page cut short for size resumes at the first thread left out.
       const leftOut = page.at(kept);

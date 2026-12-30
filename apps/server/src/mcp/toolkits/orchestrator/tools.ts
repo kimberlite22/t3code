@@ -253,7 +253,7 @@ const CreateThreadsTool = Tool.make("create_threads", {
 
 const ThreadListTool = Tool.make("t3_thread_list", {
   description:
-    "Newest first. `delegatesOnly` finds your direct delegates across projects by default. `compact` keeps IDs, links, titles, status and time. Page with `cursor`. `clientRequestId` finds active launches.",
+    "Newest first. `delegatesOnly` lists your direct delegates across projects with latestResult delivery. `compact` keeps ID, link, title, status, time and latestResult. Page with `cursor`. `clientRequestId` finds active launches.",
   parameters: OrchestratorMcpThreadListInput,
   success: OrchestratorMcpThreadListResponse,
   failure: OrchestratorMcpFailure,

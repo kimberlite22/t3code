@@ -35,8 +35,9 @@ const compactPage = (
   page: typeof OrchestratorMcpThreadListResponse.Type,
 ): typeof OrchestratorMcpThreadListResponse.Type => ({
   ...page,
-  threads: page.threads.map(({ threadId, title, link, status, updatedAt }) => ({
+  threads: page.threads.map(({ threadId, title, link, status, updatedAt, latestResult }) => ({
     threadId,
+    ...(latestResult === undefined ? {} : { latestResult }),
     title,
     link,
     status,

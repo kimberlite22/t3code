@@ -773,6 +773,11 @@ export interface OlderSettledThreadsListing {
   readonly counts: ReadonlyArray<OrchestrationV2OlderSettledCount>;
 }
 
+type ChildTaskResult = {
+  readonly taskId: NodeId;
+  readonly delivery: NonNullable<OrchestrationV2Subagent["completionDelivery"]>["state"] | null;
+};
+
 export interface ProjectionStoreV2Shape {
   readonly searchThreadStream: (
     input: OrchestrationV2SearchThreadInput,
@@ -813,6 +818,9 @@ export interface ProjectionStoreV2Shape {
   readonly listAppOwnedChildThreadIds: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
+  readonly listAppOwnedChildResults: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyMap<ThreadId, ChildTaskResult | null>, ProjectionStoreV2Error>;
   /** Threads the user hid from agents. */
   readonly listHiddenThreadIds: () => Effect.Effect<ReadonlySet<ThreadId>, ProjectionStoreV2Error>;
   /** The thread that delegated this app-owned task. */
@@ -9609,6 +9617,37 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.map((rows) => [...new Set(rows.map((row) => ThreadId.make(row.child_thread_id)))]),
         Effect.mapError(controlReadError(threadId)),
       );
+    const listAppOwnedChildResults: ProjectionStoreV2Shape["listAppOwnedChildResults"] = (
+      threadId,
+    ) =>
+      sql<{
+        readonly child_thread_id: string;
+        readonly subagent_id: string;
+        readonly completed_at: string | null;
+        readonly completion_delivery_state: ChildTaskResult["delivery"];
+      }>`SELECT child_thread_id, subagent_id, completed_at, completion_delivery_state
+        FROM orchestration_v2_projection_subagents
+        WHERE thread_id = ${threadId} AND origin = 'app_owned' AND child_thread_id IS NOT NULL
+        ORDER BY completed_at DESC, rowid DESC`.pipe(
+        Effect.map((rows) => {
+          const results = new Map<ThreadId, ChildTaskResult | null>();
+          for (const row of rows) {
+            const childId = ThreadId.make(row.child_thread_id);
+            if (results.has(childId)) continue;
+            results.set(
+              childId,
+              row.completed_at === null
+                ? null
+                : {
+                    taskId: NodeId.make(row.subagent_id),
+                    delivery: row.completion_delivery_state,
+                  },
+            );
+          }
+          return results;
+        }),
+        Effect.mapError(controlReadError(threadId)),
+      );
     const listHiddenThreadIds: ProjectionStoreV2Shape["listHiddenThreadIds"] = () =>
       sql<{ readonly thread_id: string }>`SELECT thread_id
         FROM orchestration_v2_projection_threads
@@ -14433,6 +14472,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getSubagentCount: readOnReader(getSubagentCount),
       getRunCount: readOnReader(getRunCount),
       listAppOwnedChildThreadIds: readOnReader(listAppOwnedChildThreadIds),
+      listAppOwnedChildResults: readOnReader(listAppOwnedChildResults),
       findAppOwnedTaskThreadId: readOnReader(findAppOwnedTaskThreadId),
       listHiddenThreadIds: readOnReader(listHiddenThreadIds),
       listLiveNestedThreads: readOnReader(listLiveNestedThreads),

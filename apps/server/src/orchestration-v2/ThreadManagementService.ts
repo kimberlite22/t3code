@@ -535,6 +535,7 @@ export interface ThreadManagementServiceShape {
   >;
   readonly getThreadShell: Orchestrator.OrchestratorV2["Service"]["getThreadShell"];
   readonly listAppOwnedChildThreadIds: Orchestrator.OrchestratorV2["Service"]["listAppOwnedChildThreadIds"];
+  readonly listAppOwnedChildResults: Orchestrator.OrchestratorV2["Service"]["listAppOwnedChildResults"];
   readonly findAppOwnedTaskThreadId: Orchestrator.OrchestratorV2["Service"]["findAppOwnedTaskThreadId"];
   /** Threads the user hid from agents. */
   readonly listHiddenThreadIds: Orchestrator.OrchestratorV2["Service"]["listHiddenThreadIds"];
@@ -2478,6 +2479,13 @@ const make = Effect.gen(function* () {
       function (threadId) {
         return ensureProjectionTranscript(threadId).pipe(
           Effect.andThen(orchestrator.listAppOwnedChildThreadIds(threadId)),
+        );
+      },
+    ),
+    listAppOwnedChildResults: Effect.fn("ThreadManagementService.listAppOwnedChildResults")(
+      function (threadId) {
+        return ensureProjectionTranscript(threadId).pipe(
+          Effect.andThen(orchestrator.listAppOwnedChildResults(threadId)),
         );
       },
     ),

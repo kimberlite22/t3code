@@ -5852,6 +5852,7 @@ describe("OrchestratorMcpService thread stop", () => {
             [childThreadId],
           );
           assert.equal(direct.total, 1);
+          assert.isNull(direct.threads[0]?.latestResult);
           assert.isNull(direct.nextCursor);
           const unrelated = yield* service.listThreads(scopeOf(otherThreadId), {
             delegatesOnly: true,
@@ -5917,6 +5918,15 @@ describe("OrchestratorMcpService thread stop", () => {
           );
           assert.equal(childAfter.runs.find((run) => run.id === sent.runId)?.status, "cancelled");
           assert.isFalse(Orchestrator.threadHasUnfinishedWork(childAfter));
+          const finished = yield* service.listThreads(owner, { delegatesOnly: true });
+          const result = finished.threads[0]?.latestResult;
+          assert.isOk(result);
+          const recorded = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(
+            (entry) => entry.id === result.taskId,
+          );
+          assert.equal(result.delivery, recorded?.completionDelivery?.state ?? null);
+          const again = yield* service.listThreads(owner, { delegatesOnly: true });
+          assert.deepEqual(again.threads[0]?.latestResult, finished.threads[0]?.latestResult);
         }).pipe(Effect.provide(layerTest));
       }),
   );

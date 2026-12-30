@@ -41,6 +41,7 @@ import {
   ThreadGroup,
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
+  OrchestrationV2DelegatedCompletionTaskDeliveryState,
   OrchestrationV2DelegatedFrom,
   OrchestrationV2DelegatedTaskUsage,
   OrchestrationV2UsageLimits,
@@ -474,6 +475,15 @@ export const OrchestratorMcpThreadBackgroundTask = Schema.Struct({
 export type OrchestratorMcpThreadBackgroundTask = typeof OrchestratorMcpThreadBackgroundTask.Type;
 
 export const OrchestratorMcpThreadListItem = Schema.Struct({
+  /** Direct delegates only. Null until a task finishes. Older results may lack delivery records. */
+  latestResult: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        taskId: NodeId,
+        delivery: Schema.NullOr(OrchestrationV2DelegatedCompletionTaskDeliveryState),
+      }),
+    ),
+  ),
   threadId: ThreadId,
   projectId: ProjectId,
   title: Schema.String,
@@ -526,7 +536,14 @@ export const OrchestratorMcpThreadListResult = Schema.Struct({
 export type OrchestratorMcpThreadListResult = typeof OrchestratorMcpThreadListResult.Type;
 
 const CompactThreadListItem = OrchestratorMcpThreadListItem.mapFields(
-  ({ threadId, title, link, status, updatedAt }) => ({ threadId, title, link, status, updatedAt }),
+  ({ threadId, title, link, status, updatedAt, latestResult }) => ({
+    threadId,
+    title,
+    link,
+    status,
+    updatedAt,
+    latestResult,
+  }),
 );
 export const OrchestratorMcpThreadListResponse = Schema.Struct({
   ...OrchestratorMcpThreadListResult.fields,
