@@ -11,6 +11,7 @@ import * as CliError from "effect/cli/CliError";
 import { awaitServiceLauncherStop } from "../cloud/serviceLauncherClient.ts";
 import * as ServerConfig from "../config.ts";
 import { stopOnLauncherLoss } from "../launcherWatch.ts";
+import { noteServerStopReason } from "../serverLifecycleLog.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as AutomaticPort from "./automaticPort.ts";
 import {
@@ -62,7 +63,10 @@ const runServerCommand = Effect.fnUntraced(function* (
       config,
       runServer.pipe(Effect.provideService(ServerConfig.ServerConfig, config)),
     ),
-    awaitServiceLauncherStop().pipe(Effect.andThen(Effect.interrupt)),
+    awaitServiceLauncherStop().pipe(
+      Effect.tap(() => Effect.sync(() => noteServerStopReason("service_launcher_stop"))),
+      Effect.andThen(Effect.interrupt),
+    ),
   );
   if (config.mode !== "desktop" || config.desktopBootstrapToken === undefined) return yield* run;
   return yield* stopOnLauncherLoss(run).pipe(
