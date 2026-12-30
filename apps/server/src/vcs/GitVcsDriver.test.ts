@@ -2390,7 +2390,7 @@ it.effect("copies a checkpoint only while a capture would record the same files"
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
-it.effect("prunes stale checkpoint scratch orphans and keeps recent or unrelated locks", () =>
+it.effect("prunes stale checkpoint locks and keeps indexes, keep links, and recent locks", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -2398,16 +2398,20 @@ it.effect("prunes stale checkpoint scratch orphans and keeps recent or unrelated
     const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-checkpoint-stale-lock-" });
     const { checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
     const gitDir = path.join(cwd, ".git");
-    const staleAt = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    const nowMs = 10 * 60 * 60 * 1_000;
+    const staleAt = new Date(nowMs - 2 * 60 * 60 * 1_000);
+    const freshAt = new Date(nowMs - 5 * 60 * 1_000);
+    yield* TestClock.setTime(nowMs);
     const staleLock = path.join(
       gitDir,
       "t3-checkpoint-index-3d641eb3-8ca4-4c3b-b7d2-7167451cb3d4.lock",
     );
-    const staleKeep = path.join(
+    // Live scratch indexes and `.keep` hard links intentionally keep old mtimes.
+    const oldScratchKeep = path.join(
       gitDir,
       "t3-checkpoint-index-5c62670a-927a-47d6-92c7-86a60da7e569.keep",
     );
-    const staleIndex = path.join(
+    const oldScratchIndex = path.join(
       gitDir,
       "t3-checkpoint-index-5c62670a-927a-47d6-92c7-86a60da7e569",
     );
@@ -2416,12 +2420,13 @@ it.effect("prunes stale checkpoint scratch orphans and keeps recent or unrelated
       "t3-checkpoint-index-76cf3806-85a5-43b4-9908-034eb462f23f.lock",
     );
     const realIndexLock = path.join(gitDir, "index.lock");
-    for (const file of [staleLock, staleKeep, staleIndex, freshLock, realIndexLock]) {
+    for (const file of [staleLock, oldScratchKeep, oldScratchIndex, freshLock, realIndexLock]) {
       yield* fileSystem.writeFileString(file, "");
     }
-    for (const file of [staleLock, staleKeep, staleIndex, realIndexLock]) {
+    for (const file of [staleLock, oldScratchKeep, oldScratchIndex, realIndexLock]) {
       yield* fileSystem.utimes(file, staleAt, staleAt);
     }
+    yield* fileSystem.utimes(freshLock, freshAt, freshAt);
 
     yield* driver.checkpoints.captureCheckpoint({
       cwd,
@@ -2429,8 +2434,8 @@ it.effect("prunes stale checkpoint scratch orphans and keeps recent or unrelated
     });
 
     assert.isFalse(yield* fileSystem.exists(staleLock));
-    assert.isFalse(yield* fileSystem.exists(staleKeep));
-    assert.isFalse(yield* fileSystem.exists(staleIndex));
+    assert.isTrue(yield* fileSystem.exists(oldScratchKeep));
+    assert.isTrue(yield* fileSystem.exists(oldScratchIndex));
     assert.isTrue(yield* fileSystem.exists(freshLock));
     assert.isTrue(yield* fileSystem.exists(realIndexLock));
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
