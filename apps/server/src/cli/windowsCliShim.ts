@@ -23,11 +23,8 @@ export const refreshPackagedWindowsCliShim = Effect.fn("cli.refreshPackagedWindo
   ) {
     // oxlint-disable-next-line t3code/no-global-process-runtime -- Detects packaged Electron runtime.
     const platform = overrides?.platform ?? process.platform;
-    // oxlint-disable-next-line t3code/no-global-process-runtime -- Detects packaged Electron runtime.
     const isElectron = overrides?.isElectron ?? process.versions.electron !== undefined;
-    // oxlint-disable-next-line t3code/no-global-process-runtime -- Reads current executable path.
     const executable = overrides?.executable ?? process.execPath;
-    // oxlint-disable-next-line t3code/no-global-process-runtime -- Reads packaged entry path.
     const entry = overrides?.entry ?? process.argv[1];
     if (
       platform !== "win32" ||
@@ -50,7 +47,6 @@ export const refreshPackagedWindowsCliShim = Effect.fn("cli.refreshPackagedWindo
     if (Option.getOrUndefined(existing) === content) return;
 
     yield* fs.makeDirectory(path.dirname(shimPath), { recursive: true });
-    // oxlint-disable-next-line t3code/no-global-process-runtime -- Names unique temp staging file.
     const staging = `${shimPath}.${process.pid}.${yield* Random.nextIntBetween(0, 0xffffff)}.tmp`;
     yield* fs.writeFileString(staging, content, { mode: 0o755 });
     yield* fs.rename(staging, shimPath);
