@@ -9,6 +9,7 @@ import type {
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import { isCompactionCommandMessage, withMessageSenderNote } from "@t3tools/contracts";
+import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 
 import * as Config from "effect/Config";
 
@@ -156,6 +157,9 @@ const isCompactionCommand = (message: OrchestrationV2HistoricalMessage): boolean
 
 // Delivery quotes the slash with a word joiner. A first word with a second slash is a path.
 const SKILL_INVOCATION = /^\s*[/$]\u2060?[a-z][^\s/]*(?:\s|$)/iu;
+const SKILL_MENTION_TEST = new RegExp(SKILL_MENTION_PATTERN.source, "u");
+const hasSkillInvocation = (text: string): boolean =>
+  SKILL_INVOCATION.test(text) || SKILL_MENTION_TEST.test(text.replaceAll("\u2060", ""));
 
 export function historicalMessage(
   item: OrchestrationV2TurnItem,
@@ -338,7 +342,7 @@ export function selectHistory(input: {
   // A skill the user picked keeps applying, and the next provider may not be able to pick it itself.
   tryAdd(
     messages.findLastIndex(
-      (message) => isInstruction(message) && SKILL_INVOCATION.test(message.text),
+      (message) => isInstruction(message) && hasSkillInvocation(message.text),
     ),
   );
   tryAdd(messages.findLastIndex((message) => !isTurn(message)));

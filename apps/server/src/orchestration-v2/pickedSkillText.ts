@@ -5,6 +5,7 @@ import {
   SKILL_MENTION_PATTERN,
   SKILL_TRAILING_BOUNDARY,
 } from "@t3tools/shared/composerInlineTokens";
+import { SCRIPT_PUNCTUATION } from "@t3tools/shared/markdownLinks";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -34,6 +35,12 @@ const GOAL_LEADING_SLASH_SKILL_PATTERN = new RegExp(
   "u",
 );
 
+/** Candidate mid-sentence `/skill` mentions; filtered against known skills before loading. */
+const SLASH_SKILL_CANDIDATE_PATTERN = new RegExp(
+  `(?:^|\\s|${SCRIPT_PUNCTUATION.source})[*~]*\\/([a-zA-Z0-9][a-zA-Z0-9_-]*(?::[a-zA-Z0-9_-]+)*)${SKILL_TRAILING_BOUNDARY}`,
+  "gu",
+);
+
 /** Services are optional so the orchestration core keeps running without providers in tests. */
 export const makePickedSkillText = Effect.gen(function* () {
   const fileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
@@ -57,12 +64,14 @@ export const makePickedSkillText = Effect.gen(function* () {
     const leadingSlash = inlineGoalSkills
       ? GOAL_LEADING_SLASH_SKILL_PATTERN.exec(input.text.trimStart())?.[1]
       : undefined;
-    const names = [
-      ...(leadingSlash === undefined ? [] : [leadingSlash]),
-      ...[...input.text.matchAll(SKILL_MENTION_PATTERN)].flatMap((match) => match[2] ?? []),
-    ];
+    const dollarNames = [...input.text.matchAll(SKILL_MENTION_PATTERN)].flatMap(
+      (match) => match[2] ?? [],
+    );
+    const slashCandidates = [...input.text.matchAll(SLASH_SKILL_CANDIDATE_PATTERN)].flatMap(
+      (match) => match[1] ?? [],
+    );
     if (
-      names.length === 0 ||
+      (leadingSlash === undefined && dollarNames.length === 0 && slashCandidates.length === 0) ||
       cwd === null ||
       Option.isNone(registry) ||
       Option.isNone(fileSystem)
@@ -76,9 +85,17 @@ export const makePickedSkillText = Effect.gen(function* () {
       provider?.skills ??
       []
     ).filter((skill) => skill.shared === undefined);
-    const lastOwn = names.findLast((name) => own.some((skill) => skill.name === name));
     // Not read from the snapshot: a starting session may publish its own list at any moment.
     const shared = Option.isNone(sharedSkills) ? [] : yield* sharedSkills.value.list(cwd);
+    const knownNames = new Set([...own, ...shared].map((skill) => skill.name));
+    const names = [
+      ...(leadingSlash === undefined ? [] : [leadingSlash]),
+      ...dollarNames,
+      ...slashCandidates.filter((name) => knownNames.has(name)),
+    ];
+    if (names.length === 0) return "";
+    const explicitDollarNames = new Set(dollarNames);
+    const lastOwn = dollarNames.findLast((name) => own.some((skill) => skill.name === name));
     const disabled = Option.isNone(sessions)
       ? []
       : ((yield* sessions.value.read(input.threadId))?.tools?.disabledSkills ?? []);
@@ -87,6 +104,7 @@ export const makePickedSkillText = Effect.gen(function* () {
       const skill = matches[0] ?? shared.find((candidate) => candidate.name === name);
       const loaded =
         !inlineGoalSkills &&
+        explicitDollarNames.has(name) &&
         matches.length === 1 &&
         LOADS_OWN_SKILLS.has(provider?.driver ?? "") &&
         (provider?.driver !== "claudeAgent" || name === lastOwn);
