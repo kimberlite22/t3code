@@ -80,6 +80,7 @@ const vpBin = NodePath.join(
   worktree,
   "node_modules",
   ".bin",
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- Runs before `vp i`, so no Effect runtime or HostProcess exists.
   process.platform === "win32" ? "vp.cmd" : "vp",
 );
 if (!NodeFS.existsSync(vpBin)) {
