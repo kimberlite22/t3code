@@ -237,16 +237,21 @@ const make = Effect.gen(function* () {
           if (landed.linkOrigin?.sessionId !== input.linkOrigin?.sessionId) {
             return yield* new ThreadImportOtherLinkError({ threadId });
           }
-          // Older peers ignore T3-Source-Hidden and import visibly; hide once on retry.
+          // Older peers ignore T3-Source-Hidden and import visibly; hide only if never set here.
           if (input.hiddenFromAgents === true && landed.hiddenFromAgents !== true) {
-            yield* threads
-              .dispatch({
-                type: "thread.agent-visibility.set",
-                commandId: CommandId.make(`command:thread-import:${threadId}:hide`),
-                threadId,
-                hidden: true,
-              })
+            const { thread } = yield* threads
+              .getThreadRecords(threadId, [])
               .pipe(Effect.mapError((cause) => new ThreadImportWriteError({ threadId, cause })));
+            if (thread.hiddenFromAgents === undefined) {
+              yield* threads
+                .dispatch({
+                  type: "thread.agent-visibility.set",
+                  commandId: CommandId.make(`command:thread-import:${threadId}:hide`),
+                  threadId,
+                  hidden: true,
+                })
+                .pipe(Effect.mapError((cause) => new ThreadImportWriteError({ threadId, cause })));
+            }
           }
         }
         if (workspace?.commit !== undefined) {

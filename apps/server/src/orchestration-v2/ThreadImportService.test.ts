@@ -233,6 +233,55 @@ it.effect("a retried import carrying hiddenFromAgents hides a thread that landed
         false,
       );
       assert.isFalse((yield* projections.listHiddenThreadIds()).has(first.threadId));
+
+      // An initial hidden import (no :hide receipt) that the user unhides stays visible on retry.
+      const hiddenFirstRequest = {
+        ...request,
+        source: { ...source, handoffId: "handoff-hidden-then-unhidden" },
+        hiddenFromAgents: true,
+      };
+      const hiddenFirst = yield* imports.importThread(hiddenFirstRequest);
+      assert.strictEqual(
+        (yield* projections.getThreadProjection(hiddenFirst.threadId)).thread.hiddenFromAgents,
+        true,
+      );
+      yield* threads.dispatch({
+        type: "thread.agent-visibility.set",
+        commandId: CommandId.make("command:user-unhide-hidden-first"),
+        threadId: hiddenFirst.threadId,
+        hidden: false,
+      });
+      yield* imports.importThread(hiddenFirstRequest);
+      assert.strictEqual(
+        (yield* projections.getThreadProjection(hiddenFirst.threadId)).thread.hiddenFromAgents,
+        false,
+      );
+      assert.isFalse((yield* projections.listHiddenThreadIds()).has(hiddenFirst.threadId));
+
+      // A visibly landed import that the user hides and then unhides stays visible on retry.
+      const toggledRequest = {
+        ...request,
+        source: { ...source, handoffId: "handoff-visible-toggled" },
+      };
+      const toggled = yield* imports.importThread(toggledRequest);
+      yield* threads.dispatch({
+        type: "thread.agent-visibility.set",
+        commandId: CommandId.make("command:user-hide-toggled"),
+        threadId: toggled.threadId,
+        hidden: true,
+      });
+      yield* threads.dispatch({
+        type: "thread.agent-visibility.set",
+        commandId: CommandId.make("command:user-unhide-toggled"),
+        threadId: toggled.threadId,
+        hidden: false,
+      });
+      yield* imports.importThread({ ...toggledRequest, hiddenFromAgents: true });
+      assert.strictEqual(
+        (yield* projections.getThreadProjection(toggled.threadId)).thread.hiddenFromAgents,
+        false,
+      );
+      assert.isFalse((yield* projections.listHiddenThreadIds()).has(toggled.threadId));
     }).pipe(Effect.provide(layerFor(dispatched)));
   }),
 );

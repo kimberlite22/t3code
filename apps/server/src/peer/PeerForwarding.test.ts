@@ -1037,6 +1037,12 @@ it.effect("carries T3-Source-Hidden only when a hidden thread forwards t3_thread
   Effect.scoped(
     Effect.gen(function* () {
       const { a, b, seen } = yield* setupLinked("auto");
+      // Open the PeerMcpClient session first so notifications/initialized precedes the header check.
+      const warmup = yield* a.call("thread:laptop-full", "t3_thread_list", {
+        environmentId: box.environmentId,
+        projectId: boxProject,
+      });
+      expect(warmup.isError).toBe(false);
       yield* Ref.set(b.sourceHiddenHeaders, []);
       const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
 
