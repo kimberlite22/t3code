@@ -75,6 +75,25 @@ if (installStatus !== 0 || cancelSignal) {
   process.exit(installStatus || 1);
 }
 
+// `vp i` can exit 0 without populating `node_modules/.bin/vp`; fail loudly instead of writing setup-done.
+const vpBin = NodePath.join(
+  worktree,
+  "node_modules",
+  ".bin",
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- Runs before `vp i`, so no Effect runtime or HostProcess exists.
+  process.platform === "win32" ? "vp.cmd" : "vp",
+);
+if (!NodeFS.existsSync(vpBin)) {
+  failureDetail = [
+    `vp i exited 0, but ${vpBin} is missing.`,
+    "Try running `pnpm install --frozen-lockfile` in this worktree.",
+    installOutput.trimEnd().split("\n").slice(-30).join("\n"),
+  ]
+    .filter(Boolean)
+    .join("\n");
+  process.exit(1);
+}
+
 // pnpm cannot clone or hardlink across filesystems, so a store on another
 // device silently turns every worktree install into a full copy.
 const storeDir: unknown = JSON.parse(
