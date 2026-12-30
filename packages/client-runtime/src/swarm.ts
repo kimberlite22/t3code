@@ -357,15 +357,6 @@ export function swarmMentions(text: string): ReadonlyArray<{
   }));
 }
 
-/** The members a draft names with `@`, among `members`. */
-export function swarmDraftMentions(
-  text: string,
-  members: ReadonlyArray<string>,
-): ReadonlyArray<string> {
-  const named = new Set(swarmMentions(text).map((mention) => mention.name));
-  return named.has(SWARM_EVERYONE) ? members : members.filter((name) => named.has(name));
-}
-
 export const isValidSwarmAgentName: (name: string) => boolean = Schema.is(SwarmAgentName);
 
 /** Turns typed text into an agent name. The result can still be empty or reserved. */
