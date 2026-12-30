@@ -1,9 +1,11 @@
 import * as NodeBuffer from "node:buffer";
 
 import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -11,6 +13,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import { ChildProcessSpawner } from "effect/process";
 
@@ -639,6 +642,9 @@ const FLAGGED_INDEX_ENTRIES_MAX_BYTES = 1024 * 1024;
 const CHECKPOINT_RECOVERY_MAX_CANDIDATES = 64;
 const CHECKPOINT_RECOVERY_TIMEOUT = "5 seconds";
 const CHECKPOINT_PREPARATION_TIMEOUT_MS = 5 * 60_000;
+const STALE_TEMP_INDEX_LOCK_NAME =
+  /^t3-checkpoint-index-([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\.lock$/i;
+const STALE_TEMP_INDEX_LOCK_MAX_AGE_MS = 60 * 60 * 1000;
 const GIT_CHECK_IGNORE_MAX_STDIN_BYTES = 256 * 1024;
 // Reflog subjects that only point a ref at an existing commit. Anything else counts as creating
 // one, so an unknown subject keeps its commit attributed.
@@ -1310,6 +1316,48 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
   };
 
   const captureIndexes = CheckpointCaptureIndex.make(execute, fileSystem, path);
+  const activeTempIndexIds = new Set<string>();
+  const prunedTempIndexLockCommonDirs = new Set<string>();
+  // Only prune `.lock` files: live scratch indexes and `.keep` hard links intentionally carry old
+  // mtimes (from the user's index or a renamed kept index), whereas Git creates locks fresh.
+  const pruneStaleTempIndexLocks = Effect.fn("GitVcsDriver.checkpoints.pruneStaleTempIndexLocks")(
+    function* (gitCommonDir: string) {
+      if (prunedTempIndexLockCommonDirs.has(gitCommonDir)) return;
+      prunedTempIndexLockCommonDirs.add(gitCommonDir);
+      const entries = yield* fileSystem.readDirectory(gitCommonDir);
+      const cutoffMs = (yield* Clock.currentTimeMillis) - STALE_TEMP_INDEX_LOCK_MAX_AGE_MS;
+      yield* Effect.forEach(
+        entries,
+        (entry) => {
+          const match = STALE_TEMP_INDEX_LOCK_NAME.exec(entry);
+          const id = match?.[1]?.toLowerCase();
+          if (id === undefined || activeTempIndexIds.has(id)) return Effect.void;
+          const filePath = path.join(gitCommonDir, entry);
+          return fileSystem.stat(filePath).pipe(
+            Effect.flatMap((info) => {
+              if (info.type !== "File") return Effect.void;
+              const modifiedMs = Option.match(info.mtime, {
+                onNone: () => Number.POSITIVE_INFINITY,
+                onSome: (date) => date.getTime(),
+              });
+              if (modifiedMs >= cutoffMs) return Effect.void;
+              return fileSystem.remove(filePath, { force: true });
+            }),
+            Effect.catch((cause) =>
+              cause.reason._tag === "NotFound"
+                ? Effect.void
+                : Effect.logWarning("Could not remove stale checkpoint scratch index lock", {
+                    entry,
+                    reason: cause.reason._tag,
+                  }),
+            ),
+          );
+        },
+        { discard: true },
+      );
+    },
+    (effect) => Effect.ignore(effect),
+  );
 
   // Index files known to hold no assume-unchanged or skip-worktree entry, by the checksum Git
   // writes at the end of the index over its whole content, flags included. A stat can match a
@@ -1691,7 +1739,20 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           preparing || head === undefined ? Effect.succeed([]) : readHeadMoves(input.cwd),
           { startImmediately: true },
         ));
-      const indexId = yield* random.uuidV4();
+      yield* pruneStaleTempIndexLocks(gitCommonDir);
+      const indexId = yield* Effect.acquireRelease(
+        random.uuidV4().pipe(
+          Effect.tap((id) =>
+            Effect.sync(() => {
+              activeTempIndexIds.add(id.toLowerCase());
+            }),
+          ),
+        ),
+        (id) =>
+          Effect.sync(() => {
+            activeTempIndexIds.delete(id.toLowerCase());
+          }),
+      );
       const tempIndexPath = path.join(gitCommonDir, `t3-checkpoint-index-${indexId}`);
       // VcsProcess clears inherited object selectors, so every other command uses this store.
       const sharedObjects = path.join(gitCommonDir, "objects");
@@ -1807,7 +1868,22 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       const keptIndexPath = `${tempIndexPath}.keep`;
       const cleanupTempIndex = Effect.forEach(
         [tempIndexPath, `${tempIndexPath}.lock`, keptIndexPath],
-        (indexFile) => fileSystem.remove(indexFile, { force: true }).pipe(Effect.ignore),
+        (indexFile) =>
+          fileSystem.remove(indexFile, { force: true }).pipe(
+            Effect.retry({
+              times: 4,
+              while: (cause) => cause.reason._tag !== "NotFound",
+              schedule: Schedule.spaced(Duration.millis(100)),
+            }),
+            Effect.catch((cause) =>
+              cause.reason._tag === "NotFound"
+                ? Effect.void
+                : Effect.logWarning("Could not remove checkpoint scratch index", {
+                    entry: path.basename(indexFile),
+                    reason: cause.reason._tag,
+                  }),
+            ),
+          ),
         { discard: true },
       );
 
