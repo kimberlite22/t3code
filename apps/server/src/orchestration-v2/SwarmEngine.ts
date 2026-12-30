@@ -1039,7 +1039,13 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
     if (!stopped) return;
     let note = `${name} was stopped.`;
     const worktreePath = stopped.peer.worktreePath;
-    if (stopped.peer.workspaceMode === "worktree" && worktreePath && !stopped.row.worktree_removed) {
+    const retained = (reason: string) =>
+      `${name} was stopped. Worktree retained (${reason}): ${worktreePath}.`;
+    if (
+      stopped.peer.workspaceMode === "worktree" &&
+      worktreePath &&
+      !stopped.row.worktree_removed
+    ) {
       const isShared = () =>
         lock(id)(
           members(id).pipe(
@@ -1054,27 +1060,29 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
           ),
         );
       if (yield* isShared()) {
-        note = `${name} was stopped. Worktree retained (shared with another peer): ${worktreePath}.`;
+        note = retained("shared with another peer");
       } else {
         const check = yield* host.inspect(s, stopped.peer).pipe(Effect.result);
         if (check._tag === "Failure") {
-          note = `${name} was stopped. Worktree retained (inspect failed: ${check.failure.message}): ${worktreePath}.`;
+          note = retained(`inspect failed: ${check.failure.message}`);
         } else if (check.success.working || check.success.dirty || check.success.unmerged) {
           const reasons = [
             ...(check.success.working ? ["working"] : []),
             ...(check.success.dirty ? ["dirty"] : []),
             ...(check.success.unmerged ? ["unmerged"] : []),
           ].join(", ");
-          note = `${name} was stopped. Worktree retained (${reasons}): ${worktreePath}.`;
+          note = retained(reasons);
         } else if (yield* isShared()) {
-          note = `${name} was stopped. Worktree retained (shared with another peer): ${worktreePath}.`;
+          note = retained("shared with another peer");
         } else {
           const remove = host.remove(s, stopped.peer, false);
-          const removed = yield* (
-            check.success.worktreePath === null ? remove.pipe(Effect.ignore({ log: "Debug" })) : remove
-          ).pipe(Effect.result);
+          const attempt =
+            check.success.worktreePath === null
+              ? remove.pipe(Effect.ignore({ log: "Debug" }))
+              : remove;
+          const removed = yield* attempt.pipe(Effect.result);
           if (removed._tag === "Failure") {
-            note = `${name} was stopped. Worktree retained (remove failed: ${removed.failure.message}): ${worktreePath}.`;
+            note = retained(`remove failed: ${removed.failure.message}`);
           } else {
             yield* lock(id)(
               Effect.gen(function* () {
