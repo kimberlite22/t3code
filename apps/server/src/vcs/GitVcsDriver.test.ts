@@ -2398,10 +2398,10 @@ it.effect("prunes stale checkpoint locks and keeps indexes, keep links, and rece
     const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-checkpoint-stale-lock-" });
     const { checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
     const gitDir = path.join(cwd, ".git");
-    const nowMs = 10 * 60 * 60 * 1_000;
-    const staleAt = new Date(nowMs - 2 * 60 * 60 * 1_000);
-    const freshAt = new Date(nowMs - 5 * 60 * 1_000);
-    yield* TestClock.setTime(nowMs);
+    const nowSec = 10 * 60 * 60;
+    const staleAt = nowSec - 2 * 60 * 60;
+    const freshAt = nowSec - 5 * 60;
+    yield* TestClock.setTime(nowSec * 1_000);
     const staleLock = path.join(
       gitDir,
       "t3-checkpoint-index-3d641eb3-8ca4-4c3b-b7d2-7167451cb3d4.lock",
