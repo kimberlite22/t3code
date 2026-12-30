@@ -2487,26 +2487,51 @@ const make = Effect.gen(function* () {
       ? [...runsNeedingText, ...reportRuns, taskResultRun]
       : [...runsNeedingText, ...reportRuns];
     const resultRunIds = [...new Set(resultRuns.map((run) => run.id))];
-    const needsTurnItems = runsNeedingText.length > 0;
-    const resultRecords =
-      resultRunIds.length === 0
-        ? { messages: [], turnItems: [] }
-        : yield* threadManagement
-            .getThreadRecords(
-              task.childThreadId,
-              needsTurnItems ? ["messages", "turnItems"] : ["messages"],
-              {
-                messageRoles: ["assistant"],
-                messageRunIds: resultRunIds,
-                ...(needsTurnItems
-                  ? {
-                      turnItemRunIds: resultRunIds,
-                      turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
-                    }
-                  : {}),
-              },
-            )
-            .pipe(Effect.mapError(threadManagementFailure));
+    const resultRecords = yield* Effect.gen(function* () {
+      const emptyMessages: OrchestrationV2ThreadProjection["messages"] = [];
+      const emptyTurnItems: ReadonlyArray<OrchestrationV2TurnItem> = [];
+      if (resultRunIds.length === 0) {
+        return { messages: emptyMessages, turnItems: emptyTurnItems };
+      }
+      if (runsNeedingText.length > 0) {
+        return yield* threadManagement
+          .getThreadRecords(task.childThreadId, ["messages", "turnItems"], {
+            messageRoles: ["assistant"],
+            messageRunIds: resultRunIds,
+            turnItemRunIds: resultRunIds,
+            turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
+          })
+          .pipe(Effect.mapError(threadManagementFailure));
+      }
+      const messageRecords = yield* threadManagement
+        .getThreadRecords(task.childThreadId, ["messages"], {
+          messageRoles: ["assistant"],
+          messageRunIds: resultRunIds,
+        })
+        .pipe(Effect.mapError(threadManagementFailure));
+      const nonEmptyAssistantCount = messageRecords.messages.filter(
+        (message) =>
+          message.role === "assistant" &&
+          message.runId !== null &&
+          resultRunIds.includes(message.runId) &&
+          message.text.trim().length > 0,
+      ).length;
+      // Skip turnItems for stored single-message results unless a failure item can split them.
+      const needsEarlierTurnItems =
+        includeEarlierMessages &&
+        (nonEmptyAssistantCount > 1 ||
+          (taskResultRun?.status === "failed" && nonEmptyAssistantCount > 0));
+      if (!needsEarlierTurnItems) {
+        return { messages: messageRecords.messages, turnItems: emptyTurnItems };
+      }
+      const turnItemRecords = yield* threadManagement
+        .getThreadRecords(task.childThreadId, ["turnItems"], {
+          turnItemRunIds: resultRunIds,
+          turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
+        })
+        .pipe(Effect.mapError(threadManagementFailure));
+      return { messages: messageRecords.messages, turnItems: turnItemRecords.turnItems };
+    });
     const resultProjection = {
       providerTurns: childControls.providerTurns,
       messages: [...childControls.messages, ...resultRecords.messages],
