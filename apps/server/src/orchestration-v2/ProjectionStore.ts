@@ -20,6 +20,7 @@ import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2Pe
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import { truncatedCommandNotificationPrefix } from "@t3tools/shared/toolActivity";
 import type {
+  OrchestrationV2BackgroundWorkReceiver,
   OrchestrationV2ThreadLinkMetadata,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -1387,26 +1388,30 @@ function attributePendingBackgroundTasks(
             ? [{ ownerRunId: prior.runId, receiverRunId }]
             : [],
         );
-  let backgroundWorkReceivers = next.backgroundWorkReceivers;
+  // The projection owns backgroundWorkReceivers; ignore any stale copy an adapter re-sends.
+  let backgroundWorkReceivers: ReadonlyArray<OrchestrationV2BackgroundWorkReceiver> | undefined =
+    priorReceivers.length > 0 ? priorReceivers : undefined;
   if (addedReceivers.length > 0) {
     const byOwner = new Map<RunId, RunId>();
     for (const link of priorReceivers) byOwner.set(link.ownerRunId, link.receiverRunId);
-    for (const link of next.backgroundWorkReceivers ?? []) {
-      byOwner.set(link.ownerRunId, link.receiverRunId);
-    }
     for (const link of addedReceivers) byOwner.set(link.ownerRunId, link.receiverRunId);
     backgroundWorkReceivers = [...byOwner].map(([ownerRunId, receiverRunId]) => ({
       ownerRunId,
       receiverRunId,
     }));
-  } else if (backgroundWorkReceivers === undefined && priorReceivers.length > 0) {
-    backgroundWorkReceivers = priorReceivers;
   }
   const needsStamps = pendingBackgroundTasksNeedStamps(tasks);
-  if (!needsStamps && backgroundWorkReceivers === next.backgroundWorkReceivers) return next;
+  if (
+    !needsStamps &&
+    addedReceivers.length === 0 &&
+    next.backgroundWorkReceivers === backgroundWorkReceivers
+  ) {
+    return next;
+  }
+  const { backgroundWorkReceivers: _ignoredReceivers, ...withoutReceivers } = next;
   const known = new Map(priorTasks.map((task) => [task.taskId, task]));
   return {
-    ...next,
+    ...withoutReceivers,
     ...(needsStamps
       ? {
           pendingBackgroundTasks: tasks.map((task) => {
@@ -3638,20 +3643,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               break;
             }
             case "provider-thread.updated": {
-              const existingRows =
-                pendingBackgroundTasksNeedStamps(event.payload.pendingBackgroundTasks ?? []) ||
-                event.runId !== undefined ||
-                event.payload.backgroundWorkReceivers === undefined
-                  ? yield* readProjectionRow(
-                    writes,
-                    sql<PayloadRow>`
+              const existingRows = yield* readProjectionRow(
+                writes,
+                sql<PayloadRow>`
                     SELECT payload_json
                     FROM orchestration_v2_projection_provider_threads
                     WHERE provider_thread_id = ${event.payload.id}
                     LIMIT 1
                   `,
-                  )
-                : [];
+              );
               const existing = existingRows[0];
               const payloadJson = yield* encodeProviderThreadPayload(
                 attributePendingBackgroundTasks(

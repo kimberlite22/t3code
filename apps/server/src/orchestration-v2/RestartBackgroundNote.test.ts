@@ -19,6 +19,8 @@ import {
   cancelledTurnItemWork,
   delegatedDeliveryFailedBeforePrompt,
   delegatedDeliveryStartRetry,
+  delegatedTaskEffectiveRuns,
+  delegatedTaskResultRun,
   isRestartNoteContinuation,
   pendingRestartCancelledBackgroundWork,
   pendingStoppedDelegatedTasks,
@@ -504,4 +506,39 @@ it("computes per-task bounded backoff for delegated completion wakes that fail b
     }),
     { retryTaskIds: new Set([taskB, taskC]), delayMs: 30_000 },
   );
+});
+
+it("follows the receiver follow-up's later runs and orders results by completion time", () => {
+  const taskA = NodeId.make("node:task:a");
+  const taskB = NodeId.make("node:task:b");
+  const makeRun = (
+    id: string,
+    ordinal: number,
+    delegatedTaskId: NodeId,
+    completedAt: string,
+  ): OrchestrationV2Run =>
+    ({
+      id: RunId.make(id),
+      ordinal,
+      status: "completed",
+      delegatedTaskId,
+      startedAt: DateTime.makeUnsafe("2026-12-30T05:00:00Z"),
+      completedAt: DateTime.makeUnsafe(completedAt),
+    }) as OrchestrationV2Run;
+  const r17 = makeRun("run:17", 17, taskA, "2026-12-30T05:01:00Z");
+  const r19 = makeRun("run:19", 19, taskB, "2026-12-30T05:03:00Z");
+  const r20 = makeRun("run:20", 20, taskB, "2026-12-30T05:02:00Z");
+  const r21 = makeRun("run:21", 21, taskB, "2026-12-30T05:04:00Z");
+  const effective = delegatedTaskEffectiveRuns([r17], {
+    runs: [r17, r19, r20, r21],
+    providerThreads: [
+      { backgroundWorkReceivers: [{ ownerRunId: r17.id, receiverRunId: r19.id }] },
+    ],
+  });
+  assert.deepEqual(
+    effective.map((run) => run.id),
+    [r17.id, r19.id, r21.id],
+  );
+  assert.equal(delegatedTaskResultRun([r19, r20])?.id, r19.id);
+  assert.equal(delegatedTaskResultRun(effective)?.id, r21.id);
 });

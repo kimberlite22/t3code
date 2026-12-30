@@ -20861,13 +20861,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const followUpRun = child.runs
           .filter((run) => run.delegatedTaskId === input.taskId)
           .toSorted((a, b) => b.ordinal - a.ordinal)[0];
+        const effectiveFollowUpRuns =
+          followUpRun === undefined
+            ? []
+            : delegatedTaskEffectiveRuns(delegatedTaskRuns(child, input.taskId), child);
+        const followUpResultRun = delegatedTaskResultRun(effectiveFollowUpRuns);
         const unsettled =
           followUpRun === undefined
             ? child.thread.forkedFrom?.type === "node" &&
               child.thread.forkedFrom.nodeId === input.taskId &&
               progressAfterTurn(child).state !== "result_available"
-            : delegatedTaskTerminalStatus(runOutcome(followUpRun)) === null ||
-              delegatedTaskAwaitsWork(delegatedTaskRuns(child, input.taskId), child);
+            : followUpResultRun === undefined ||
+              delegatedTaskTerminalStatus(runOutcome(followUpResultRun)) === null ||
+              delegatedTaskAwaitsWork(effectiveFollowUpRuns, child);
         yield* threadDispatch.withLock(
           command.threadId,
           Effect.gen(function* () {

@@ -923,6 +923,12 @@ export const ProviderEvents = {
   backgroundTasks: (
     threadId: ThreadId,
     tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
+    options?: {
+      readonly backgroundWorkReceivers?: ReadonlyArray<{
+        readonly ownerRunId: OrchestrationV2Run["id"];
+        readonly receiverRunId: OrchestrationV2Run["id"];
+      }>;
+    },
   ) =>
     builder(
       threadId,
@@ -941,7 +947,14 @@ export const ProviderEvents = {
             {
               type: "provider_thread.updated",
               driver: turn.driver,
-              providerThread: { ...providerThread, pendingBackgroundTasks: tasks, updatedAt: now },
+              providerThread: {
+                ...providerThread,
+                pendingBackgroundTasks: tasks,
+                ...(options?.backgroundWorkReceivers === undefined
+                  ? {}
+                  : { backgroundWorkReceivers: options.backgroundWorkReceivers }),
+                updatedAt: now,
+              },
               pendingBackgroundWork: tasks.length > 0,
             },
           ],

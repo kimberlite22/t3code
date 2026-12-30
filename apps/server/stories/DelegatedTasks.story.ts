@@ -630,7 +630,7 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
   );
 
   it.effect(
-    "settles a held follow-up from the later run that received its awaited background work",
+    "settles a held follow-up from the final run of the task that received its background work",
     () => {
       const parent = Thread.ref("bg-recv-parent");
       const child = Thread.ref("bg-recv-child");
@@ -659,7 +659,17 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
 
         Story.when(Thread.send(child, "collect bg-a result")),
         Story.turnStarts(child, /collect bg-a result/),
-        Story.emit(Provider.backgroundTasks(child, [])),
+        // bg-a leaves mid-turn during B, then B starts bg-b and re-sends a stale empty link list.
+        Story.emit(
+          Provider.backgroundTasks(child, [{ taskId: "bg-b", kind: "command", awaited: true }]),
+        ),
+        Story.emit(
+          Provider.backgroundTasks(child, [{ taskId: "bg-b", kind: "command", awaited: true }], {
+            backgroundWorkReceivers: [],
+          }),
+        ),
+        Story.emit(Provider.assistantMessage(child, "Waiting for bg-b")),
+        Story.emit(Provider.turnCompleted(child)),
         Story.projection(parent, (p) => {
           const taskA = p.subagents.find((s) => s.prompt.includes("start awaited build"));
           const taskB = p.subagents.find((s) => s.prompt.includes("collect bg-a result"));
@@ -668,18 +678,25 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
           assert.isNull(taskA.result);
           assert.isNull(taskB.result);
         }),
-        Story.emit(Provider.assistantMessage(child, "BG_A_FINISHED_OK")),
+
+        Story.when(Thread.send(child, "finish bg-b")),
+        Story.turnStarts(child, /finish bg-b/),
+        Story.emit(Provider.backgroundTasks(child, [], { backgroundWorkReceivers: [] })),
+        Story.emit(Provider.assistantMessage(child, "FINAL_REPORT_OK")),
         Story.emit(Provider.turnCompleted(child)),
 
-        Story.turnStarts(parent, /BG_A_FINISHED_OK/),
+        Story.turnStarts(parent, /FINAL_REPORT_OK/),
         Story.emit(Provider.turnCompleted(parent)),
         Story.projection(parent, (p) => {
           const taskA = p.subagents.find((s) => s.prompt.includes("start awaited build"));
           const taskB = p.subagents.find((s) => s.prompt.includes("collect bg-a result"));
+          const taskC = p.subagents.find((s) => s.prompt.includes("finish bg-b"));
           assert.isDefined(taskA);
           assert.isDefined(taskB);
-          assert.equal(taskA.result, "BG_A_FINISHED_OK");
-          assert.equal(taskB.result, "BG_A_FINISHED_OK");
+          assert.isDefined(taskC);
+          assert.equal(taskA.result, "FINAL_REPORT_OK");
+          assert.equal(taskB.result, "FINAL_REPORT_OK");
+          assert.equal(taskC.result, "FINAL_REPORT_OK");
         }),
       );
     },

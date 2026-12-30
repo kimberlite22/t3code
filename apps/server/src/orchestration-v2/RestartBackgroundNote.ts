@@ -468,15 +468,31 @@ export function delegatedTaskEffectiveRuns(
     }
   }
   if (receiversByOwner.size === 0) return taskRuns;
+  const runById = new Map<string, OrchestrationV2Run>(child.runs.map((run) => [run.id, run]));
   const owned = new Set<string>(taskRuns.map((run) => run.id));
   const queue = [...owned];
+  const include = (runId: string) => {
+    if (owned.has(runId)) return;
+    owned.add(runId);
+    queue.push(runId);
+  };
   while (queue.length > 0) {
     const ownerId = queue.shift();
     if (ownerId === undefined) continue;
     for (const receiverId of receiversByOwner.get(ownerId) ?? []) {
-      if (owned.has(receiverId)) continue;
-      owned.add(receiverId);
-      queue.push(receiverId);
+      include(receiverId);
+      const receiverRun = runById.get(receiverId);
+      if (receiverRun?.delegatedTaskId === undefined) continue;
+      // Follow the receiving follow-up's later runs so a receiver that also ends waiting
+      // keeps the original held task waiting for that follow-up's final run.
+      for (const other of child.runs) {
+        if (
+          other.delegatedTaskId === receiverRun.delegatedTaskId &&
+          (other.id === receiverRun.id || runRanAfter(other, receiverRun))
+        ) {
+          include(other.id);
+        }
+      }
     }
   }
   if (owned.size === taskRuns.length) return taskRuns;
@@ -515,7 +531,9 @@ export function delegatedTaskAwaitsWork(
 export function delegatedTaskResultRun(
   runs: ReadonlyArray<OrchestrationV2Run>,
 ): OrchestrationV2Run | undefined {
-  const taskRuns = runs.toSorted((a, b) => b.ordinal - a.ordinal);
+  const taskRuns = runs.toSorted((a, b) =>
+    runRanAfter(a, b) ? -1 : runRanAfter(b, a) ? 1 : b.ordinal - a.ordinal,
+  );
   const awaited = taskRuns.filter(
     (run) => !cancelledBeforeStart(run) && !(run.status === "queued" && run.queueHeld === true),
   );
