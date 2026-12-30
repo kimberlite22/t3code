@@ -356,16 +356,23 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
       );
     }),
     hasCommit: Effect.fn("GitWorkflowService.hasCommit")(function (input) {
+      const check = git
+        .execute({
+          operation: "GitWorkflowService.hasCommit",
+          cwd: input.cwd,
+          args: ["rev-parse", "--verify", `${input.refName}^{commit}`],
+          allowNonZeroExit: true,
+        })
+        .pipe(Effect.map((result) => result.exitCode === 0));
       return ensureGitCommand("GitWorkflowService.hasCommit", input.cwd).pipe(
         Effect.andThen(
-          git.execute({
-            operation: "GitWorkflowService.hasCommit",
-            cwd: input.cwd,
-            args: ["rev-parse", "--verify", `${input.refName}^{commit}`],
-            allowNonZeroExit: true,
-          }),
+          check.pipe(
+            Effect.catchIf(
+              (error) => error.detail === GitVcsDriver.GIT_COMMAND_TIMEOUT_DETAIL,
+              () => check,
+            ),
+          ),
         ),
-        Effect.map((result) => result.exitCode === 0),
       );
     }),
     hasRefNamed: Effect.fn("GitWorkflowService.hasRefNamed")(function (input) {
