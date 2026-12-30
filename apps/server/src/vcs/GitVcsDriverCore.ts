@@ -2212,20 +2212,23 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ),
     );
 
-  const branchExists = (cwd: string, refName: string): Effect.Effect<boolean, GitCommandError> => {
-    const check = executeGit(
-      "GitVcsDriver.branchExists",
-      cwd,
-      ["show-ref", "--verify", "--quiet", `refs/heads/${refName}`],
-      { allowNonZeroExit: true },
-    ).pipe(Effect.map((result) => result.exitCode === 0));
-    return check.pipe(
+  const retryOnceOnTimeout = <A>(effect: Effect.Effect<A, GitCommandError>) =>
+    effect.pipe(
       Effect.catchIf(
         (error) => error.detail === GIT_COMMAND_TIMEOUT_DETAIL,
-        () => check,
+        () => effect,
       ),
     );
-  };
+
+  const branchExists = (cwd: string, refName: string): Effect.Effect<boolean, GitCommandError> =>
+    retryOnceOnTimeout(
+      executeGit(
+        "GitVcsDriver.branchExists",
+        cwd,
+        ["show-ref", "--verify", "--quiet", `refs/heads/${refName}`],
+        { allowNonZeroExit: true },
+      ).pipe(Effect.map((result) => result.exitCode === 0)),
+    );
 
   const resolveAvailableBranchName = Effect.fn("resolveAvailableBranchName")(function* (
     cwd: string,
@@ -9962,11 +9965,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   ) {
     // `git show` does not read a lone - as the previous checkout either.
     const ref = refName === "-" ? "@{-1}" : refName;
-    const projectFile = yield* executeGit(
-      "GitVcsDriver.createWorktree.readProjectFile",
-      cwd,
-      ["show", `${ref}:${T3_PROJECT_FILE_NAME}`],
-      { allowNonZeroExit: true },
+    const projectFile = yield* retryOnceOnTimeout(
+      executeGit(
+        "GitVcsDriver.createWorktree.readProjectFile",
+        cwd,
+        ["show", `${ref}:${T3_PROJECT_FILE_NAME}`],
+        { allowNonZeroExit: true },
+      ),
     );
     if (projectFile.exitCode !== 0) return null;
     const file = parseT3ProjectFile(projectFile.stdout);
@@ -10154,11 +10159,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           options?.submodules != null
             ? null
             : // Read HEAD for the same reason: sparse patterns can leave t3.json out too.
-              yield* executeGit(
-                "GitVcsDriver.createWorktree.readProjectFile",
-                worktreePath,
-                ["show", `HEAD:${T3_PROJECT_FILE_NAME}`],
-                { allowNonZeroExit: true },
+              yield* retryOnceOnTimeout(
+                executeGit(
+                  "GitVcsDriver.createWorktree.readProjectFile",
+                  worktreePath,
+                  ["show", `HEAD:${T3_PROJECT_FILE_NAME}`],
+                  { allowNonZeroExit: true },
+                ),
               ).pipe(
                 Effect.flatMap((result) => {
                   if (result.exitCode !== 0) return Effect.succeed(null);
