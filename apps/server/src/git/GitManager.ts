@@ -3668,11 +3668,11 @@ export const make = Effect.gen(function* () {
       : null;
     const result = yield* Effect.gen(function* () {
       const pushedRemoteRef = (() => {
-        if (!push || push.status !== "pushed" || !push.upstreamBranch) return undefined;
+        if (!push || !push.upstreamBranch) return undefined;
         if ("pushRemote" in push && push.pushRemote) {
           return { remoteName: push.pushRemote, upstreamRef: push.upstreamBranch };
         }
-        if (!status.hasUpstream && push.setUpstream === false) {
+        if (push.status === "pushed" && !status.hasUpstream && push.setUpstream === false) {
           const slash = push.upstreamBranch.indexOf("/");
           if (slash > 0 && slash < push.upstreamBranch.length - 1) {
             return {
