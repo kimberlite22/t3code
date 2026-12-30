@@ -3681,6 +3681,13 @@ const make = Effect.gen(function* () {
           : { repositories };
       });
       if (
+        input.branch !== undefined &&
+        input.isolation !== "worktree" &&
+        !isRetryOfAcceptedDelegation
+      ) {
+        return yield* failure("invalid_request", "branch can only be used with isolation 'worktree'.");
+      }
+      if (
         input.isolation === "worktree" &&
         !isRetryOfAcceptedDelegation &&
         (yield* threadLaunch.isNonGitProject(childProjectId))
@@ -3691,6 +3698,7 @@ const make = Effect.gen(function* () {
         workspaceStrategy = {
           type: "worktree",
           baseRef: sourceBranch ?? "HEAD",
+          ...(input.branch === undefined ? {} : { branch: input.branch }),
           ...repositories,
         };
       } else if (
@@ -3705,6 +3713,7 @@ const make = Effect.gen(function* () {
         workspaceStrategy = {
           type: "worktree",
           baseRef: (yield* refExists(workspaceRoot, defaultRef)) ? defaultRef : "HEAD",
+          ...(input.branch === undefined ? {} : { branch: input.branch }),
           startFromOrigin: true,
           ...(yield* childRepositories()),
         };
@@ -3749,6 +3758,7 @@ const make = Effect.gen(function* () {
         workspaceStrategy = {
           type: "worktree",
           baseRef: branchAtBase ? branch : base.commitSha,
+          ...(input.branch === undefined ? {} : { branch: input.branch }),
           startFromOrigin: false,
           // Past its cap the launch's default selection takes no nested repository. A parent in a
           // worktree keeps the launch default: its saved selection may name untracked folders.
