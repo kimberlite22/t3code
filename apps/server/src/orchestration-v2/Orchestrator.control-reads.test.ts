@@ -2337,6 +2337,12 @@ it.effect("records a new thread and delegates work without reading the parent's 
     const reads = statements.filter(
       ([query]) => /^\s*(SELECT|WITH)\b/.test(query) && !query.includes("COUNT(*)"),
     );
+    if (typeof copy.prepare("SELECT 1").stat !== "function") {
+      console.warn(
+        `Skipping vmStep: node:sqlite statement.stat unavailable on ${process.version}.`,
+      );
+      return;
+    }
     const readSteps = () =>
       reads.reduce((steps, [query, params]) => {
         const statement = copy.prepare(query);
