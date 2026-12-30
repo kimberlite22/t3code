@@ -106,7 +106,7 @@ function filterPrivateCheckpointRefs(stdout: string): string {
   return hasTrailingNewline ? `${kept.join("\n")}\n` : kept.join("\n");
 }
 
-const GIT_COMMAND_TIMEOUT_DETAIL = "Git command timed out.";
+export const GIT_COMMAND_TIMEOUT_DETAIL = "Git command timed out.";
 const DEFAULT_TIMEOUT_MS = 30_000;
 /** T3's record of the branch, named as on the host, that a branch was cut from. */
 const branchBaseConfigKey = (branch: string) => `branch.${branch}.t3-merge-base`;
