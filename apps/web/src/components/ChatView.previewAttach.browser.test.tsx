@@ -6,8 +6,10 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
-// The route loads ChatView lazily; importing it here keeps its first transform out of the timeout.
+// The route loads ChatView and RightPanelSurfaceContent loads PreviewPanel lazily; importing both
+// here keeps their first transform out of the test timeout.
 import "~/components/ChatView";
+import "~/components/preview/PreviewPanel";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { useRightPanelStore } from "~/rightPanelStore";
@@ -208,13 +210,27 @@ it.each(["screenshot", "recording"] as const)(
 
     await userEvent.click(page.getByRole("button", { name: "Attach to chat" }));
 
-    await vi.waitFor(() => {
+    const expectedName = artifact.path.slice(artifact.path.lastIndexOf("/") + 1);
+    const readStagedNames = () => {
       const draft = draftOf(threads[0]!.id);
       const staged = kind === "screenshot" ? draft?.images : draft?.files;
-      expect(staged?.map((attachment) => attachment.name)).toEqual([
-        artifact.path.slice(artifact.path.lastIndexOf("/") + 1),
-      ]);
+      return staged?.map((attachment) => attachment.name);
+    };
+    const stagedNames = await new Promise<string[]>((resolve) => {
+      const current = readStagedNames();
+      if (current && current.length > 0) {
+        resolve(current);
+        return;
+      }
+      const unsubscribe = useComposerDraftStore.subscribe(() => {
+        const next = readStagedNames();
+        if (next && next.length > 0) {
+          unsubscribe();
+          resolve(next);
+        }
+      });
     });
+    expect(stagedNames).toEqual([expectedName]);
     expect(desktop.preview.readArtifact).toHaveBeenLastCalledWith(artifact.id, expect.any(Number));
     await expect.element(page.getByText("Unable to add to chat")).not.toBeInTheDocument();
   },
