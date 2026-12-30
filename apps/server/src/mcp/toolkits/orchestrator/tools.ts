@@ -39,7 +39,7 @@ import {
   OrchestratorMcpThreadInterruptInput,
   OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadListInput,
-  OrchestratorMcpThreadListResult,
+  OrchestratorMcpThreadListResponse,
   OrchestratorMcpThreadReadInput,
   OrchestratorMcpThreadReadResult,
   OrchestratorMcpThreadSendInput,
@@ -253,9 +253,9 @@ const CreateThreadsTool = Tool.make("create_threads", {
 
 const ThreadListTool = Tool.make("t3_thread_list", {
   description:
-    "Newest first by project or `allProjects`. Page with `cursor`. `clientRequestId` finds your active launch (a miss may be in flight).",
+    "Newest first. `delegatesOnly` finds your direct delegates across projects by default. `compact` keeps IDs, links, titles, status and time. Page with `cursor`. `clientRequestId` finds active launches.",
   parameters: OrchestratorMcpThreadListInput,
-  success: OrchestratorMcpThreadListResult,
+  success: OrchestratorMcpThreadListResponse,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,

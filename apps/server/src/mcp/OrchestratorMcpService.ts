@@ -4299,13 +4299,15 @@ const make = Effect.gen(function* () {
     ),
     listThreads: Effect.fn("OrchestratorMcpService.listThreads")(function* (scope, input) {
       const { parent } = yield* loadCaller(scope, []);
-      const projectId = input.allProjects
-        ? null
-        : yield* resolveProjectTarget(
-            parent,
-            input.projectId,
-            "Pass projectId, or allProjects: true for every project. This MCP client is not running inside a T3 thread.",
-          );
+      const owner = input.delegatesOnly ? yield* requireThreadScope(scope, "delegatesOnly") : null;
+      const projectId =
+        input.allProjects || (owner !== null && input.projectId === undefined)
+          ? null
+          : yield* resolveProjectTarget(
+              parent,
+              input.projectId,
+              "Pass projectId, or allProjects: true for every project. This MCP client is not running inside a T3 thread.",
+            );
       if (!input.allProjects && input.projectId !== undefined) {
         yield* requireProject(input.projectId);
       }
@@ -4317,6 +4319,14 @@ const make = Effect.gen(function* () {
           ? null
           : new Set(input.statuses);
       const hidden = yield* hiddenThreadIds(scope);
+      const delegates =
+        owner === null
+          ? null
+          : new Set(
+              yield* threadManagement
+                .listAppOwnedChildThreadIds(owner.thread.threadId)
+                .pipe(Effect.mapError(listFailure)),
+            );
       const listProjectThreads = (threadId: ThreadId | undefined) =>
         threadManagement
           .listProjectThreads({
@@ -4343,7 +4353,9 @@ const make = Effect.gen(function* () {
         launchId === undefined || listed.length > 0
           ? listed
           : yield* listProjectThreads(ThreadId.make(yield* outboundId(launchId)))
-      ).filter((thread) => !hidden.has(thread.id));
+      ).filter(
+        (thread) => !hidden.has(thread.id) && (delegates === null || delegates.has(thread.id)),
+      );
       const nowMs = yield* Clock.currentTimeMillis;
       const titleContains = input.titleContains?.normalize("NFC").toLocaleLowerCase();
       const candidates = projectThreads

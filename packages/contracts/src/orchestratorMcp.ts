@@ -442,6 +442,8 @@ export const OrchestratorMcpThreadListInput = Schema.Struct({
   settled: Schema.optional(Schema.Boolean),
   snoozed: Schema.optional(Schema.Boolean),
   includeSubagents: Schema.optional(Schema.Boolean),
+  delegatesOnly: Schema.optional(Schema.Boolean),
+  compact: Schema.optional(Schema.Boolean),
   cursor: Schema.optional(NonNegativeInt),
   limit: Schema.optional(clampedPositiveInt(100)),
 });
@@ -522,6 +524,14 @@ export const OrchestratorMcpThreadListResult = Schema.Struct({
   total: NonNegativeInt,
 });
 export type OrchestratorMcpThreadListResult = typeof OrchestratorMcpThreadListResult.Type;
+
+const CompactThreadListItem = OrchestratorMcpThreadListItem.mapFields(
+  ({ threadId, title, link, status, updatedAt }) => ({ threadId, title, link, status, updatedAt }),
+);
+export const OrchestratorMcpThreadListResponse = Schema.Struct({
+  ...OrchestratorMcpThreadListResult.fields,
+  threads: Schema.Array(Schema.Union([OrchestratorMcpThreadListItem, CompactThreadListItem])),
+});
 
 export const OrchestratorMcpThreadReadInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,

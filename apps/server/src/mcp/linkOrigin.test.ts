@@ -571,6 +571,19 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       assert.deepEqual(yield* groupOf(first), group);
       assert.deepEqual(yield* groupOf(yield* launch(agent(true), "Second worker")), group);
       assert.deepEqual((yield* listed(agent(true))).group, group);
+      const compact = yield* call(agent(true), "t3_thread_list", {
+        allProjects: true,
+        compact: true,
+      });
+      assert.isFalse(compact.isError);
+      const rows = (compact.structuredContent as { threads: Array<Record<string, unknown>> })
+        .threads;
+      const parentRow = rows.find((row) => row.threadId === parent);
+      assert.isDefined(parentRow);
+      assert.isString(parentRow.link);
+      assert.isString(parentRow.status);
+      assert.notProperty(parentRow, "group");
+      assert.notProperty(parentRow, "pullRequests");
 
       // A retry groups nothing: not a thread launched while off, nor one the user took out.
       assert.equal(yield* launch(agent(true), "Launched while off", offRetry), ungrouped);

@@ -5846,6 +5846,17 @@ describe("OrchestratorMcpService thread stop", () => {
             issuedAt: 1,
           });
           const owner = scopeOf(parentThreadId);
+          const direct = yield* service.listThreads(owner, { delegatesOnly: true, limit: 1 });
+          assert.deepStrictEqual(
+            direct.threads.map((entry) => entry.threadId),
+            [childThreadId],
+          );
+          assert.equal(direct.total, 1);
+          assert.isNull(direct.nextCursor);
+          const unrelated = yield* service.listThreads(scopeOf(otherThreadId), {
+            delegatesOnly: true,
+          });
+          assert.equal(unrelated.total, 0);
           const listed = yield* service.listThreads(owner, { allProjects: true });
           const row = (
             listed.threads.find((thread) => thread.threadId === parentThreadId)!
