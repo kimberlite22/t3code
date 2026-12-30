@@ -5,6 +5,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   detectComposerTrigger,
+  parseAutoReviewCommand,
   parseSideChatCommand,
   serializeComposerFileLink,
 } from "./composerTrigger.ts";
@@ -226,6 +227,17 @@ describe("serializeComposerFileLink", () => {
       expect(parsedLinkLabel(serializeComposerFileLink(path))).toBe(basename);
     },
   );
+});
+
+it("reads /autoreview with its rules, and on or off alone as the switch", () => {
+  expect(parseAutoReviewCommand("/autoreview")).toEqual({ mode: "on" });
+  expect(parseAutoReviewCommand(" /AutoReview OFF ")).toEqual({ mode: "off" });
+  expect(parseAutoReviewCommand("/autoreview Off by one errors\nmatter")).toEqual({
+    mode: "on",
+    rules: "Off by one errors\nmatter",
+  });
+  expect(parseAutoReviewCommand("/autoreviewer")).toBeNull();
+  expect(parseAutoReviewCommand("run /autoreview")).toBeNull();
 });
 
 describe("parseSideChatCommand", () => {

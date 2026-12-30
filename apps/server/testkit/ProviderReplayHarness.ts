@@ -34,6 +34,7 @@ import * as ProjectSetupScriptRunner from "../src/project/ProjectSetupScriptRunn
 import * as WorktreeSetupTracker from "../src/project/WorktreeSetupTracker.ts";
 import * as ProviderInstallationGate from "../src/provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "../src/provider/ProviderInstanceRegistry.ts";
+import * as ProviderRegistry from "../src/provider/ProviderRegistry.ts";
 import * as ServerSettings from "../src/serverSettings.ts";
 import * as SourceControlProviderRegistry from "../src/sourceControl/SourceControlProviderRegistry.ts";
 import * as TextGeneration from "../src/textGeneration/TextGeneration.ts";
@@ -43,6 +44,7 @@ import {
   layerThreadWorktreeRestore,
   ThreadWorktreeRestore,
 } from "../src/workspace/restoreMissingWorktree.ts";
+import * as AgentReviewService from "../src/orchestration-v2/AgentReviewService.ts";
 import * as EffectOutbox from "../src/orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../src/orchestration-v2/EffectWorker.ts";
 import type * as EventSink from "../src/orchestration-v2/EventSink.ts";
@@ -413,15 +415,19 @@ export function layerWithRegistry<Error>(
           ),
         ).pipe(Layer.provide(layerThreadWorktreeRestore)),
   );
-  const layerReplayRuntime = Layer.mergeAll(
-    RuntimeLayer.layerCore,
-    RuntimeLayer.layerEventSink,
-    EffectOutbox.layer,
-    // The same memoized instances the orchestrator and run execution service use.
-    PreviewAgentActivity.layer,
-    ThreadCommandExecutor.layer,
-    WorktreeSetupTracker.layer,
-  ).pipe(
+  const layerReplayRuntime = AgentReviewService.layer.pipe(
+    Layer.provide(ProviderRegistry.layerEmpty),
+    Layer.provideMerge(
+      Layer.mergeAll(
+        RuntimeLayer.layerCore,
+        RuntimeLayer.layerEventSink,
+        EffectOutbox.layer,
+        // The same memoized instances the orchestrator and run execution service use.
+        PreviewAgentActivity.layer,
+        ThreadCommandExecutor.layer,
+        WorktreeSetupTracker.layer,
+      ),
+    ),
     Layer.provideMerge(layerLeaves),
     Layer.provide(
       CheckpointStore.layer.pipe(

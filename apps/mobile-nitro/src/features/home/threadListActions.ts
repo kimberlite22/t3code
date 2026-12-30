@@ -1,3 +1,8 @@
+import {
+  agentReviewStartedMessage,
+  type AgentReviewThreadAction,
+  autoReviewMessage,
+} from "@t3tools/client-runtime/agent-review";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
@@ -13,11 +18,13 @@ import { canSnooze, resolveCustomSnooze } from "@t3tools/client-runtime/state/th
 import { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import type { AutoReviewCommand } from "@t3tools/shared/composerTrigger";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { msg, part, plural } from "gt-i18n";
 
 import { m } from "../../i18n/messages.ts";
+import { orchestrationEnvironment } from "../../state/orchestration.ts";
 import { readPreferences } from "../../state/preferences.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -669,6 +676,83 @@ export async function setThreadHiddenFromAgents(input: Thread, hidden: boolean) 
   if (result._tag === "Failure") {
     alert(title, failureText(result.cause, m(msg("The thread could not be changed."))));
     return false;
+  }
+  return true;
+}
+
+/** Runs `/autoreview`. Resolves false when nothing changed, after saying why. */
+export async function autoReview(
+  { environmentId, id: threadId }: Pick<Thread, "environmentId" | "id">,
+  command: AutoReviewCommand,
+): Promise<boolean> {
+  const result =
+    command.mode === "off"
+      ? await runAtomCommand(
+          appAtomRegistry,
+          threadEnvironment.setAgentReview,
+          { environmentId, input: { threadId, mode: "off" } },
+          { reportFailure: false },
+        )
+      : await runAtomCommand(
+          appAtomRegistry,
+          orchestrationEnvironment.startAgentReview,
+          {
+            environmentId,
+            input: {
+              threadId,
+              keepOn: true,
+              ...(command.rules === undefined ? {} : { rules: command.rules }),
+            },
+          },
+          { reportFailure: false },
+        );
+  if (result._tag === "Failure") {
+    alert(
+      m(msg("Failed to change reviews")),
+      failureText(result.cause, m(msg("The thread could not be changed."))),
+    );
+    return false;
+  }
+  alert(autoReviewMessage("startsWhenIdle" in result.value ? result.value : "off", m), "");
+  return true;
+}
+
+export async function reviewThread(input: Thread, action: AgentReviewThreadAction) {
+  const thread = liveThread(input);
+  if (action === "rules") {
+    const rules = await prompt({
+      title: m(msg("Review rules for this thread")),
+      message: m(msg("With rules, reviewers check every time the agent stops.")),
+      initialValue: thread.agentReviewRules ?? "",
+      confirmText: m(msg("Save and turn on")),
+    });
+    return rules !== undefined && autoReview(thread, { mode: "on", rules: rules.trim() });
+  }
+  const title =
+    action === "now" ? m(msg("Review not started")) : m(msg("Failed to change reviews"));
+  if (!checkPermission(thread, title)) return false;
+  impactHaptic();
+  const { environmentId, id: threadId } = thread;
+  const result =
+    action === "now"
+      ? await runAtomCommand(
+          appAtomRegistry,
+          orchestrationEnvironment.startAgentReview,
+          { environmentId, input: { threadId } },
+          { reportFailure: false },
+        )
+      : await runAtomCommand(
+          appAtomRegistry,
+          threadEnvironment.setAgentReview,
+          { environmentId, input: { threadId, mode: action === "settings" ? null : action } },
+          { reportFailure: false },
+        );
+  if (result._tag === "Failure") {
+    alert(title, failureText(result.cause, m(msg("The thread could not be changed."))));
+    return false;
+  }
+  if ("startsWhenIdle" in result.value && result.value.startsWhenIdle) {
+    alert(agentReviewStartedMessage(result.value, m), "");
   }
   return true;
 }

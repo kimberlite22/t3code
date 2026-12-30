@@ -1,3 +1,4 @@
+import { AUTO_REVIEW_COMMAND_DESCRIPTION } from "@t3tools/client-runtime/agent-review";
 import { threadPullRequestKeyOf } from "@t3tools/client-runtime/thread-pull-requests";
 import * as Dialog from "../../components/ui/Dialog";
 import type {
@@ -145,6 +146,7 @@ export function buildComposerSlashCommandItems(
     readonly offersFreshSession?: boolean;
     readonly offersFork?: boolean;
     readonly offersSideChat?: boolean;
+    readonly offersAutoReview?: boolean;
     readonly offersSecret?: boolean;
     readonly selectedProviderStatus: Pick<ServerProvider, "driver" | "slashCommands"> | null;
   },
@@ -190,6 +192,15 @@ export function buildComposerSlashCommandItems(
         description,
       });
     }
+  }
+  if (input.offersAutoReview && "autoreview".includes(query)) {
+    items.push({
+      id: "cmd:autoreview",
+      type: "slash-command",
+      command: "autoreview",
+      label: "/autoreview",
+      description: resolve(AUTO_REVIEW_COMMAND_DESCRIPTION),
+    });
   }
   if (input.offersFork && "fork".includes(query)) {
     items.push({
@@ -327,6 +338,7 @@ export function useComposerCommandMenu({
   onFreshSession,
   onForkLatest,
   offersSideChat = false,
+  offersAutoReview = false,
   onAddSecret,
 }: {
   readonly draftMessage: string;
@@ -357,6 +369,7 @@ export function useComposerCommandMenu({
   readonly onFreshSession?: () => void;
   readonly onForkLatest?: ForkLatest | undefined;
   readonly offersSideChat?: boolean;
+  readonly offersAutoReview?: boolean;
   /** `/secret` opens the add-secret sheet, which inserts where the command was typed. */
   readonly onAddSecret?: (target: ComposerDraftInsertion) => void;
 }) {
@@ -469,6 +482,7 @@ export function useComposerCommandMenu({
           offersFork: onForkLatest !== undefined,
           offersFreshSession: onFreshSession !== undefined,
           offersSideChat,
+          offersAutoReview,
           offersSecret: onAddSecret !== undefined,
           selectedProviderStatus: selectedProviderStatus
             ? {

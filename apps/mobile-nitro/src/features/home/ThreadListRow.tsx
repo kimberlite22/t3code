@@ -1,4 +1,9 @@
 import { ThreadGroupTint } from "./ThreadGroupEditSheet.tsx";
+import {
+  agentReviewActionOf,
+  agentReviewThreadChoice,
+  agentReviewThreadMenu,
+} from "@t3tools/client-runtime/agent-review";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import { canShareWithGuest } from "@t3tools/client-runtime/state/guest-share";
@@ -395,6 +400,7 @@ export interface ThreadRowContext {
   readonly pinningSupported: boolean;
   readonly autoSettleOptOutSupported: boolean;
   readonly hideFromAgentsSupported: boolean;
+  readonly reviewSupported: boolean;
   readonly titleRegenerationSupported: boolean;
   readonly reorderSupported: boolean;
   readonly searchMatch: EnvironmentThreadSearchMatch | undefined;
@@ -1443,6 +1449,13 @@ function ThreadListRowView(props: ThreadRowData) {
       case "show-to-agents":
         void Actions.setThreadHiddenFromAgents(thread, false);
         return;
+      case "review:now":
+      case "review:settings":
+      case "review:on":
+      case "review:off":
+      case "review:rules":
+        void Actions.reviewThread(thread, agentReviewActionOf(id)!);
+        return;
       case "move-up":
         void Actions.moveThread(thread, "up");
         return;
@@ -2191,6 +2204,12 @@ function threadRowMenu(input: {
           : { id: "hide-from-agents", title: m(msg("Hide from agents")), image: "eye.slash" },
       ]
     : [];
+  const reviewChoice = context.reviewSupported ? agentReviewThreadChoice(thread) : undefined;
+  const review: RowMenuAction[] = [];
+  if (reviewChoice !== undefined) {
+    const { items, ...menu } = agentReviewThreadMenu(reviewChoice, m);
+    review.push({ ...menu, image: "checklist", subactions: items });
+  }
   const secondaryMeta: RowMenuAction[] = [
     ...(canMarkThreadUnread(thread)
       ? [{ id: "mark-unread", title: m(msg("Mark unread")), image: "envelope.badge" }]
@@ -2301,7 +2320,7 @@ function threadRowMenu(input: {
     handOff,
     destructive: [DELETE],
   };
-  const trailingWithArchive = [...copy, ...autoSettle, ...agentVisibility, ARCHIVE];
+  const trailingWithArchive = [...copy, ...autoSettle, ...agentVisibility, ...review, ARCHIVE];
   const layout = (parts: Parameters<typeof layoutThreadListRowMenuActions<RowMenuAction>>[0]) =>
     layoutThreadListRowMenuActions<RowMenuAction>(parts, m).map(toMenuEntry);
   if (input.snoozed) {
@@ -2317,7 +2336,7 @@ function threadRowMenu(input: {
       ...shared,
       direct: [ARCHIVE, ...pin, ...quickTail],
       organize: [...organizeBase, ...reorder],
-      trailing: [...copy, ...agentVisibility],
+      trailing: [...copy, ...agentVisibility, ...review],
     });
   }
   if (input.variant === "slim") {

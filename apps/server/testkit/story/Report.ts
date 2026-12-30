@@ -52,6 +52,10 @@ export const describeStep = (step: Step): string => {
       return `${step.threadId} events`;
     case "Runs":
       return `${step.threadId}: [${step.expected.join(", ")}]`;
+    case "Reviewer":
+      return `${step.threadId} reviewer as ${step.as}`;
+    case "AutoReview":
+      return `${step.threadId} reviewed by the rules ${step.rules}`;
     case "Absent":
       return `${step.threadId} absent`;
     case "BrowserFocus":

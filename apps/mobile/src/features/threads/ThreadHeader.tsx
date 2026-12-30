@@ -2,6 +2,11 @@ import { useGT, useMessages } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
 import { View } from "react-native";
+import {
+  agentReviewActionOf,
+  agentReviewThreadChoice,
+  agentReviewThreadMenu,
+} from "@t3tools/client-runtime/agent-review";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   threadTitleSnoozes,
@@ -130,6 +135,25 @@ export function ThreadHeader(props: {
           ? { title: gt`Show to agents`, icon: "eye" }
           : { title: gt`Hide from agents`, icon: "eye.slash" }),
         onPress: () => void triage.setThreadHiddenFromAgents(thread, !hidden),
+      });
+    }
+    const reviewChoice = serverConfig.environment.capabilities.agentReview
+      ? agentReviewThreadChoice(thread)
+      : undefined;
+    if (reviewChoice !== undefined) {
+      const { items, ...review } = agentReviewThreadMenu(reviewChoice, m);
+      titleMenu.push({
+        ...review,
+        icon: "checklist",
+        items: items.map(({ id, title, on }) => ({
+          id,
+          title,
+          selected: on,
+          onPress: () => {
+            const action = agentReviewActionOf(id);
+            if (action !== null) void triage.reviewThread(thread, action);
+          },
+        })),
       });
     }
   }

@@ -1,0 +1,59 @@
+import { assert, describe, it } from "@effect/vitest";
+import { MessageId, type OrchestrationV2Run, RunId } from "@t3tools/contracts";
+
+import { nextReviewSpan, type ReviewerTask, reviewFindingsMessageId } from "./agentReview.ts";
+
+const run = (ordinal: number, userMessageId = MessageId.make(`message-${ordinal}`)) =>
+  ({
+    id: RunId.make(`run-${ordinal}`),
+    ordinal,
+    status: "completed",
+    userMessageId,
+  }) as OrchestrationV2Run;
+
+/** Run 1 was reviewed in round `round`, which asked for changes. */
+const reviewed = (round: number) =>
+  [
+    { review: { roundId: "r", fromRunId: "run-1", runId: "run-1", round, maxRounds: null } },
+  ] as unknown as ReadonlyArray<ReviewerTask>;
+
+const next = (input: {
+  readonly runs: ReadonlyArray<OrchestrationV2Run>;
+  readonly changed: ReadonlyArray<number>;
+  readonly previous?: ReadonlyArray<ReviewerTask>;
+  readonly everyTurns?: number;
+  readonly maxRounds?: number | null;
+}) => {
+  const span = nextReviewSpan({
+    runs: input.runs,
+    messages: new Map(),
+    changedRunIds: new Set(input.changed.map((ordinal) => RunId.make(`run-${ordinal}`))),
+    previous: input.previous ?? [],
+    automatic: true,
+    requested: false,
+    newRules: false,
+    settings: {
+      trigger: "changes",
+      everyTurns: input.everyTurns ?? 1,
+      maxRounds: input.maxRounds ?? null,
+    },
+  });
+  return span && [span.round, span.runs.map(({ ordinal }) => ordinal)];
+};
+
+describe("nextReviewSpan", () => {
+  const fix = run(2, reviewFindingsMessageId("r"));
+
+  it("ends a review without a round limit once the agent changes nothing", () => {
+    const previous = reviewed(7);
+    assert.deepEqual(next({ runs: [run(1), fix], changed: [1, 2], previous }), [8, [1, 2]]);
+    assert.isNull(next({ runs: [run(1), fix], changed: [1], previous }));
+    assert.isNull(next({ runs: [run(1), fix], changed: [1, 2], previous, maxRounds: 7 }));
+  });
+
+  it("counts only turns that changed files, and then covers the turns between them", () => {
+    const runs = [run(1), run(2), run(3), run(4)];
+    assert.isNull(next({ runs, changed: [2], everyTurns: 2 }));
+    assert.deepEqual(next({ runs, changed: [2, 4], everyTurns: 2 }), [1, [2, 3, 4]]);
+  });
+});

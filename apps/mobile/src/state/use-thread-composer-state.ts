@@ -105,7 +105,16 @@ import {
   useComposerDraft,
   useComposerDraftSettings,
 } from "./use-composer-drafts";
-import { isClearComposerCommand, parseSideChatCommand } from "@t3tools/shared/composerTrigger";
+import {
+  isClearComposerCommand,
+  parseAutoReviewCommand,
+  parseSideChatCommand,
+} from "@t3tools/shared/composerTrigger";
+import {
+  agentReviewThreadChoice,
+  AUTO_REVIEW_UNAVAILABLE,
+} from "@t3tools/client-runtime/agent-review";
+import { runAutoReview } from "../features/threads/autoReview";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
 import {
   compactionBlocksSteering,
@@ -804,6 +813,22 @@ export function useThreadComposerState(input: {
       }
       return null;
     }
+    const autoReview = beforeDispatch === undefined ? parseAutoReviewCommand(text) : null;
+    if (autoReview !== null) {
+      if (!autoReviewAvailable || attachments.length > 0 || draft.context !== undefined) {
+        Dialog.alert(resolve(msg("Reviews not turned on")), resolve(AUTO_REVIEW_UNAVAILABLE));
+        return null;
+      }
+      clearComposerDraftContent(threadKey);
+      if (!(await runAutoReview(thread, autoReview, resolve))) {
+        await mergeComposerDraftContent(threadKey, {
+          text: draft.text,
+          context: undefined,
+          attachments: [],
+        }).catch(() => undefined);
+      }
+      return null;
+    }
     // A redirect's text answers its approval, so /clear there is that text, not the command.
     if (
       beforeDispatch === undefined &&
@@ -972,6 +997,12 @@ export function useThreadComposerState(input: {
     return messageId;
   };
 
+  const autoReviewAvailable =
+    selectedThreadShell !== null &&
+    selectedThreadCreation === null &&
+    selectedEnvironmentRuntime?.serverConfig?.environment.capabilities.agentReview === true &&
+    agentReviewThreadChoice(selectedThreadShell) !== undefined;
+
   // Side chats do not nest or start from subagents, and need a server that forks them.
   const sideChatUnavailableReason = (() => {
     const serverConfig = selectedEnvironmentRuntime?.serverConfig;
@@ -1137,5 +1168,6 @@ export function useThreadComposerState(input: {
     onSendMessage,
     onSendCommand,
     sideChatUnavailableReason,
+    autoReviewAvailable,
   };
 }

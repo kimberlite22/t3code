@@ -158,6 +158,7 @@ function commandThreadIds(command: OrchestrationV2Command): ReadonlyArray<Thread
     case "thread.unsnooze":
     case "thread.auto-settle.set":
     case "thread.agent-visibility.set":
+    case "thread.agent-review.set":
     case "thread.pin":
     case "thread.unpin":
     case "thread.pin.reorder":

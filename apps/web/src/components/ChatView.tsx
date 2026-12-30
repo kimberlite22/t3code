@@ -400,6 +400,8 @@ import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
 import { resolveScrollToEndClearance } from "./composerFooterLayout";
 import { ChatHeader } from "./chat/ChatHeader";
 import { useSideChat } from "./chat/useSideChat";
+import { useAutoReview } from "../hooks/useAutoReview";
+import { agentReviewThreadChoice } from "@t3tools/client-runtime/agent-review";
 import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { useOpenSurfaceInMainView } from "../hooks/useOpenSurfaceInMainView";
 import { useRemoteOpenState } from "~/remoteOpen";
@@ -3668,6 +3670,12 @@ export default function ChatView(props: ChatViewProps) {
     else openThreadSurfaceInMainView(surface);
   };
   const sendSideChatStable = useStableCallback(sideChat.open);
+  const autoReview = useAutoReview();
+  const autoReviewAvailable =
+    isServerThread &&
+    serverThreadShell !== null &&
+    serverConfig?.environment.capabilities.agentReview === true &&
+    agentReviewThreadChoice(serverThreadShell) !== undefined;
   const { onConfirmRevertStable, onForkFromRunStable, onRevertTimelineTurnStable } =
     useTimelineRewind({
       environmentId,
@@ -3843,6 +3851,9 @@ export default function ChatView(props: ChatViewProps) {
     acknowledgeActiveThreadWoke,
     onSideChat: sideChat.available ? sendSideChatStable : undefined,
     sideChatDisabledReason,
+    onAutoReview: autoReviewAvailable
+      ? (command) => autoReview(routeThreadRef, command)
+      : undefined,
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
@@ -4836,6 +4847,7 @@ export default function ChatView(props: ChatViewProps) {
                                     onToggleKeepFullHistory={toggleKeepFullHistoryStable}
                                     sideChatAvailable={sideChat.available}
                                     sideChatDisabledReason={sideChatDisabledReason}
+                                    autoReviewAvailable={autoReviewAvailable}
                                     onForkLatest={onForkLatest}
                                     onFreshSession={
                                       freshSessionCommandAvailable

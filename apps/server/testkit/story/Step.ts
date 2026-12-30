@@ -60,6 +60,8 @@ export type Step =
       readonly threadId: ThreadId;
       readonly expected: ReadonlyArray<RunStatusSpec>;
     }
+  | { readonly _tag: "Reviewer"; readonly threadId: ThreadId; readonly as: ThreadId }
+  | { readonly _tag: "AutoReview"; readonly threadId: ThreadId; readonly rules: string }
   | { readonly _tag: "Absent"; readonly threadId: ThreadId }
   | {
       readonly _tag: "BrowserFocus";
@@ -151,6 +153,20 @@ export const runs = (threadId: ThreadId, expected: ReadonlyArray<RunStatusSpec>)
   _tag: "Runs",
   threadId,
   expected,
+});
+
+/** Names the thread's newest reviewer without a name yet, for later steps. */
+export const reviewer = (threadId: ThreadId, options: { readonly as: ThreadId }): Step => ({
+  _tag: "Reviewer",
+  threadId,
+  as: options.as,
+});
+
+/** Keeps reviews on for the thread with these rules, like `/autoreview <rules>`. */
+export const autoReview = (threadId: ThreadId, rules: string): Step => ({
+  _tag: "AutoReview",
+  threadId,
+  rules,
 });
 
 export const absent = (threadId: ThreadId): Step => ({ _tag: "Absent", threadId });

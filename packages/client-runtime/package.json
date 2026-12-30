@@ -76,6 +76,14 @@
       "types": "./src/composerModelMentions.ts",
       "default": "./src/composerModelMentions.ts"
     },
+    "./agent-review": {
+      "types": "./src/agentReview.ts",
+      "default": "./src/agentReview.ts"
+    },
+    "./agent-review-rows": {
+      "types": "./src/agentReviewRows.ts",
+      "default": "./src/agentReviewRows.ts"
+    },
     "./contract-labels": {
       "types": "./src/contractLabels.ts",
       "default": "./src/contractLabels.ts"

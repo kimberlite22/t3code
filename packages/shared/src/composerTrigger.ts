@@ -250,6 +250,22 @@ export function isForkComposerCommand(text: string): boolean {
   return text.trim().toLowerCase() === "/fork";
 }
 
+export type AutoReviewCommand =
+  | { readonly mode: "on"; readonly rules?: string }
+  | { readonly mode: "off" };
+
+/**
+ * `/autoreview [rules]` as the whole message: keeps reviews on for the thread, with rules of its
+ * own when some are given. `/autoreview off` turns them off.
+ */
+export function parseAutoReviewCommand(text: string): AutoReviewCommand | null {
+  const match = /^\/autoreview(?=\s|$)([\s\S]*)$/i.exec(text.trim());
+  if (match === null) return null;
+  const rules = (match[1] ?? "").trim();
+  if (/^off$/i.test(rules)) return { mode: "off" };
+  return rules === "" || /^on$/i.test(rules) ? { mode: "on" } : { mode: "on", rules };
+}
+
 /**
  * `/side [prompt]`, or its alias `/btw [prompt]`, as the whole message. A `/btw` repeated on the
  * same line counts once: Claude Code refuses a prompt that opens with `/btw` without calling the

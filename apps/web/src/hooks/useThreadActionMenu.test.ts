@@ -72,6 +72,7 @@ vi.mock("../state/entities", () => ({
   readEnvironmentServerConfigLoaded: () => true,
   readEnvironmentSupportsAutoSettleOptOut: () => true,
   readEnvironmentSupportsHideFromAgents: () => true,
+  readThreadReviewChoice: () => undefined,
   readThreadShell: () => ({
     id: "thread",
     environmentId: "secondary",
@@ -180,6 +181,7 @@ vi.mock("./useSettings", () => ({
       timestampFormat: "12-hour",
     }),
 }));
+vi.mock("./useThreadReviewAction", () => ({ useThreadReviewAction: () => async () => false }));
 vi.mock("./useThreadActions", () => ({
   canTurnThreadIntoProject: () => false,
   useThreadActions: () =>

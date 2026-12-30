@@ -1,3 +1,4 @@
+import { AUTO_REVIEW_UNAVAILABLE } from "@t3tools/client-runtime/agent-review";
 import * as Equal from "effect/Equal";
 import { type M, useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -5,6 +6,8 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   isClearComposerCommand,
   isForkComposerCommand,
+  type AutoReviewCommand,
+  parseAutoReviewCommand,
   parseSideChatCommand,
 } from "@t3tools/shared/composerTrigger";
 import { readWorktreeBaseBranch } from "../../worktreeRepositoryChoiceStore";
@@ -325,6 +328,8 @@ interface ComposerSendInput {
   readonly onSideChat?: ((message: SideChatMessage | undefined) => Promise<boolean>) | undefined;
   /** Refuses `/side` with this reason and keeps the draft. */
   readonly sideChatDisabledReason: string | null;
+  /** Runs `/autoreview`, or absent where the thread has no reviews. False keeps the draft. */
+  readonly onAutoReview?: ((command: AutoReviewCommand) => Promise<boolean>) | undefined;
   readonly handleNewThreadInActiveProject: () => void;
   readonly persistThreadSettingsForNextTurn: (input: {
     threadId: ThreadId;
@@ -418,6 +423,7 @@ export function useComposerSend(input: ComposerSendInput) {
     acknowledgeActiveThreadWoke,
     onSideChat,
     sideChatDisabledReason,
+    onAutoReview,
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
@@ -520,6 +526,41 @@ export function useComposerSend(input: ComposerSendInput) {
         return;
       }
       await onForkLatest(clearCommand);
+      return;
+    }
+
+    const autoReview =
+      directAnnotation ||
+      queuedRunEdit.isEditing ||
+      activePendingUserInput ||
+      pendingApprovals.length > 0
+        ? null
+        : parseAutoReviewCommand(promptAtSend);
+    if (autoReview !== null) {
+      const setPrompt = (prompt: string) => {
+        setComposerDraftPrompt(composerDraftTarget, prompt);
+        if (!isCurrentRouteThread()) return;
+        promptRef.current = prompt;
+        composerRef.current?.resetCursorState({ prompt });
+      };
+      if (
+        !onAutoReview ||
+        draftHasNonPromptContent(composerDraftTarget) ||
+        countPreparingComposerImages(composerTargetKey(composerDraftTarget)) > 0
+      ) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "warning",
+            title: m(msg("Reviews not turned on")),
+            description: m(AUTO_REVIEW_UNAVAILABLE),
+          }),
+        );
+        return;
+      }
+      setPrompt("");
+      if (await onAutoReview(autoReview)) return;
+      const draft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
+      if (!draft?.prompt) setPrompt(promptAtSend);
       return;
     }
 

@@ -172,6 +172,7 @@ import {
   unattendedSteerAllowed,
 } from "./CommandPolicy.ts";
 import { CommandReceiptStoreV2, type CommandReceiptV2 } from "./CommandReceiptStore.ts";
+import { reviewResult, reviewTitleWithVerdict } from "./agentReview.ts";
 import { idleCompactionWindow } from "./IdleCompaction.ts";
 import {
   ContextHandoffServiceV2,
@@ -808,6 +809,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.unsnooze":
     case "thread.auto-settle.set":
     case "thread.agent-visibility.set":
+    case "thread.agent-review.set":
     case "thread.pin":
     case "thread.unpin":
     case "thread.pin.reorder":
@@ -860,7 +862,9 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.handoff.update":
     case "thread.link-origin.adopt":
     case "provider.switch":
+    case "agent-review.continue":
       return command.threadId;
+    case "agent-review.request":
     case "delegated_task.request":
     case "delegated_task.remote.request":
     case "delegated_task.remote.complete":
@@ -5233,6 +5237,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.unsnooze"
           | "thread.auto-settle.set"
           | "thread.agent-visibility.set"
+          | "thread.agent-review.set"
           | "thread.pin"
           | "thread.unpin"
           | "thread.pin.reorder"
@@ -5338,6 +5343,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       command.type === "thread.agent-visibility.set" &&
       command.hidden === (thread.hiddenFromAgents === true)
+    ) {
+      return;
+    }
+    if (
+      command.type === "thread.agent-review.set" &&
+      command.mode === (thread.agentReview ?? null) &&
+      (command.rules === undefined || command.rules === (thread.agentReviewRules ?? ""))
     ) {
       return;
     }
@@ -6071,6 +6083,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         case "thread.agent-visibility.set":
           return { ...thread, hiddenFromAgents: command.hidden };
+        case "thread.agent-review.set": {
+          const { agentReview: _agentReview, agentReviewRules, ...rest } = thread;
+          if (command.mode === null) return rest;
+          const rules = command.mode === "on" ? (command.rules ?? agentReviewRules) : undefined;
+          return {
+            ...rest,
+            agentReview: command.mode,
+            ...(rules ? { agentReviewRules: rules } : {}),
+          };
+        }
         case "thread.pin": {
           const alreadyPinned = thread.pinnedAt != null;
           const promotes = thread.settledOverride === "settled" || thread.snoozedUntil != null;
@@ -6682,6 +6704,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         // Like a tag, these are organization and not activity. Older clients decode this event.
         case "thread.group.set":
         case "thread.agent-visibility.set":
+        case "thread.agent-review.set":
           return "thread.tags-updated" as const;
         case "thread.tool-overrides.set":
           return "thread.tool-overrides-updated" as const;
@@ -11608,10 +11631,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const dispatchDelegatedTaskRequest = Effect.fn("orchestrationV2.dispatch.delegatedTaskRequest")(
     function* (
-      command: Extract<OrchestrationV2Command, { readonly type: "delegated_task.request" }>,
+      command: Extract<
+        OrchestrationV2ServerCommand,
+        { readonly type: "delegated_task.request" | "agent-review.request" }
+      >,
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
       effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     ) {
+      // A reviewer starts once the run it reviews has ended, in that run's folder.
+      const request =
+        command.type === "delegated_task.request"
+          ? command
+          : { completionWake: undefined, projectId: undefined, workspaceStrategy: undefined };
       const parentProjection = yield* projectionStore
         .getRunProviderRecords(command.parentThreadId, command.parentRunId, command.parentNodeId)
         .pipe(
@@ -11624,15 +11655,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
       if (
         parentRun === undefined ||
-        !(isActiveRun(parentRun) || (yield* backgroundSubagentOutlivesRun(parentRun)))
+        (command.type === "agent-review.request"
+          ? parentRun.status !== "completed" ||
+            parentProjection.thread.archivedAt !== null ||
+            parentProjection.thread.deletedAt !== null
+          : !(isActiveRun(parentRun) || (yield* backgroundSubagentOutlivesRun(parentRun))))
       ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: `Parent run ${command.parentRunId} is not active.`,
+          cause:
+            command.type === "agent-review.request"
+              ? `Run ${command.parentRunId} cannot be reviewed.`
+              : `Parent run ${command.parentRunId} is not active.`,
         });
       }
-      if (yield* stopReachedRun(command, command.parentThreadId, parentRun.id)) {
+      if (
+        command.type === "delegated_task.request" &&
+        (yield* stopReachedRun(command, command.parentThreadId, parentRun.id))
+      ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
@@ -11665,7 +11706,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       );
 
-      const now = command.createdAt ?? (yield* DateTime.now);
+      const now =
+        command.type === "delegated_task.request" && command.createdAt !== undefined
+          ? command.createdAt
+          : yield* DateTime.now;
       const taskNodeId = idAllocator.derive.delegatedTaskNode({
         commandId: command.commandId,
       });
@@ -11697,15 +11741,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           createdBy: command.createdBy,
           creationSource: command.creationSource,
         }),
-        runtimeMode: command.runtimeMode,
-        interactionMode: command.interactionMode,
-        ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
+        ...(command.type === "agent-review.request"
+          ? { interactionMode: "default" as const }
+          : { runtimeMode: command.runtimeMode, interactionMode: command.interactionMode }),
+        ...(request.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
         // The parent's checkout and pull request belong to its own project's repository.
-        ...(command.projectId === undefined ||
-        command.projectId === parentProjection.thread.projectId
+        ...(request.projectId === undefined ||
+        request.projectId === parentProjection.thread.projectId
           ? {}
           : {
-              projectId: command.projectId,
+              projectId: request.projectId,
               branch: null,
               worktreePath: null,
               branchPullRequest: null,
@@ -11731,7 +11776,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         title: command.title ?? null,
         model: command.modelSelection.model,
         modelSelection: command.modelSelection,
-        ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
+        ...(request.completionWake === undefined ? {} : { completionWake: request.completionWake }),
+        ...(command.type === "agent-review.request"
+          ? {
+              review: command.review,
+              // The review service hands findings on once every reviewer of the round ended.
+              completionDelivery: { state: "disposed" as const, observedByRunId: null },
+            }
+          : {}),
         status: "running",
         result: null,
         startedAt: now,
@@ -11835,10 +11887,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         text: command.task,
         attachments: [],
         modelSelection: command.modelSelection,
+        ...(command.type === "agent-review.request" ? { outputSchema: command.outputSchema } : {}),
         dispatchMode:
-          command.workspaceStrategy === undefined
+          request.workspaceStrategy === undefined
             ? { type: "start_immediately" }
-            : { type: "defer_start", workspaceStrategy: command.workspaceStrategy },
+            : { type: "defer_start", workspaceStrategy: request.workspaceStrategy },
       } satisfies Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>;
       yield* dispatchMessage(childMessageCommand, events, effects);
 
@@ -11893,8 +11946,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const recordSubagentFollowup = Effect.fnUntraced(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    nextReview?: Pick<OrchestrationV2Subagent, "review" | "title">,
   ) {
-    if (!mayStartSubagentFollowup(command)) return;
+    if (nextReview === undefined && !mayStartSubagentFollowup(command)) return;
     const pending = yield* Ref.get(events);
     const message = pending
       .flatMap((event) =>
@@ -12006,6 +12060,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const taskId = idAllocator.derive.delegatedTaskNode({ commandId: command.commandId });
     const task: OrchestrationV2Subagent = {
       ...original,
+      // A message to a finished reviewer is a conversation, not its next review.
+      review: nextReview?.review,
       usage: undefined,
       usageLimitsAtStart: yield* cachedUsageLimits(providerRegistry, run.providerInstanceId),
       createdBy: command.createdBy,
@@ -12018,9 +12074,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       model: run.modelSelection.model,
       modelSelection: run.modelSelection,
       prompt: command.text,
-      title: child.title,
-      completionWake: "always",
-      completionDelivery: { state: "pending", observedByRunId: null },
+      title: nextReview?.title ?? child.title,
+      completionWake: nextReview === undefined ? "always" : undefined,
+      completionDelivery: {
+        state: nextReview === undefined ? "pending" : "disposed",
+        observedByRunId: null,
+      },
       status: run.status === "queued" ? (run.queueHeld === true ? "idle" : "pending") : "running",
       progress: undefined,
       cancelledRunId: undefined,
@@ -12057,7 +12116,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       parentItemId: null,
       ordinal: yield* nextTurnItemOrdinal(parent),
       status: task.status,
-      title: child.title,
+      title: task.title,
       startedAt: now,
       completedAt: null,
       updatedAt: now,
@@ -12074,7 +12133,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // Stop disposed the results owed at the time; a follow-up started after it is owed a wake again.
     // Re-read the owner so a terminal update since `parent` was read is kept.
     const currentOwner =
-      owner.delegatedCompletion?.disposition === "stopped"
+      nextReview === undefined && owner.delegatedCompletion?.disposition === "stopped"
         ? (yield* projectionStore
             .getThreadRecords(parentThreadId, ["runs"], { runIds: [owner.id] })
             .pipe(mapDispatchError(command))).runs[0]
@@ -18148,7 +18207,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
 
       const now = yield* DateTime.now;
-      const result = subagentResultForRun(childProjection, { ...childRun, status: outcome });
+      const reply = subagentResultForRun(childProjection, { ...childRun, status: outcome });
+      const reviewed =
+        task.review === undefined
+          ? undefined
+          : reviewResult(
+              usageRuns.findLast((run) => run.output !== undefined)?.output?.value,
+              reply.text,
+            );
+      const result = reviewed === undefined ? reply : { ...reply, text: reviewed.text };
+      // The title is what every client lists, so it says how the review ended.
+      const reviewTitle =
+        reviewed === undefined
+          ? {}
+          : { title: reviewTitleWithVerdict(task.title ?? "Review", reviewed.verdict) };
       const { parentRun, ...parentProjection } = yield* readDelegatedCompletionPlanRecords(
         parentThreadId,
         task,
@@ -18162,6 +18234,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerThreadId: childRun.providerThreadId,
         status: terminalStatus,
         result: result.text,
+        ...reviewTitle,
+        ...(task.review === undefined || reviewed?.verdict === undefined
+          ? {}
+          : { review: { ...task.review, verdict: reviewed.verdict } }),
         usageLimitsAtStart: undefined,
         usage: {
           tokens: delegatedTokens(childResult.attempts, childResult.providerTurns),
@@ -18262,6 +18338,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 occurredAt: now,
                 payload: {
                   ...parentTurnItem,
+                  ...reviewTitle,
                   status: terminalStatus,
                   result: result.text,
                   completedAt: now,
@@ -19098,6 +19175,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.unsnooze":
       case "thread.auto-settle.set":
       case "thread.agent-visibility.set":
+      case "thread.agent-review.set":
       case "thread.pin":
       case "thread.unpin":
       case "thread.pin.reorder":
@@ -19197,6 +19275,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               };
         cancelUnsettledEffects = yield* dispatchMessage(dispatched, events, effects);
         yield* recordSubagentFollowup(dispatched, events).pipe(mapDispatchError(command));
+        break;
+      }
+      case "agent-review.continue": {
+        const { task, title, review, ...continued } = command;
+        const message = {
+          ...continued,
+          type: "message.dispatch" as const,
+          messageId: idAllocator.derive.delegatedTaskMessage({ commandId: command.commandId }),
+          text: task,
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" as const },
+        };
+        cancelUnsettledEffects = yield* dispatchMessage(message, events, effects);
+        yield* recordSubagentFollowup(message, events, { title, review }).pipe(
+          mapDispatchError(command),
+        );
+        const recorded = (yield* Ref.get(events)).some(
+          (event) => event.type === "subagent.updated" && event.payload.review === review,
+        );
+        if (!recorded) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: `Reviewer thread ${command.threadId} cannot take another review.`,
+          });
+        }
         break;
       }
       case "notification.delivery.accept":
@@ -19438,6 +19542,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.merge_back":
         yield* dispatchThreadMergeBack(command, events);
         break;
+      case "agent-review.request":
       case "delegated_task.request":
         yield* dispatchDelegatedTaskRequest(command, events, effects);
         break;
@@ -19601,6 +19706,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // Invalidate before planning: a turn may start while this command holds the lock.
     if (
       command.type === "message.dispatch" ||
+      command.type === "agent-review.continue" ||
       command.type === "queued-message.promote-to-steer" ||
       command.type === "thread.delete"
     ) {
@@ -19682,6 +19788,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // A group the thread already has changes nothing; a launch claims its command id this way.
           command.type === "thread.group.set" ||
           command.type === "thread.agent-visibility.set" ||
+          command.type === "thread.agent-review.set" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>
           new OrchestratorDispatchError({
@@ -20056,6 +20163,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         mayStartSubagentFollowup(message)
           ? withSubagentParentLock(message.threadId, dispatch)
           : dispatch,
+      );
+    if (command.type === "agent-review.continue")
+      return yield* messageIntake.withLock(
+        command.threadId,
+        withSubagentParentLock(command.threadId, dispatch),
       );
     // Answering a message-mode question can also start a follow-up.
     return yield* command.type === "runtime-request.respond"
