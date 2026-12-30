@@ -4489,7 +4489,7 @@ const make = Effect.gen(function* () {
         );
         if (
           !hasActiveRun &&
-          latestRun !== undefined &&
+          latestRun !== null &&
           (latestRun.status === "failed" || latestRun.status === "interrupted") &&
           latestRun.startedAt === null &&
           latestRun.workspacePreparation?.type === "worktree"
