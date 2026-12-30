@@ -875,6 +875,7 @@ export interface ProjectionStoreV2Shape {
   ) => Effect.Effect<void, ProjectionStoreV2Error>;
   readonly getPullRequestSnapshot: (options: {
     readonly threadId?: ThreadId;
+    readonly linkedOnly?: boolean;
     readonly settled?:
       | "none"
       | { readonly recent: number }
@@ -1943,6 +1944,7 @@ const PullRequestThread = OrchestrationV2AppThreadJsonSchema.mapFields(
   ({
     id,
     projectId,
+    hiddenFromAgents,
     lineage,
     createdAt,
     updatedAt,
@@ -1957,6 +1959,7 @@ const PullRequestThread = OrchestrationV2AppThreadJsonSchema.mapFields(
   }) => ({
     id,
     projectId,
+    hiddenFromAgents,
     lineage,
     createdAt,
     updatedAt,
@@ -13224,16 +13227,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       active: new Set<string>(),
       includeArchived: new Set<string>(),
     };
+    // Keep this predicate identical to the partial index in migration 124.
+    const hasPullRequests = sql`(CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.pullRequests[0]') END) IS NOT NULL`;
     const getThreadsWithPullRequests: ProjectionStoreV2Shape["getThreadsWithPullRequests"] =
       Effect.fn("ProjectionStore.getThreadsWithPullRequests")(
         function* (threadId, options) {
-          // Keep the pull request filter identical to migration 123's WHERE so sweeps walk that index.
           const rows = yield* sql<PayloadRow & { readonly thread_id: string }>`
           SELECT thread_id, payload_json
           FROM orchestration_v2_projection_threads
           WHERE deleted_at IS NULL${threadId === undefined ? sql`` : sql` AND thread_id = ${threadId}`}
             ${options?.includeArchived === true ? sql`` : sql`AND archived_at IS NULL`}
-            AND (CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.pullRequests[0]') END) IS NOT NULL
+            AND ${hasPullRequests}
           ORDER BY updated_at ASC, thread_id ASC
         `;
           let cacheHits = 0;
@@ -13627,7 +13631,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
 
     const getPullRequestSnapshot: ProjectionStoreV2Shape["getPullRequestSnapshot"] = Effect.fn(
       "ProjectionStore.getPullRequestSnapshot",
-    )(function* ({ threadId, settled, excludeSubagents = false }) {
+    )(function* ({ threadId, settled, excludeSubagents = false, linkedOnly = false }) {
       const visible = sql`t.deleted_at IS NULL AND ${
         threadId === undefined ? sql`t.archived_at IS NULL` : sql`t.thread_id = ${threadId}`
       }${
@@ -13654,7 +13658,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.gen(function* () {
           const rows = yield* sql<PayloadRow>`
           SELECT t.payload_json FROM orchestration_v2_projection_threads t
-          WHERE ${visible}${settled === undefined ? sql`` : sql` AND (${unsettled}${backfill})`}
+          WHERE ${visible}${linkedOnly ? sql` AND ${hasPullRequests}` : sql``}
+            ${settled === undefined ? sql`` : sql` AND (${unsettled}${backfill})`}
           ORDER BY t.updated_at ASC, t.thread_id ASC
         `;
           const sequenceRows = yield* sql<{ readonly snapshot_sequence: number | null }>`

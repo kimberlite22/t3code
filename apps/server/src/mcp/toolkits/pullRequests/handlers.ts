@@ -64,6 +64,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { hiddenFromCaller, threadNotFound, visibleThreadShell } from "../../threadAccess.ts";
 import {
+  type ListPullRequestsResult,
   type ListThreadPullRequestsResult,
   PullRequestArtifactSelector,
   PullRequestBranchHasNoneError,
@@ -497,6 +498,39 @@ const make = Effect.gen(function* () {
       return yield* threadNotFound(engine, scope, threadId, `Thread ${threadId} was not found.`);
     }
     return thread.value;
+  });
+
+  const linkedThreadsForPage = Effect.fn("PullRequestsToolkit.linkedThreadsForPage")(function* (
+    entries: ReadonlyArray<Pick<ThreadPullRequestLink, "host" | "repository" | "number" | "url">>,
+  ) {
+    const scope = yield* McpInvocationContext.requireMcpCapability("orchestration");
+    type Linked = NonNullable<
+      ListPullRequestsResult["pullRequests"][number]["linkedThreads"]
+    >[number];
+    const links = new Map<string, Linked[]>();
+    for (const entry of entries) links.set(threadPullRequestKeyOf(entry), []);
+    if (links.size === 0) return links;
+    const snapshot = yield* engine
+      .getPullRequestSnapshot({ linkedOnly: true })
+      .pipe(
+        Effect.mapError(
+          (cause) => new PullRequestForgeError({ detail: "Could not load linked threads.", cause }),
+        ),
+      );
+    for (const thread of snapshot.threads) {
+      if (thread.lineage.sideChat || hiddenFromCaller(scope, thread)) continue;
+      for (const link of visibleThreadPullRequests(thread.pullRequests ?? [])) {
+        const matches = links.get(threadPullRequestKeyOf(link));
+        if (!matches || matches.some((row) => row.threadId === thread.id)) continue;
+        matches.push({
+          threadId: thread.id,
+          link: McpInvocationContext.threadLinkFor(scope, thread.id),
+          settled: thread.settledAt != null || thread.settledOverride === "settled",
+          source: link.source,
+        });
+      }
+    }
+    return links;
   });
 
   const projectOf = (
@@ -1433,8 +1467,10 @@ const make = Effect.gen(function* () {
             ...(failure.reason === undefined ? {} : { reason: failure.reason }),
           });
         }
+        const links = input.includeThreads ? yield* linkedThreadsForPage(listed.entries) : null;
         return {
           pullRequests: listed.entries.map((entry) => ({
+            ...(links ? { linkedThreads: links.get(threadPullRequestKeyOf(entry)) ?? [] } : {}),
             number: entry.number,
             title: entry.title,
             url: entry.url,
