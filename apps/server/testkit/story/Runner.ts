@@ -39,8 +39,8 @@ import type { Step, Steps } from "./Step.ts";
 import * as StubAdapter from "./StubAdapter.ts";
 import { type CommandContext, projectionOf } from "./ThreadCommands.ts";
 
-/** Real time a step may take before the story fails with a report instead of hanging. */
-const STEP_TIMEOUT = "5 seconds";
+/** Slow steps identify where a story stalled. The test runner owns the deadline. */
+const SLOW_STEP = "5 seconds";
 /**
  * Provider events reach the server through untracked stream fibers, so idle is only trusted
  * after this many scheduler turns pass with no new work.
@@ -439,14 +439,6 @@ const run = Effect.fn("Story.run")(function* (
     }
   });
 
-  const watchdog = TestClock.withLive(Effect.sleep(STEP_TIMEOUT)).pipe(
-    Effect.andThen(
-      Effect.fail(
-        new StepFailed({ message: `the step did not finish within ${STEP_TIMEOUT} of real time` }),
-      ),
-    ),
-  );
-
   const endOfStoryProblems = Effect.gen(function* () {
     const problems: Array<string> = [];
     if (unasserted !== undefined) {
@@ -530,7 +522,18 @@ const run = Effect.fn("Story.run")(function* (
             Effect.fail(new StepFailed({ message: `defect: ${String(defect)}` })),
           ),
         ),
-        watchdog,
+        TestClock.withLive(Effect.sleep(SLOW_STEP)).pipe(
+          Effect.andThen(() =>
+            Effect.logWarning(`Story step still running after ${SLOW_STEP}`, {
+              story: storyName,
+              step: index + 1,
+              action: describeStep(step),
+              pendingCalls: calls.pending().map(Calls.describeCall),
+              quiescence: quiescence.snapshot(),
+            }),
+          ),
+          Effect.andThen(Effect.never),
+        ),
       );
     }
     current = undefined;
