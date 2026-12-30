@@ -2,7 +2,7 @@ import {
   MessageId,
   OrchestrationV2DelegatedTaskUsage,
   OrchestrationV2UsageLimits,
-  type ProviderInstanceId,
+  ProviderInstanceId,
   RunId,
   type ServerProvider,
   type ThreadId,
@@ -593,7 +593,8 @@ export const make = Effect.gen(function* () {
   const tasksCache = yield* Cache.makeWith(
     (key: string) =>
       Effect.gen(function* () {
-        const instanceIds = key.split("\u0000") as ReadonlyArray<ProviderInstanceId>;
+        const instanceIds =
+          key.length === 0 ? [] : key.split("\u0000").map((id) => ProviderInstanceId.make(id));
         const since = DateTime.subtract(yield* DateTime.now, { days: LOOKBACK_DAYS });
         return yield* readTasks(instanceIds, since);
       }),
