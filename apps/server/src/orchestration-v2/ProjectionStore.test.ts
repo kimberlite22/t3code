@@ -5,6 +5,7 @@ function supportsStatementStat(db: NodeSqlite.DatabaseSync): boolean {
   if (typeof db.prepare("SELECT 1").stat === "function") return true;
   if (!warnedMissingStatementStat) {
     warnedMissingStatementStat = true;
+    // oxlint-disable-next-line effecttsgo/global-console -- Warn once when Node lacks statement.stat.
     console.warn(`Skipping vmStep: node:sqlite statement.stat unavailable on ${process.version}.`);
   }
   return false;
@@ -7138,12 +7139,13 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             cohortNodesPlan.join("\n"),
           );
         }
-        if (supportsStatementStat(copy)) {
-          const stepsFor = ([text, values]: (typeof turnFoldStatements)[number]) => {
-            const statement = copy.prepare(text);
-            statement.all(...(values as ReadonlyArray<NodeSqlite.SQLInputValue>));
-            return statement.stat("vmStep");
-          };
+        const hasStat = supportsStatementStat(copy);
+        const stepsFor = ([text, values]: (typeof turnFoldStatements)[number]) => {
+          const statement = copy.prepare(text);
+          statement.all(...(values as ReadonlyArray<NodeSqlite.SQLInputValue>));
+          return statement.stat("vmStep");
+        };
+        if (hasStat) {
           const fullSteps = stepsFor(candidateQuery!);
           assert.isAbove(fullSteps, 0);
           copy
@@ -7168,15 +7170,17 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           text.includes("retained AS MATERIALIZED"),
         );
         assert.isDefined(retainedQuery);
-        const foldedSteps = stepsFor(retainedQuery!);
-        // Filtering by ID costs 26 VM steps per hidden item. Sorting and grouping
-        // the same items again cost over 270.
-        const hidden = copy
-          .prepare(
-            "DELETE FROM orchestration_v2_projection_turn_items WHERE ordinal BETWEEN 1001 AND 1598",
-          )
-          .run();
-        assert.isAtMost(foldedSteps - stepsFor(retainedQuery!), 40 * Number(hidden.changes));
+        if (hasStat) {
+          const foldedSteps = stepsFor(retainedQuery!);
+          // Filtering by ID costs 26 VM steps per hidden item. Sorting and grouping
+          // the same items again cost over 270.
+          const hidden = copy
+            .prepare(
+              "DELETE FROM orchestration_v2_projection_turn_items WHERE ordinal BETWEEN 1001 AND 1598",
+            )
+            .run();
+          assert.isAtMost(foldedSteps - stepsFor(retainedQuery!), 40 * Number(hidden.changes));
+        }
       }
       yield* sql`DELETE FROM orchestration_v2_projection_turn_items
         WHERE thread_id = ${threadId} AND turn_item_id LIKE '%:work'`;
