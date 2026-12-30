@@ -4,6 +4,10 @@
   "type": "module",
   "exports": {
     "./directoryEntries": "./src/directoryEntries.ts",
+    "./windowsCliShim": {
+      "types": "./src/windowsCliShim.ts",
+      "import": "./src/windowsCliShim.ts"
+    },
     "./read-aloud": "./src/readAloud.ts",
     "./formatBytes": {
       "types": "./src/formatBytes.ts",

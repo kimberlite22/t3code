@@ -1,3 +1,8 @@
+import {
+  DESKTOP_CLI_SHIM_MARKER,
+  DESKTOP_CLI_SHIM_MOVED,
+  renderWindowsCliShim,
+} from "@t3tools/shared/windowsCliShim";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -10,16 +15,13 @@ import { makeComponentLogger } from "./DesktopObservability.ts";
 // AppImage mounts change each run; the launcher must mount the image itself.
 const { logInfo, logWarning } = makeComponentLogger("desktop-cli-shim");
 
-export const MARKER = "Written by T3 Code: runs the desktop app's bundled t3 CLI.";
+export const MARKER = DESKTOP_CLI_SHIM_MARKER;
 
 const SERVER_ENTRY = "apps/server/dist/bin.mjs";
 
 const shellWord = (value: string) => `'${value.replaceAll("'", `'"'"'`)}'`;
-/** cmd.exe expands `%` even inside quotes; Windows paths cannot contain `"`. */
-const cmdText = (value: string) => value.replaceAll("%", "%%");
-const cmdWord = (value: string) => `"${cmdText(value)}"`;
 
-const MOVED = "T3 Code has moved or been removed. Open the app once to update this command.";
+const MOVED = DESKTOP_CLI_SHIM_MOVED;
 
 export type CliShimTarget =
   | { readonly kind: "appimage"; readonly appImage: string; readonly executableName: string }
@@ -34,39 +36,12 @@ export const renderCliShim = (input: {
 }) => {
   const { target } = input;
   if (target.kind === "windows") {
-    const utf8 = [target.executable, target.entry, input.shimPath, input.t3Home].some((value) =>
-      [...value].some((character) => character.codePointAt(0)! > 0x7f),
-    );
-    const restore = utf8 ? ["chcp %t3_codepage% >nul"] : [];
-    return [
-      "@echo off",
-      `rem ${MARKER}`,
-      // Delayed expansion would rewrite `!name!` in paths and arguments.
-      "setlocal EnableExtensions DisableDelayedExpansion",
-      // Ctrl-C skips codepage restoration, so switch to UTF-8 only for non-ASCII install paths.
-      ...(utf8
-        ? [
-            `for /f "tokens=2 delims=:." %%c in ('chcp') do set "t3_codepage=%%c"`,
-            "chcp 65001 >nul",
-          ]
-        : []),
-      `set "T3CODE_CLI_PATH=${cmdText(input.shimPath)}"`,
-      `if not defined T3CODE_HOME set "T3CODE_HOME=${cmdText(input.t3Home)}"`,
-      'set "ELECTRON_RUN_AS_NODE=1"',
-      // Electron's Windows executable starts without stdin; this tells the CLI to reopen the console.
-      'set "T3CODE_DESKTOP_CLI_LAUNCHER=1"',
-      // A goto, not a parenthesized block: "Program Files (x86)" would close the block early.
-      `if exist ${cmdWord(target.executable)} goto run`,
-      ...restore,
-      `echo ${MOVED} 1>&2`,
-      "exit /b 127",
-      ":run",
-      `${cmdWord(target.executable)} ${cmdWord(target.entry)} %*`,
-      'set "t3_exit=%ERRORLEVEL%"',
-      ...restore,
-      "exit /b %t3_exit%",
-      "",
-    ].join("\r\n");
+    return renderWindowsCliShim({
+      executable: target.executable,
+      entry: target.entry,
+      shimPath: input.shimPath,
+      t3Home: input.t3Home,
+    });
   }
   const header = [
     "#!/bin/sh",
