@@ -23,6 +23,7 @@ const next = (input: {
   readonly previous?: ReadonlyArray<ReviewerTask>;
   readonly everyTurns?: number;
   readonly maxRounds?: number | null;
+  readonly newSetup?: boolean;
 }) => {
   const span = nextReviewSpan({
     runs: input.runs,
@@ -31,7 +32,7 @@ const next = (input: {
     previous: input.previous ?? [],
     automatic: true,
     requested: false,
-    newChecks: false,
+    newSetup: input.newSetup ?? false,
     settings: {
       trigger: "changes",
       everyTurns: input.everyTurns ?? 1,
@@ -49,6 +50,12 @@ describe("nextReviewSpan", () => {
     assert.deepEqual(next({ runs: [run(1), fix], changed: [1, 2], previous }), [8, [1, 2]]);
     assert.isNull(next({ runs: [run(1), fix], changed: [1], previous }));
     assert.isNull(next({ runs: [run(1), fix], changed: [1, 2], previous, maxRounds: 7 }));
+  });
+
+  it("reviews the work and its fixes from the start once a thread's own setup changes", () => {
+    const last = { runs: [run(1), fix], changed: [1, 2], previous: reviewed(3), maxRounds: 3 };
+    assert.isNull(next(last));
+    assert.deepEqual(next({ ...last, newSetup: true }), [1, [1, 2]]);
   });
 
   it("counts only turns that changed files, and then covers the turns between them", () => {

@@ -7766,7 +7766,10 @@
   "d71dae2d1974f886": ["Pulsa ", ["shortcut"], " otra vez para salir"],
   "95edd468c7119d8f": "No se pudo volver a abrir la vista",
   "496a0fa75364409a": "No te detengas por cosas que puedes hacer sin mí.",
+  "638f736034fd91fa": "Revisor",
+  "79811e382748bd91": "Usar los revisores de los ajustes",
   "9daf38b8a73dc92c": "Revisiones de este hilo",
+  "6a7ba6b76fa8ef8c": "Revisor",
   "9417f37fca04a2ad": "Rondas de revisión",
   "7288175acced19c9": "Comprobaciones propias, cada vez que el agente se detiene",
   "e28e0aa6fa87ed4f": "Guardar y activar",
@@ -8738,6 +8741,12 @@
   "8901952faafaa1af": "La revisión empezará cuando termine este hilo",
   "1a3900b9e6a4a783": "Revisión iniciada",
   "af9e3ef212553216": "Las revisiones están desactivadas en este hilo",
+  "3b4730b820d3df3d": [
+    "Las revisiones de ",
+    ["model"],
+    " están activadas. La próxima empieza cuando el agente termine."
+  ],
+  "eeb97fa864fd7759": ["Las revisiones de ", ["model"], " están activadas y una ya ha empezado."],
   "59d7d5def1e8aaec": "Las revisiones están activadas. La próxima empieza cuando el agente termine.",
   "46e1a066d4b7290d": "Las revisiones están activadas y una ya ha empezado.",
   "0c815bfb98ab1658": "Activa las revisiones en este hilo",

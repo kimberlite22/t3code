@@ -152,14 +152,21 @@ export const agentReviewStartedMessage = (
 
 /** What to tell someone after a change to a thread's review setup. */
 export const autoReviewMessage = (
-  result: Pick<AgentReviewStartResult, "startsWhenIdle"> | "off",
+  result: Pick<AgentReviewStartResult, "startsWhenIdle" | "picked"> | "off",
   resolve: M = mSource,
-): string =>
-  result === "off"
-    ? resolve(msg("Reviews are off for this thread"))
-    : result.startsWhenIdle
-      ? resolve(msg("Reviews are on. The next one starts when the agent finishes."))
-      : resolve(msg("Reviews are on, and one has started."));
+): string => {
+  if (result === "off") return resolve(msg("Reviews are off for this thread"));
+  if (result.picked !== undefined) {
+    return result.startsWhenIdle
+      ? resolve(
+          msg`Reviews by ${{ model: result.picked.name }} are on. The next one starts when the agent finishes.`,
+        )
+      : resolve(msg`Reviews by ${{ model: result.picked.name }} are on, and one has started.`);
+  }
+  return result.startsWhenIdle
+    ? resolve(msg("Reviews are on. The next one starts when the agent finishes."))
+    : resolve(msg("Reviews are on, and one has started."));
+};
 
 /** The checks as someone edits them: their own, or the built-in ones. */
 export const agentReviewChecksText = ({ checks }: Pick<AgentReviewSettings, "checks">): string =>
@@ -176,6 +183,15 @@ export const autoReviewSetup = (
   current: AgentReviewThread | undefined,
 ): AgentReviewThread =>
   command.mode === "on" && current?.mode === "on" ? { ...current, ...command } : command;
+
+/** A setup typed in one line, which cannot name the thread's own reviewer, with that kept. */
+export const withReviewerOf = (
+  { agentReview }: { readonly agentReview?: AgentReviewThread | undefined },
+  review: AgentReviewThread,
+): AgentReviewThread =>
+  review.mode === "on" && agentReview?.reviewer !== undefined
+    ? { ...review, reviewer: agentReview.reviewer }
+    : review;
 
 /** The start request that keeps reviews on with a setup. */
 export const keepReviewsOn = ({ mode: _mode, ...keepOn }: AgentReviewThread) => ({ keepOn });

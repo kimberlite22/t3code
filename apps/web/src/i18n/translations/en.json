@@ -7627,7 +7627,10 @@
   "d71dae2d1974f886": ["Press ", ["shortcut"], " again to quit"],
   "95edd468c7119d8f": "Could not reopen view",
   "496a0fa75364409a": "Don't stop for things you can do without me.",
+  "638f736034fd91fa": "Reviewer",
+  "79811e382748bd91": "Use the reviewers in settings",
   "9daf38b8a73dc92c": "Reviews for this thread",
+  "6a7ba6b76fa8ef8c": "Reviewer",
   "9417f37fca04a2ad": "Review rounds",
   "7288175acced19c9": "Custom checks, every time the agent stops",
   "e28e0aa6fa87ed4f": "Save and turn on",
@@ -8588,6 +8591,12 @@
   "8901952faafaa1af": "The review starts when this thread finishes",
   "1a3900b9e6a4a783": "Review started",
   "af9e3ef212553216": "Reviews are off for this thread",
+  "3b4730b820d3df3d": [
+    "Reviews by ",
+    ["model"],
+    " are on. The next one starts when the agent finishes."
+  ],
+  "eeb97fa864fd7759": ["Reviews by ", ["model"], " are on, and one has started."],
   "59d7d5def1e8aaec": "Reviews are on. The next one starts when the agent finishes.",
   "46e1a066d4b7290d": "Reviews are on, and one has started.",
   "0c815bfb98ab1658": "Turn on reviews for this thread",

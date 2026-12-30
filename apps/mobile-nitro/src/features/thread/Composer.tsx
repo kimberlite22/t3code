@@ -151,7 +151,7 @@ import {
   useQueuedRunEditSaving,
 } from "../../state/threadRun.ts";
 import { pendingReviewCommentsAtom, takeReviewComments } from "../../state/reviewComments.ts";
-import { sendMessage } from "../../state/threads.ts";
+import { composerSettingsAtom, sendMessage } from "../../state/threads.ts";
 import {
   ComposerEditor,
   type ComposerEditorHandle,
@@ -1237,6 +1237,7 @@ export const Composer = memo(function Composer(props: {
       const changed = await autoReview(
         { environmentId, id: threadId },
         autoReviewSetup(reviews, local.agentReview),
+        appAtomRegistry.get(composerSettingsAtom(props.threadRef)).modelSelection,
       );
       if (!changed && readComposerDraft(draftKey).text === "") {
         restoreDraft(text, records, sending);

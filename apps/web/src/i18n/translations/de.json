@@ -7828,7 +7828,10 @@
   "d71dae2d1974f886": ["Drücke ", ["shortcut"], " erneut zum Beenden"],
   "95edd468c7119d8f": "Ansicht konnte nicht wieder geöffnet werden",
   "496a0fa75364409a": "Hör nicht wegen Dingen auf, die du ohne mich erledigen kannst.",
+  "638f736034fd91fa": "Reviewer",
+  "79811e382748bd91": "Die Reviewer aus den Einstellungen verwenden",
   "9daf38b8a73dc92c": "Reviews für diesen Thread",
+  "6a7ba6b76fa8ef8c": "Reviewer",
   "9417f37fca04a2ad": "Review-Durchgänge",
   "7288175acced19c9": "Eigene Prüfpunkte, jedes Mal wenn der Agent stoppt",
   "e28e0aa6fa87ed4f": "Speichern und einschalten",
@@ -8789,6 +8792,12 @@
   "8901952faafaa1af": "Das Review startet, sobald dieser Thread fertig ist",
   "1a3900b9e6a4a783": "Review gestartet",
   "af9e3ef212553216": "Reviews sind für diesen Thread aus",
+  "3b4730b820d3df3d": [
+    "Reviews durch ",
+    ["model"],
+    " sind an. Das nächste startet, wenn der Agent fertig ist."
+  ],
+  "eeb97fa864fd7759": ["Reviews durch ", ["model"], " sind an, und eines hat begonnen."],
   "59d7d5def1e8aaec": "Reviews sind an. Das nächste startet, wenn der Agent fertig ist.",
   "46e1a066d4b7290d": "Reviews sind an, und eines hat begonnen.",
   "0c815bfb98ab1658": "Reviews für diesen Thread einschalten",

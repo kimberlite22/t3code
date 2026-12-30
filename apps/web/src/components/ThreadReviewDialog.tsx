@@ -1,14 +1,23 @@
+import { useAtomValue } from "@effect/atom-react";
 import {
   agentReviewRoundLimitLabel,
   agentReviewRoundLimits,
 } from "@t3tools/client-runtime/agent-review";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ModelSelection, ScopedThreadRef } from "@t3tools/contracts";
+import { createModelSelection } from "@t3tools/shared/model";
 import { T, useGT, useMessages } from "gt-react";
+import { XIcon } from "lucide-react";
 import { useId, useState } from "react";
 import { create } from "zustand";
 
 import { useAutoReview } from "../hooks/useAutoReview";
+import { useEnvironmentSettings } from "../hooks/useSettings";
+import { getAppModelOptionsForInstance } from "../modelSelection";
+import { NO_PROVIDER_MODEL_SELECTION, providerInstanceEntriesFor } from "../providerInstances";
 import { readThreadShell } from "../state/entities";
+import { providersIgnoringCheckedAtAtom } from "../state/server";
+import { ProviderModelPicker } from "./chat/ProviderModelPicker";
+import { SETTINGS_PICKER_TRIGGER_CLASSNAME } from "./settings/settingsLayout";
 import { DialogWindow } from "./DialogWindow";
 import { Button } from "./ui/button";
 import {
@@ -56,6 +65,7 @@ function ThreadReviewDialog(props: {
     current?.maxRounds === undefined ? FOLLOW_SETTINGS : String(current.maxRounds),
   );
   const [checks, setChecks] = useState(current?.checks ?? "");
+  const [reviewer, setReviewer] = useState(current?.reviewer);
   const [busy, setBusy] = useState(false);
   const roundOptions = [
     { value: FOLLOW_SETTINGS, label: gt`Follow settings` },
@@ -72,6 +82,7 @@ function ThreadReviewDialog(props: {
         ? {}
         : { maxRounds: rounds === "null" ? null : Number(rounds) }),
       ...(checks.trim() === "" ? {} : { checks: checks.trim() }),
+      ...(reviewer === undefined ? {} : { reviewer }),
     });
     if (saved) props.close();
     else setBusy(false);
@@ -91,6 +102,12 @@ function ThreadReviewDialog(props: {
         </DialogHeader>
         <DialogPanel>
           <div className="flex flex-col gap-4">
+            <div className="flex items-center justify-between gap-4">
+              <Label render={<span />}>
+                <T>Reviewer</T>
+              </Label>
+              <ReviewerPicker thread={props.thread} reviewer={reviewer} onChange={setReviewer} />
+            </div>
             <div className="flex items-center justify-between gap-4">
               <Label htmlFor={`${id}-rounds`}>
                 <T>Review rounds</T>
@@ -143,5 +160,62 @@ function ThreadReviewDialog(props: {
         </DialogFooter>
       </DialogPopup>
     </Dialog>
+  );
+}
+
+/** One model for this thread, or the reviewers in settings while none is picked. */
+function ReviewerPicker(props: {
+  readonly thread: ScopedThreadRef;
+  readonly reviewer: ModelSelection | undefined;
+  readonly onChange: (reviewer: ModelSelection | undefined) => void;
+}) {
+  const gt = useGT();
+  const { environmentId } = props.thread;
+  const settings = useEnvironmentSettings(environmentId);
+  const providers = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
+  const [projectId] = useState(() => readThreadShell(props.thread)?.projectId ?? null);
+  const shown = props.reviewer ?? NO_PROVIDER_MODEL_SELECTION;
+  const entries = providerInstanceEntriesFor(providers, settings, projectId);
+  const optionsByInstance = new Map(
+    entries.map((entry) => [
+      entry.instanceId,
+      getAppModelOptionsForInstance(
+        settings,
+        entry,
+        entry.instanceId === shown.instanceId ? shown.model : null,
+        { keepHiddenSelection: true },
+      ),
+    ]),
+  );
+  return (
+    <div className="flex min-w-0 items-center gap-1">
+      <ProviderModelPicker
+        environmentId={environmentId}
+        activeInstanceId={shown.instanceId}
+        model={shown.model}
+        lockedProvider={null}
+        instanceEntries={entries}
+        modelOptionsByInstance={optionsByInstance}
+        isComposerOwned={false}
+        triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+        triggerAriaLabel={gt`Reviewer`}
+        {...(props.reviewer === undefined ? { triggerLabel: gt`Follow settings` } : {})}
+        onInstanceModelChange={(instanceId, model) => {
+          // Picking the same model again keeps its effort and other options.
+          if (instanceId === shown.instanceId && model === shown.model) return;
+          props.onChange(createModelSelection(instanceId, model));
+        }}
+      />
+      {props.reviewer === undefined ? null : (
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label={gt`Use the reviewers in settings`}
+          onClick={() => props.onChange(undefined)}
+        >
+          <XIcon />
+        </Button>
+      )}
+    </div>
   );
 }

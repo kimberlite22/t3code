@@ -4,11 +4,14 @@ import {
   AgentReviewStartError,
   type AgentReviewStartInput,
   type AgentReviewStartResult,
+  type AgentReviewThread,
   CommandId,
+  type ModelSelection,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
   resolveProjectProviderInstanceEnabled,
+  type ServerProvider,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -95,6 +98,14 @@ export class AgentReviewService extends Context.Service<
   }
 >()("t3/orchestration-v2/AgentReviewService") {}
 
+const modelName = (
+  catalog: ReadonlyArray<ServerProvider>,
+  { instanceId, model }: ModelSelection,
+): string =>
+  catalog
+    .find((provider) => provider.instanceId === instanceId)
+    ?.models.find(({ slug }) => slug === model)?.name ?? model;
+
 const make = Effect.gen(function* () {
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -123,6 +134,12 @@ const make = Effect.gen(function* () {
         : { maxRounds: own.maxRounds, followUp: "fix" as const }),
       // A thread's own checks can be about how the agent stops, which a turn without changes shows.
       ...(own?.checks === undefined ? {} : { trigger: "every-turn", everyTurns: 1 }),
+      ...(own?.reviewer === undefined
+        ? {}
+        : {
+            reviewers: [{ id: "thread", modelSelection: own.reviewer, focus: "" }],
+            skipOwnModel: false,
+          }),
     };
     return {
       review,
@@ -316,11 +333,7 @@ const make = Effect.gen(function* () {
                   task.model === modelSelection.model,
               )
             : undefined;
-        const model =
-          catalog
-            .find((provider) => provider.instanceId === modelSelection.instanceId)
-            ?.models.find(({ slug }) => slug === modelSelection.model)?.name ??
-          modelSelection.model;
+        const model = modelName(catalog, modelSelection);
         const ask = (continued: boolean) => ({
           createdBy: "agent" as const,
           creationSource: "server" as const,
@@ -484,6 +497,7 @@ const make = Effect.gen(function* () {
     if (usable.length === 0) return null;
     const reviewedThrough = runs.find((run) => run.id === previous[0]?.review.runId)?.ordinal ?? 0;
     const unreviewed = runs.filter((run) => run.ordinal > reviewedThrough);
+    const { checks, reviewer } = thread.agentReview ?? {};
     const span = nextReviewSpan({
       runs,
       messages: yield* projections.getMessagesById(
@@ -494,12 +508,15 @@ const make = Effect.gen(function* () {
       previous,
       automatic,
       requested: requested.delete(threadId),
-      newChecks:
+      newSetup:
         automatic &&
         previous.length > 0 &&
-        unreviewed.length === 0 &&
-        thread.agentReview?.checks !== undefined &&
-        thread.agentReview.checks !== previous[0]?.review.checks,
+        ((checks !== undefined && checks !== previous[0]?.review.checks) ||
+          (reviewer !== undefined &&
+            !previous.some(
+              (task) =>
+                task.providerInstanceId === reviewer.instanceId && task.model === reviewer.model,
+            ))),
       settings: review,
     });
     if (span === null) return null;
@@ -546,25 +563,50 @@ const make = Effect.gen(function* () {
   });
 
   const request: AgentReviewService["Service"]["request"] = Effect.fn("AgentReviewService.request")(
-    function* ({ threadId, keepOn }) {
+    function* ({ threadId, keepOn, picked }) {
       const refuse = (reason: AgentReviewStartError["reason"]) =>
         new AgentReviewStartError({ threadId, reason });
       const thread = yield* projections.getThread(threadId);
       if (!reviewable(thread)) return yield* refuse("unsupported");
-      const { review, usable } = yield* configuration(thread);
-      if (usable.length === 0) return yield* refuse("no-reviewers");
       if (keepOn !== undefined) {
+        const agent = (yield* startedRuns(threadId)).runs.at(-1)?.modelSelection;
+        // A pick on the agent's own provider is saved on the thread at once.
+        const pick = picked ?? thread.modelSelection;
+        const reviewer = agent !== undefined && pick.model !== agent.model ? pick : undefined;
+        const setup: AgentReviewThread = {
+          mode: "on",
+          ...keepOn,
+          ...(reviewer === undefined ? {} : { reviewer }),
+        };
+        const { usable } = yield* configuration({ ...thread, agentReview: setup });
+        if (usable.length === 0) return yield* refuse("no-reviewers");
+        const command = `server:agent-review:keep-on:${yield* random.uuidV4()}`;
+        if (reviewer !== undefined && agent !== undefined) {
+          yield* threads.dispatch({
+            type: "thread.model-selection.set",
+            commandId: CommandId.make(`${command}:model`),
+            threadId,
+            modelSelection: agent,
+          });
+        }
         yield* threads.dispatch({
           type: "thread.agent-review.set",
-          commandId: CommandId.make(`server:agent-review:keep-on:${yield* random.uuidV4()}`),
+          commandId: CommandId.make(command),
           threadId,
-          review: { mode: "on", ...keepOn },
+          review: setup,
         });
         const results = yield* advance(threadId);
-        return results === null
-          ? { reviewers: usable.length, startsWhenIdle: true }
-          : yield* reviewStarted(threadId, results);
+        return {
+          ...(results === null
+            ? { reviewers: usable.length, startsWhenIdle: true }
+            : yield* reviewStarted(threadId, results)),
+          ...(reviewer === undefined || agent === undefined
+            ? {}
+            : { picked: { name: modelName(yield* providers.getProviders, reviewer), agent } }),
+        };
       }
+      const { review, usable } = yield* configuration(thread);
+      if (usable.length === 0) return yield* refuse("no-reviewers");
       const previous = yield* reviewers(threadId);
       if (previous.length > 0 && reviewOutcome(previous, review.approval) === "running") {
         return yield* refuse("already-running");
@@ -582,7 +624,7 @@ const make = Effect.gen(function* () {
         previous,
         automatic: false,
         requested: true,
-        newChecks: false,
+        newSetup: false,
         settings: review,
       });
       if (span === null) return yield* refuse("nothing-to-review");

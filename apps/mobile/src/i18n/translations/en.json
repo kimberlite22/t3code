@@ -4499,6 +4499,12 @@
   "8901952faafaa1af": "The review starts when this thread finishes",
   "1a3900b9e6a4a783": "Review started",
   "af9e3ef212553216": "Reviews are off for this thread",
+  "3b4730b820d3df3d": [
+    "Reviews by ",
+    ["model"],
+    " are on. The next one starts when the agent finishes."
+  ],
+  "eeb97fa864fd7759": ["Reviews by ", ["model"], " are on, and one has started."],
   "59d7d5def1e8aaec": "Reviews are on. The next one starts when the agent finishes.",
   "46e1a066d4b7290d": "Reviews are on, and one has started.",
   "0c815bfb98ab1658": "Turn on reviews for this thread",

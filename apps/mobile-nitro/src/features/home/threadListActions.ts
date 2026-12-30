@@ -5,6 +5,7 @@ import {
   autoReviewMessage,
   autoReviewSetup,
   keepReviewsOn,
+  withReviewerOf,
 } from "@t3tools/client-runtime/agent-review";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
@@ -20,7 +21,11 @@ import {
 import { canSnooze, resolveCustomSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
-import { type AgentReviewThread, AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import {
+  type AgentReviewThread,
+  AuthOrchestrationOperateScope,
+  type ModelSelection,
+} from "@t3tools/contracts";
 import { parseAutoReviewCommand } from "@t3tools/shared/composerTrigger";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
@@ -43,6 +48,7 @@ import {
 } from "../../state/threadOrder.ts";
 import {
   environmentThreadShells,
+  releaseSavedModelPick,
   showLatestThreadRows,
   steadyNavigationThreadShellsAtom,
   steadyShellsHoldingAtom,
@@ -687,6 +693,8 @@ export async function setThreadHiddenFromAgents(input: Thread, hidden: boolean) 
 export async function autoReview(
   { environmentId, id: threadId }: Pick<Thread, "environmentId" | "id">,
   review: AgentReviewThread,
+  /** The composer's model pick when it is not saved on the thread yet. */
+  picked?: ModelSelection,
 ): Promise<boolean> {
   const result =
     review.mode === "off"
@@ -699,7 +707,14 @@ export async function autoReview(
       : await runAtomCommand(
           appAtomRegistry,
           orchestrationEnvironment.startAgentReview,
-          { environmentId, input: { threadId, ...keepReviewsOn(review) } },
+          {
+            environmentId,
+            input: {
+              threadId,
+              ...keepReviewsOn(review),
+              ...(picked === undefined ? {} : { picked }),
+            },
+          },
           { reportFailure: false },
         );
   if (result._tag === "Failure") {
@@ -709,7 +724,12 @@ export async function autoReview(
     );
     return false;
   }
-  alert(autoReviewMessage("startsWhenIdle" in result.value ? result.value : "off", m), "");
+  const outcome = "startsWhenIdle" in result.value ? result.value : "off";
+  if (picked !== undefined && outcome !== "off" && outcome.picked !== undefined) {
+    // The pick reviews now, so the composer goes back to the agent's model.
+    releaseSavedModelPick({ environmentId, threadId }, picked);
+  }
+  alert(autoReviewMessage(outcome, m), "");
   return true;
 }
 
@@ -724,7 +744,7 @@ export async function reviewThread(input: Thread, action: AgentReviewThreadActio
       confirmText: m(msg("Save and turn on")),
     });
     const review = text === undefined ? null : parseAutoReviewCommand(`/autoreview ${text}`);
-    return review !== null && autoReview(thread, review);
+    return review !== null && autoReview(thread, withReviewerOf(thread, review));
   }
   const title =
     action === "now" ? m(msg("Review not started")) : m(msg("Failed to change reviews"));

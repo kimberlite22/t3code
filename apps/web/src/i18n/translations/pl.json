@@ -8536,7 +8536,10 @@
   "d71dae2d1974f886": ["Naciśnij ", ["shortcut"], " ponownie, aby wyjść"],
   "95edd468c7119d8f": "Nie udało się ponownie otworzyć widoku",
   "496a0fa75364409a": "Nie zatrzymuj się przy rzeczach, które możesz zrobić beze mnie.",
+  "638f736034fd91fa": "Recenzent",
+  "79811e382748bd91": "Użyj recenzentów z ustawień",
   "9daf38b8a73dc92c": "Przeglądy dla tego wątku",
+  "6a7ba6b76fa8ef8c": "Recenzent",
   "9417f37fca04a2ad": "Rundy przeglądu",
   "7288175acced19c9": "Własne punkty kontroli, za każdym razem, gdy agent się zatrzyma",
   "e28e0aa6fa87ed4f": "Zapisz i włącz",
@@ -9670,6 +9673,12 @@
   "8901952faafaa1af": "Przegląd rozpocznie się, gdy ten wątek skończy pracę",
   "1a3900b9e6a4a783": "Rozpoczęto przegląd",
   "af9e3ef212553216": "Przeglądy są wyłączone dla tego wątku",
+  "3b4730b820d3df3d": [
+    "Przeglądy przez ",
+    ["model"],
+    " są włączone. Następny zacznie się, gdy agent skończy."
+  ],
+  "eeb97fa864fd7759": ["Przeglądy przez ", ["model"], " są włączone i jeden już się zaczął."],
   "59d7d5def1e8aaec": "Przeglądy są włączone. Następny zacznie się, gdy agent skończy.",
   "46e1a066d4b7290d": "Przeglądy są włączone i jeden już się zaczął.",
   "0c815bfb98ab1658": "Włącz przeglądy w tym wątku",

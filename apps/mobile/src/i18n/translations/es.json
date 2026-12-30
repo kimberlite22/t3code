@@ -4569,6 +4569,12 @@
   "8901952faafaa1af": "La revisión empezará cuando termine este hilo",
   "1a3900b9e6a4a783": "Revisión iniciada",
   "af9e3ef212553216": "Las revisiones están desactivadas en este hilo",
+  "3b4730b820d3df3d": [
+    "Las revisiones de ",
+    ["model"],
+    " están activadas. La próxima empieza cuando el agente termine."
+  ],
+  "eeb97fa864fd7759": ["Las revisiones de ", ["model"], " están activadas y una ya ha empezado."],
   "59d7d5def1e8aaec": "Las revisiones están activadas. La próxima empieza cuando el agente termine.",
   "46e1a066d4b7290d": "Las revisiones están activadas y una ya ha empezado.",
   "0c815bfb98ab1658": "Activa las revisiones en este hilo",

@@ -217,6 +217,32 @@ describe("Spec: Agent Reviews", () => {
     },
   );
 
+  it.effect("reviews with a newly picked model while the agent keeps its own", () => {
+    const worker = Thread.ref("review-pick");
+    const [first, second] = [Thread.ref("review-pick-1"), Thread.ref("review-pick-2")];
+    const pick = (model: string) => ({ instanceId: ProviderInstanceId.make("codex"), model });
+    return storyWith("review-pick", { automatic: false })(
+      Story.runningTurn(worker, "Add a cache"),
+      replies(worker, "CACHE_ADDED"),
+      Story.autoReview(worker, {}),
+      Story.reviewer(worker, { as: first }),
+      Story.turnStarts(first, /CACHE_ADDED/, { model: "review-model" }),
+      replies(first, "Verdict: approved"),
+
+      Story.advance("1 second"),
+      Story.when(Thread.setModel(worker, pick("picked-model"))),
+      Story.autoReview(worker, {}),
+      Story.reviewer(worker, { as: second }),
+      Story.turnStarts(second, /CACHE_ADDED/, { model: "picked-model" }),
+      replies(second, "It leaks.\n\nVerdict: changes requested"),
+      Story.turnStarts(worker, /It leaks/, { model: "test-model" }),
+      Story.projection(worker, (p) => {
+        assert.equal(p.thread.modelSelection.model, "test-model");
+        assert.deepEqual(p.thread.agentReview, { mode: "on", reviewer: pick("picked-model") });
+      }),
+    );
+  });
+
   it.effect("leaves a stopped review alone and starts over with the user's next turn", () => {
     const worker = Thread.ref("review-stop");
     const [first, second] = [Thread.ref("review-stop-1"), Thread.ref("review-stop-2")];

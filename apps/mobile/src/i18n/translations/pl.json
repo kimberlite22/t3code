@@ -4699,6 +4699,12 @@
   "8901952faafaa1af": "Przegląd rozpocznie się, gdy ten wątek skończy pracę",
   "1a3900b9e6a4a783": "Rozpoczęto przegląd",
   "af9e3ef212553216": "Przeglądy są wyłączone dla tego wątku",
+  "3b4730b820d3df3d": [
+    "Przeglądy przez ",
+    ["model"],
+    " są włączone. Następny zacznie się, gdy agent skończy."
+  ],
+  "eeb97fa864fd7759": ["Przeglądy przez ", ["model"], " są włączone i jeden już się zaczął."],
   "59d7d5def1e8aaec": "Przeglądy są włączone. Następny zacznie się, gdy agent skończy.",
   "46e1a066d4b7290d": "Przeglądy są włączone i jeden już się zaczął.",
   "0c815bfb98ab1658": "Włącz przeglądy w tym wątku",

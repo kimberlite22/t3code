@@ -4527,6 +4527,8 @@
   "8901952faafaa1af": "Granskningen startar när den här tråden är klar",
   "1a3900b9e6a4a783": "Granskningen har startat",
   "af9e3ef212553216": "Granskningar är av för den här tråden",
+  "3b4730b820d3df3d": ["Granskningar av ", ["model"], " är på. Nästa startar när agenten är klar."],
+  "eeb97fa864fd7759": ["Granskningar av ", ["model"], " är på, och en har startat."],
   "59d7d5def1e8aaec": "Granskningar är på. Nästa startar när agenten är klar.",
   "46e1a066d4b7290d": "Granskningar är på, och en har startat.",
   "0c815bfb98ab1658": "Slå på granskningar för den här tråden",

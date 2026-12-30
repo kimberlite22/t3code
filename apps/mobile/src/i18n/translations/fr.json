@@ -4587,6 +4587,12 @@
   "8901952faafaa1af": "La revue commencera quand ce fil aura terminé",
   "1a3900b9e6a4a783": "Revue lancée",
   "af9e3ef212553216": "Les revues sont désactivées pour ce fil",
+  "3b4730b820d3df3d": [
+    "Les revues par ",
+    ["model"],
+    " sont activées. La prochaine démarre quand l’agent a terminé."
+  ],
+  "eeb97fa864fd7759": ["Les revues par ", ["model"], " sont activées et l’une d’elles a démarré."],
   "59d7d5def1e8aaec": "Les revues sont activées. La prochaine démarre quand l’agent a terminé.",
   "46e1a066d4b7290d": "Les revues sont activées et l’une d’elles a démarré.",
   "0c815bfb98ab1658": "Activer les revues pour ce fil",

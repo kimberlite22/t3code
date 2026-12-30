@@ -401,6 +401,7 @@ import { resolveScrollToEndClearance } from "./composerFooterLayout";
 import { ChatHeader } from "./chat/ChatHeader";
 import { useSideChat } from "./chat/useSideChat";
 import { useAutoReview } from "../hooks/useAutoReview";
+import { unsavedModelPick } from "./chat/useApplyThreadModelPick";
 import { agentReviewThreadChoice, autoReviewSetup } from "@t3tools/client-runtime/agent-review";
 import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { useOpenSurfaceInMainView } from "../hooks/useOpenSurfaceInMainView";
@@ -3855,7 +3856,11 @@ export default function ChatView(props: ChatViewProps) {
     sideChatDisabledReason,
     onAutoReview: autoReviewAvailable
       ? (command) =>
-          autoReview(routeThreadRef, autoReviewSetup(command, serverThreadShell.agentReview))
+          autoReview(
+            routeThreadRef,
+            autoReviewSetup(command, serverThreadShell.agentReview),
+            unsavedModelPick(routeThreadRef),
+          )
       : undefined,
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,

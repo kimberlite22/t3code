@@ -7813,7 +7813,10 @@
   "d71dae2d1974f886": ["Appuyez à nouveau sur ", ["shortcut"], " pour quitter"],
   "95edd468c7119d8f": "Impossible de rouvrir la vue",
   "496a0fa75364409a": "Ne t’arrête pas pour des choses que tu peux faire sans moi.",
+  "638f736034fd91fa": "Relecteur",
+  "79811e382748bd91": "Utiliser les relecteurs des paramètres",
   "9daf38b8a73dc92c": "Revues pour ce fil",
+  "6a7ba6b76fa8ef8c": "Relecteur",
   "9417f37fca04a2ad": "Cycles de revue",
   "7288175acced19c9": "Vérifications personnalisées, à chaque arrêt de l’agent",
   "e28e0aa6fa87ed4f": "Enregistrer et activer",
@@ -8785,6 +8788,12 @@
   "8901952faafaa1af": "La revue commencera quand ce fil aura terminé",
   "1a3900b9e6a4a783": "Revue lancée",
   "af9e3ef212553216": "Les revues sont désactivées pour ce fil",
+  "3b4730b820d3df3d": [
+    "Les revues par ",
+    ["model"],
+    " sont activées. La prochaine démarre quand l’agent a terminé."
+  ],
+  "eeb97fa864fd7759": ["Les revues par ", ["model"], " sont activées et l’une d’elles a démarré."],
   "59d7d5def1e8aaec": "Les revues sont activées. La prochaine démarre quand l’agent a terminé.",
   "46e1a066d4b7290d": "Les revues sont activées et l’une d’elles a démarré.",
   "0c815bfb98ab1658": "Activer les revues pour ce fil",

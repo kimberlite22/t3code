@@ -76,8 +76,8 @@ export function nextReviewSpan(input: {
   readonly previous: ReadonlyArray<ReviewerTask>;
   readonly automatic: boolean;
   readonly requested: boolean;
-  /** The thread got checks the last review did not have, and did nothing since. */
-  readonly newChecks: boolean;
+  /** The thread got checks or a reviewer the last round did not have, so it is due once more. */
+  readonly newSetup: boolean;
   readonly settings: Pick<AgentReviewSettings, "trigger" | "everyTurns" | "maxRounds">;
 }): ReviewSpan | null {
   const { settings } = input;
@@ -87,21 +87,6 @@ export function nextReviewSpan(input: {
   const reviewedThrough = input.runs.find((run) => run.id === previous?.runId)?.ordinal ?? 0;
   const completed = input.runs.filter((run) => run.status === "completed");
   const unreviewed = completed.filter((run) => run.ordinal > reviewedThrough);
-  if (input.requested || input.newChecks) {
-    // Asked again with nothing new, the same work is reviewed again.
-    const from = input.runs.find((run) => run.id === previous?.fromRunId)?.ordinal ?? 0;
-    const runs =
-      unreviewed.length > 0
-        ? unreviewed
-        : completed.filter((run) => run.ordinal >= from && run.ordinal <= reviewedThrough);
-    return runs.length === 0 ? null : { runs, round: 1, requested: input.requested };
-  }
-  // A stopped or failed turn is the user's to pick up.
-  if (latest.status !== "completed" || unreviewed.length === 0) return null;
-  const counted =
-    settings.trigger === "every-turn"
-      ? unreviewed
-      : unreviewed.filter((run) => input.changedRunIds.has(run.id));
   const fixIndex =
     previous === undefined
       ? -1
@@ -113,26 +98,46 @@ export function nextReviewSpan(input: {
     !unreviewed
       .slice(fixIndex + 1)
       .some((run) => input.messages.get(run.userMessageId)?.createdBy === "user");
-  if (previous !== undefined && continues) {
-    if (!input.automatic && previous.requested !== true) return null;
-    if (settings.maxRounds !== null && previous.round >= settings.maxRounds) return null;
-    // Counting only turns with changes, an answer without one leaves the decision to the user.
-    if (counted.length === 0) return null;
-    const from = input.runs.find((run) => run.id === previous.fromRunId)?.ordinal ?? 0;
-    return {
-      runs: completed.filter((run) => run.ordinal >= from),
-      round: previous.round + 1,
-      requested: previous.requested === true,
-    };
-  }
-  if (!input.automatic || counted.length < settings.everyTurns) return null;
-  // A thread's first automatic review leaves out the turns from before reviews were on.
-  const first = previous === undefined ? counted.at(-settings.everyTurns) : unreviewed[0];
-  return {
-    runs: unreviewed.filter((run) => run.ordinal >= (first?.ordinal ?? 0)),
-    round: 1,
-    requested: false,
+  const again = (): ReviewSpan | null => {
+    // With nothing new, or only fixes to it, the same work is reviewed again.
+    const from =
+      continues || unreviewed.length === 0
+        ? input.runs.find((run) => run.id === previous?.fromRunId)
+        : unreviewed[0];
+    const runs = completed.filter((run) => run.ordinal >= (from?.ordinal ?? 0));
+    return runs.length === 0 ? null : { runs, round: 1, requested: input.requested };
   };
+  const dueRound = (): ReviewSpan | null => {
+    if (unreviewed.length === 0) return null;
+    const counted =
+      settings.trigger === "every-turn"
+        ? unreviewed
+        : unreviewed.filter((run) => input.changedRunIds.has(run.id));
+    if (previous !== undefined && continues) {
+      if (!input.automatic && previous.requested !== true) return null;
+      if (settings.maxRounds !== null && previous.round >= settings.maxRounds) return null;
+      // Counting only turns with changes, an answer without one leaves the decision to the user.
+      if (counted.length === 0) return null;
+      const from = input.runs.find((run) => run.id === previous.fromRunId)?.ordinal ?? 0;
+      return {
+        runs: completed.filter((run) => run.ordinal >= from),
+        round: previous.round + 1,
+        requested: previous.requested === true,
+      };
+    }
+    if (!input.automatic || counted.length < settings.everyTurns) return null;
+    // A thread's first automatic review leaves out the turns from before reviews were on.
+    const first = previous === undefined ? counted.at(-settings.everyTurns) : unreviewed[0];
+    return {
+      runs: unreviewed.filter((run) => run.ordinal >= (first?.ordinal ?? 0)),
+      round: 1,
+      requested: false,
+    };
+  };
+  if (input.requested) return again();
+  // A stopped or failed turn is the user's to pick up.
+  if (latest.status !== "completed") return null;
+  return dueRound() ?? (input.newSetup ? again() : null);
 }
 
 export const REVIEW_OUTPUT_SCHEMA = {

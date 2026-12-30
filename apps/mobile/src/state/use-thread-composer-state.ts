@@ -826,6 +826,7 @@ export function useThreadComposerState(input: {
           thread,
           autoReviewSetup(autoReview, selectedThreadShell?.agentReview),
           resolve,
+          draft.modelSelection,
         ))
       ) {
         await mergeComposerDraftContent(threadKey, {

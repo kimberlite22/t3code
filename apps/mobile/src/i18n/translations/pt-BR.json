@@ -4563,6 +4563,12 @@
   "8901952faafaa1af": "A revisão começa quando esta thread terminar",
   "1a3900b9e6a4a783": "Revisão iniciada",
   "af9e3ef212553216": "As revisões estão desativadas nesta thread",
+  "3b4730b820d3df3d": [
+    "As revisões por ",
+    ["model"],
+    " estão ativadas. A próxima começa quando o agente terminar."
+  ],
+  "eeb97fa864fd7759": ["As revisões por ", ["model"], " estão ativadas, e uma já começou."],
   "59d7d5def1e8aaec": "As revisões estão ativadas. A próxima começa quando o agente terminar.",
   "46e1a066d4b7290d": "As revisões estão ativadas, e uma já começou.",
   "0c815bfb98ab1658": "Ativar as revisões nesta thread",

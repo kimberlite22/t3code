@@ -98,6 +98,8 @@ const threadSetup = {
    * turn is reviewed while it is set, because a check can be about how the agent stops.
    */
   checks: Schema.optionalKey(TrimmedNonEmptyString),
+  /** Reviews this thread instead of the reviewers in settings. */
+  reviewer: Schema.optionalKey(ModelSelection),
 };
 
 /** A thread's own review setup. */
@@ -150,6 +152,11 @@ export const AgentReviewStartInput = Schema.Struct({
   threadId: ThreadId,
   /** Also turns on automatic reviews with this setup. Then having nothing to review yet is fine. */
   keepOn: Schema.optional(Schema.Struct(threadSetup)),
+  /**
+   * With `keepOn`, the model picked in the composer and not saved on the thread yet. When it is not
+   * the agent's, it reviews the thread and the agent keeps its own.
+   */
+  picked: Schema.optional(ModelSelection),
 });
 export type AgentReviewStartInput = typeof AgentReviewStartInput.Type;
 
@@ -157,6 +164,8 @@ export const AgentReviewStartResult = Schema.Struct({
   reviewers: PositiveInt,
   /** No review started yet: it waits until the thread finishes its work. */
   startsWhenIdle: Schema.Boolean,
+  /** The composer's pick became this thread's reviewer, so the thread is back on `agent`. */
+  picked: Schema.optional(Schema.Struct({ name: TrimmedNonEmptyString, agent: ModelSelection })),
 });
 export type AgentReviewStartResult = typeof AgentReviewStartResult.Type;
 
@@ -179,7 +188,7 @@ export class AgentReviewStartError extends Schema.TaggedError<AgentReviewStartEr
   override get message(): string {
     switch (this.reason) {
       case "no-reviewers":
-        return "No usable reviewer is set up. Add one under Reviews in Settings.";
+        return "No usable reviewer is set up. Add one under Reviews in Settings, or pick its model before you send /autoreview.";
       case "nothing-to-review":
         return "This thread has no finished turn to review.";
       case "already-running":

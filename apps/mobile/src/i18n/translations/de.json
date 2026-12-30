@@ -4546,6 +4546,12 @@
   "8901952faafaa1af": "Das Review startet, sobald dieser Thread fertig ist",
   "1a3900b9e6a4a783": "Review gestartet",
   "af9e3ef212553216": "Reviews sind für diesen Thread aus",
+  "3b4730b820d3df3d": [
+    "Reviews durch ",
+    ["model"],
+    " sind an. Das nächste startet, wenn der Agent fertig ist."
+  ],
+  "eeb97fa864fd7759": ["Reviews durch ", ["model"], " sind an, und eines hat begonnen."],
   "59d7d5def1e8aaec": "Reviews sind an. Das nächste startet, wenn der Agent fertig ist.",
   "46e1a066d4b7290d": "Reviews sind an, und eines hat begonnen.",
   "0c815bfb98ab1658": "Reviews für diesen Thread einschalten",
