@@ -3791,22 +3791,44 @@ export const make = Effect.gen(function* () {
         )
       : null;
     const result = yield* Effect.gen(function* () {
-      // Publishing records the upstream, which the PR step needs to find the head branch.
+      const pushedRemoteRef = (() => {
+        if (!push || !push.upstreamBranch) return undefined;
+        if ("pushRemote" in push && push.pushRemote) {
+          return { remoteName: push.pushRemote, upstreamRef: push.upstreamBranch };
+        }
+        if (push.status === "pushed" && !status.hasUpstream && push.setUpstream === false) {
+          const slash = push.upstreamBranch.indexOf("/");
+          if (slash > 0 && slash < push.upstreamBranch.length - 1) {
+            return {
+              remoteName: push.upstreamBranch.slice(0, slash),
+              upstreamRef: push.upstreamBranch,
+            };
+          }
+        }
+        return undefined;
+      })();
+      // Publishing normally records the upstream in .git/config. When that write fails
+      // (config lock or Permission denied), proceed with the pushed remote ref so
+      // openPrFromBranch verifies the remote SHA and still opens the PR.
       if (!status.hasUpstream && push?.status === "pushed" && push.setUpstream === false) {
-        return yield* new GitManagerError({
-          operation: "createPullRequest",
-          cwd: input.cwd,
-          reason: "upstream-not-recorded",
-          detail: `Pushed ${status.branch} to ${push.upstreamBranch}, but could not record it as the branch's upstream. Set the upstream, then try again.`,
-        });
+        if (pushedRemoteRef === undefined) {
+          return yield* new GitManagerError({
+            operation: "createPullRequest",
+            cwd: input.cwd,
+            reason: "upstream-not-recorded",
+            detail: `Pushed ${status.branch} to ${push.upstreamBranch}, but could not record it as the branch's upstream. Set the upstream, then try again.`,
+          });
+        }
+        yield* Effect.logWarning(
+          "GitManager.pushAndOpenPullRequest continuing after upstream config write failed",
+          { cwd: input.cwd, branch: status.branch, upstreamBranch: push.upstreamBranch },
+        );
       }
       const opened = openPrFromBranch(
         input.cwd,
         null,
         () => Effect.void,
-        push && "pushRemote" in push && push.pushRemote && push.upstreamBranch
-          ? { remoteName: push.pushRemote, upstreamRef: push.upstreamBranch }
-          : undefined,
+        pushedRemoteRef,
         input.baseBranch,
         input.draft === true,
         () => Effect.succeed({ title: input.title, body: input.body }),

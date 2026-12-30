@@ -4010,26 +4010,29 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       yield* runGit(repoDir, ["fetch", "origin"]);
       yield* runGit(repoDir, ["reset", "--hard", "origin/feature/unpushed"]);
 
-      // A publish whose upstream cannot be recorded says so instead of claiming nothing was pushed.
+      // A publish whose upstream cannot be recorded still opens the PR from the pushed remote ref.
       yield* runGit(repoDir, ["checkout", "-b", "feature/locked"]);
       const lockPath = NodePath.join(repoDir, ".git", "config.lock");
       NodeFS.writeFileSync(lockPath, "");
       const locked = yield* makeManager({ providerScenario: { prListSequence: [[], []] } });
-      // The upstream write retries on the real clock before giving up.
-      const lockedError = yield* Effect.flip(
-        TestClock.withLive(
-          locked.manager.createPullRequest({
-            cwd: repoDir,
-            projectId: ProjectId.make("project-1"),
-            title: "Feature",
-            body: "Body",
-          }),
-        ),
+      // The upstream write retries on the real clock before falling back to the pushed remote ref.
+      const lockedResult = yield* TestClock.withLive(
+        locked.manager.createPullRequest({
+          cwd: repoDir,
+          projectId: ProjectId.make("project-1"),
+          title: "Feature",
+          body: "Body",
+        }),
       );
       NodeFS.rmSync(lockPath);
-      expect(lockedError.message).toContain("could not record it as the branch's upstream");
+      expect(lockedResult).toMatchObject({
+        status: "created",
+        baseBranch: "main",
+        headBranch: "feature/locked",
+        title: "Feature",
+      });
       expect(yield* remoteHead("feature/locked")).toBe(yield* localHead());
-      expect(created(locked.providerCalls)).toEqual([]);
+      expect(created(locked.providerCalls)).toHaveLength(1);
       yield* runGit(repoDir, ["checkout", "feature/unpushed"]);
 
       const open = {
