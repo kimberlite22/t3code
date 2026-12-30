@@ -107,6 +107,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
         : coverage;
     const selected = selectHistory({
       messages,
+      replayPreparedHistory: true,
       coverage: fullCoverage,
       omittedItems: pending.reduce((sum, handoff) => sum + (handoff.history?.omittedItems ?? 0), 0),
       omittedItemIds: pending.flatMap((handoff) => handoff.history?.omittedItemIds ?? []),

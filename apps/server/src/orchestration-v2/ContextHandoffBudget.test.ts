@@ -291,6 +291,91 @@ describe("handoff budget", () => {
       assert.isAtMost(historyCost(selected.messages, selected.context), budget);
     });
 
+    it("keeps a correction when it and the proposal it revokes cannot both fit", () => {
+      const goal = user(1, "Prepare a release");
+      const plan: OrchestrationV2HistoricalMessage = {
+        ...assistant(1, "Publish the packages".padEnd(36_000, "x")),
+        kind: "proposed_plan",
+      };
+      const correction = user(2, "Do not publish".padEnd(33_000, "y"));
+      const answer = assistant(2, "Understood");
+      const latest = user(3, "Continue");
+      const selected = selectHistory({
+        messages: [goal, plan, correction, answer, latest],
+        humanMessageIds: new Set([goal.itemId, correction.itemId, latest.itemId]),
+        coverage: "runs 1-3",
+        budget,
+      });
+      assert.deepEqual(selected.messages, [goal, correction, answer, latest]);
+      assert.deepEqual(selected.omittedItemIds, [plan.itemId]);
+      assert.isAtMost(historyCost(selected.messages, selected.context), budget);
+    });
+
+    it("keeps recent failure evidence and results ahead of automated review traffic", () => {
+      const goal = user(1, "Review the release");
+      const reviews = Array.from({ length: 100 }, (_, i) =>
+        historicalMessage({
+          ...item(`review-${i}`, i + 2),
+          type: "user_message",
+          createdBy: "agent",
+          creationSource: "mcp",
+          messageId: MessageId.make(`review-${i}`),
+          inputIntent: "turn_start",
+          text: "Recheck the change".padEnd(1000, "x"),
+          attachments: [],
+        })!,
+      );
+      const result = assistant(102, "Signing succeeded".padEnd(4000, "r"));
+      const status = assistant(103, "Checking the upload");
+      const error = { ...assistant(104, "Upload rejected".padEnd(4000, "e")), kind: "error" };
+      const retry = user(105, "Retry");
+      const selected = selectHistory({
+        messages: [goal, ...reviews, result, status, error, retry],
+        humanMessageIds: new Set([goal.itemId, retry.itemId]),
+        coverage: "review",
+        budget,
+      });
+      assert.deepEqual(selected.messages.slice(-4), [result, status, error, retry]);
+      assert.isAbove(selected.omittedItems, 0);
+      assert.isAtMost(historyCost(selected.messages, selected.context), budget);
+    });
+
+    it("fits an intervening correction in shared run headers without dropping recent history", () => {
+      const goal = user(1, "Check the packages");
+      const correction = user(2, "Keep the build private".padEnd(1500, "x"));
+      const progress = Array.from({ length: 200 }, (_, i) =>
+        turn(`progress-${i}`, 2, "assistant", "x".repeat(400)),
+      );
+      const latest = user(3, "Continue");
+      const input = {
+        messages: [goal, correction, ...progress, latest],
+        coverage: "runs 1-3",
+        budget,
+      };
+      const baseline = selectHistory(input);
+      assert.notInclude(baseline.messages, correction);
+      const prepared = selectHistory({
+        ...input,
+        humanMessageIds: new Set([goal.itemId, correction.itemId, latest.itemId]),
+      });
+      assert.deepEqual(prepared.messages, [goal, correction, ...baseline.messages.slice(1)]);
+      assert.isAtMost(historyCost(prepared.messages, prepared.context), budget);
+      const replay = selectHistory({
+        ...input,
+        messages: prepared.messages,
+        omittedItems: prepared.omittedItems,
+        omittedItemIds: prepared.omittedItemIds,
+        replayPreparedHistory: true,
+      });
+      assert.deepEqual(replay.messages, prepared.messages);
+      assert.isAtMost(historyCost(replay.messages, replay.context), budget);
+      const smaller = { ...input, messages: prepared.messages, budget: 16_000 };
+      assert.deepEqual(
+        selectHistory({ ...smaller, replayPreparedHistory: true }),
+        selectHistory(smaller),
+      );
+    });
+
     it("classifies /compact before history drops its attachments", () => {
       const compact = (attachments: ReadonlyArray<ChatAttachment>) =>
         historicalMessage({

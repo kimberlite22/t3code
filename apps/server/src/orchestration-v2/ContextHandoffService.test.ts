@@ -9,6 +9,7 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
   type OrchestrationV2AppThread,
@@ -132,6 +133,58 @@ it.layer(layerTest)("ContextHandoffService legacy import", (it) => {
 });
 
 it.layer(layerTest)("ContextHandoffService token cap", (it) => {
+  it.effect(
+    "only recovers human instructions from space saved by consecutive progress updates",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+        const request = (id: string, ordinal: number) => {
+          const entry = importedItem({ role: "user", id, text: id.padEnd(1500, "x"), ordinal });
+          if (entry.type !== "user_message") throw new Error("Expected user message");
+          return entry;
+        };
+        const correction = request("Hold publication", 2);
+        const review = {
+          ...request("Review", 3),
+          createdBy: "agent" as const,
+          creationSource: "mcp" as const,
+        };
+        const automation = { ...request("Task", 4), scheduledTaskId: ScheduledTaskId.make("task") };
+        const progress = Array.from({ length: 200 }, (_, i) => ({
+          ...importedItem({
+            role: "assistant",
+            id: `update-${i}`,
+            text: "x".repeat(400),
+            ordinal: i + 5,
+          }),
+          runId: RunId.make("run:progress"),
+        }));
+        const handoff = yield* service.prepareProviderHandoff({
+          threadId: correction.threadId,
+          targetRunId: RunId.make("run:handoff"),
+          transferId: null,
+          fromProviderThreadIds: [ProviderThreadId.make("provider-thread:source")],
+          toProviderThreadId: ProviderThreadId.make("provider-thread:target"),
+          fromProviderInstanceId: ProviderInstanceId.make("codex"),
+          toProviderInstanceId: ProviderInstanceId.make("claude"),
+          coveredRunOrdinals: { from: 1, to: 5 },
+          createdAt: DateTime.makeUnsafe("2026-01-02T00:00:00.000Z"),
+          strategy: "full_thread_summary",
+          items: [
+            request("Prepare a release", 1),
+            correction,
+            review,
+            automation,
+            ...progress,
+            request("Continue", 205),
+          ],
+        });
+        assert.include(handoff.summaryText, correction.text);
+        assert.include(handoff.history?.omittedItemIds ?? [], review.id);
+        assert.include(handoff.history?.omittedItemIds ?? [], automation.id);
+      }),
+  );
+
   it.effect("keeps a long answer and its Reply link within the token cap", () =>
     Effect.gen(function* () {
       const service = yield* ContextHandoffService.ContextHandoffServiceV2;

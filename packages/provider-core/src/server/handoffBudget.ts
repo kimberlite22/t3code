@@ -211,18 +211,27 @@ export function historicalMessage(
   };
 }
 
+function sameHistoricalRun(
+  message: OrchestrationV2HistoricalMessage,
+  previous?: OrchestrationV2HistoricalMessage,
+): boolean {
+  return (
+    message.runId !== null &&
+    previous?.runId === message.runId &&
+    previous.threadId === message.threadId &&
+    previous.providerThreadId === message.providerThreadId
+  );
+}
+
+const sameRunSource = "same thread and run";
+const fullSource = (message: OrchestrationV2HistoricalMessage) =>
+  `thread=${message.threadId}; run=${message.runId ?? "imported"}; provider-thread=${message.providerThreadId ?? "none"}`;
+
 function renderHistoricalMessage(
   message: OrchestrationV2HistoricalMessage,
   previous?: OrchestrationV2HistoricalMessage,
 ): string {
-  const sameRun =
-    message.runId !== null &&
-    previous?.runId === message.runId &&
-    previous.threadId === message.threadId &&
-    previous.providerThreadId === message.providerThreadId;
-  const source = sameRun
-    ? "same thread and run"
-    : `thread=${message.threadId}; run=${message.runId ?? "imported"}; provider-thread=${message.providerThreadId ?? "none"}`;
+  const source = sameHistoricalRun(message, previous) ? sameRunSource : fullSource(message);
   return `[Historical ${message.role}; ${message.kind}; ${source}; item=${message.itemId}; status=${message.status}${message.runStatus === undefined ? "" : `; run-status=${message.runStatus}`}]\n${message.text}`;
 }
 
@@ -274,13 +283,15 @@ const CONVERSATION_KINDS = new Set(["user_message", "assistant_message", "propos
 
 export function selectHistory(input: {
   readonly messages: ReadonlyArray<OrchestrationV2HistoricalMessage>;
+  readonly humanMessageIds?: ReadonlySet<string>;
+  readonly replayPreparedHistory?: boolean;
   readonly coverage: string;
   readonly omittedItems?: number;
   readonly omittedItemIds?: ReadonlyArray<string>;
   readonly budget: number;
 }) {
   const messages = input.messages;
-  const selected = new Set<number>();
+  let selected = new Set<number>();
   const priorOmittedIds = input.omittedItemIds ?? [];
   // Budget reservations pass `wide` so plural wording, the longer form, bounds the final text.
   const noun = (count: number, wide: boolean, one: string, many: string) =>
@@ -326,10 +337,11 @@ export function selectHistory(input: {
   // tool activity, except the latest activity item (the newest outcome) and the latest file change.
   const isTurn = (message: OrchestrationV2HistoricalMessage) =>
     CONVERSATION_KINDS.has(message.kind);
-  // A usage-limit resume or a bare /compact is still history, but it carries no new user instruction.
-  const isInstruction = (message: OrchestrationV2HistoricalMessage) =>
+  // The original request slots include agent and scheduled messages. Only recovery below
+  // has author information, from the source turn items before they become stored history.
+  const isRequest = (message: OrchestrationV2HistoricalMessage) =>
     message.kind === "user_message" && !message.usageLimitResume && !isCompactionCommand(message);
-  const latestInstruction = messages.findLastIndex(isInstruction);
+  const latestInstruction = messages.findLastIndex(isRequest);
   tryAdd(latestInstruction);
   tryAdd(messages.findLastIndex((message) => message.kind === "assistant_message"));
   // A cut-off run ends in status messages; the answer its instruction refers to is the one before.
@@ -338,19 +350,47 @@ export function selectHistory(input: {
       (message, index) => index < latestInstruction && message.kind === "assistant_message",
     ),
   );
-  tryAdd(messages.findIndex(isInstruction));
+  tryAdd(messages.findIndex(isRequest));
   // A skill the user picked keeps applying, and the next provider may not be able to pick it itself.
   tryAdd(
-    messages.findLastIndex(
-      (message) => isInstruction(message) && hasSkillInvocation(message.text),
-    ),
+    messages.findLastIndex((message) => isRequest(message) && hasSkillInvocation(message.text)),
   );
   tryAdd(messages.findLastIndex((message) => !isTurn(message)));
   tryAdd(messages.findLastIndex((message) => message.kind === "file_change"));
+  const missed: number[] = [];
   for (let index = messages.length - 1; index >= 0; index--) {
-    if (isTurn(messages[index]!)) tryAdd(index);
+    const message = messages[index]!;
+    if (isTurn(message)) tryAdd(index);
+    if (
+      !selected.has(index) &&
+      (input.replayPreparedHistory ||
+        (input.humanMessageIds?.has(message.itemId) && isRequest(message)))
+    )
+      missed.push(index);
   }
   for (let index = messages.length - 1; index >= 0; index--) tryAdd(index);
+  if (missed.length > 0 && selected.size < messages.length) {
+    // Only adjacent source items stay neighbors after inserting omitted messages. Both wire
+    // formats shorten the second header by exactly the same number of JSON bytes.
+    const shortBytes = jsonByteLength(sameRunSource);
+    for (const index of selected) {
+      const message = messages[index]!;
+      if (selected.has(index - 1) && sameHistoricalRun(message, messages[index - 1])) {
+        remaining += jsonByteLength(fullSource(message)) - shortBytes;
+      }
+    }
+    // Stored messages have no author metadata. At delivery, only restore the complete
+    // prepared history. A smaller window must still use the original selection order.
+    const baseline = input.replayPreparedHistory ? new Set(selected) : undefined;
+    for (const index of missed) {
+      tryAdd(index);
+      // Do not recover older instructions past a newer one that did not fit.
+      if (!selected.has(index)) {
+        if (baseline) selected = baseline;
+        break;
+      }
+    }
+  }
   const omittedItemIds = messages
     .filter((_, index) => !selected.has(index))
     .map((message) => message.itemId);
