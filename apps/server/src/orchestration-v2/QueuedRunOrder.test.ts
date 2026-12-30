@@ -186,4 +186,79 @@ describe("queued run delivery order", () => {
       "run:waiting",
     ]);
   });
+
+  it("runs the latest task's background wake before a different queued task, once", () => {
+    const firstTurn = {
+      id: "run:task-1",
+      ordinal: 1,
+      requestedAt: at("10:00:00"),
+      startedAt: at("10:00:01"),
+      completedAt: at("10:02:00"),
+      status: "completed",
+      delegatedTaskId: "task:1",
+      userMessageId: "message:task-1",
+    };
+    const nextTask = {
+      id: "run:task-2",
+      ordinal: 2,
+      queuePosition: 1,
+      requestedAt: at("10:01:00"),
+      startedAt: null,
+      status: "queued",
+      delegatedTaskId: "task:2",
+      userMessageId: "message:task-2",
+    };
+    const wake1 = {
+      id: "run:wake-1",
+      ordinal: 3,
+      queuePosition: 2,
+      requestedAt: at("10:02:05"),
+      startedAt: null,
+      status: "queued",
+      delegatedTaskId: "task:1",
+      userMessageId: "message:wake-1",
+    };
+    const messages = [
+      { id: "message:task-1" },
+      { id: "message:task-2" },
+      { id: "message:wake-1", notification },
+      { id: "message:wake-2", notification },
+    ];
+    expect(
+      queuedRunsInDeliveryOrder({
+        messages,
+        runs: [firstTurn, nextTask, wake1],
+      } as never).map((run) => run.id),
+    ).toEqual(["run:wake-1", "run:task-2"]);
+
+    const completedWake1 = {
+      ...wake1,
+      status: "completed" as const,
+      startedAt: at("10:02:06"),
+      completedAt: at("10:02:10"),
+    };
+    const wake2 = {
+      id: "run:wake-2",
+      ordinal: 4,
+      queuePosition: 3,
+      requestedAt: at("10:02:20"),
+      startedAt: null,
+      status: "queued",
+      delegatedTaskId: "task:1",
+      userMessageId: "message:wake-2",
+    };
+    expect(
+      queuedRunsInDeliveryOrder({
+        messages,
+        runs: [firstTurn, completedWake1, nextTask, wake2],
+      } as never).map((run) => run.id),
+    ).toEqual(["run:task-2", "run:wake-2"]);
+
+    expect(
+      queuedRunsInDeliveryOrder({
+        messages,
+        runs: [{ ...firstTurn, status: "interrupted" }, nextTask, wake1],
+      } as never).map((run) => run.id),
+    ).toEqual(["run:task-2", "run:wake-1"]);
+  });
 });
