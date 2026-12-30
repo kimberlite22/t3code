@@ -3685,7 +3685,10 @@ const make = Effect.gen(function* () {
         input.isolation !== "worktree" &&
         !isRetryOfAcceptedDelegation
       ) {
-        return yield* failure("invalid_request", "branch can only be used with isolation 'worktree'.");
+        return yield* failure(
+          "invalid_request",
+          "branch can only be used with isolation 'worktree'.",
+        );
       }
       if (
         input.isolation === "worktree" &&
