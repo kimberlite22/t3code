@@ -703,6 +703,9 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
           coverage,
           omittedItems: selected.omittedItems,
           omittedItemIds: selected.omittedItemIds,
+          ...(selected.recoveredItemIds.length > 0
+            ? { recoveredItemIds: selected.recoveredItemIds }
+            : {}),
         },
         createdByProviderInstanceId: null,
         createdAt: input.createdAt,
