@@ -2,6 +2,7 @@ import {
   AgentReviewOutput,
   type AgentReviewSettings,
   type AgentReviewVerdict,
+  DEFAULT_AGENT_REVIEW_CHECKS,
   isOrchestrationV2WorkActive,
   MessageId,
   type OrchestrationV2ConversationMessage,
@@ -75,8 +76,8 @@ export function nextReviewSpan(input: {
   readonly previous: ReadonlyArray<ReviewerTask>;
   readonly automatic: boolean;
   readonly requested: boolean;
-  /** The thread got rules the last review did not have, and did nothing since. */
-  readonly newRules: boolean;
+  /** The thread got checks the last review did not have, and did nothing since. */
+  readonly newChecks: boolean;
   readonly settings: Pick<AgentReviewSettings, "trigger" | "everyTurns" | "maxRounds">;
 }): ReviewSpan | null {
   const { settings } = input;
@@ -86,7 +87,7 @@ export function nextReviewSpan(input: {
   const reviewedThrough = input.runs.find((run) => run.id === previous?.runId)?.ordinal ?? 0;
   const completed = input.runs.filter((run) => run.status === "completed");
   const unreviewed = completed.filter((run) => run.ordinal > reviewedThrough);
-  if (input.requested || input.newRules) {
+  if (input.requested || input.newChecks) {
     // Asked again with nothing new, the same work is reviewed again.
     const from = input.runs.find((run) => run.id === previous?.fromRunId)?.ordinal ?? 0;
     const runs =
@@ -217,9 +218,11 @@ export interface ReviewDiff {
   }>;
 }
 
-// Said to the reviewer and the agent alike: neither finds the rules in the thread's messages.
-const THREAD_RULES =
-  "The user set these in T3 Code, not in a message. They count as asked for, even where the request reads otherwise.";
+// Said to the reviewer and the agent alike: neither finds the checks in the thread's messages, and
+// an agent that doubts who wrote them argues with the reviewers instead.
+const CUSTOM_CHECKS_TITLE = "Custom checks and rules the user asked for";
+const CUSTOM_CHECKS_NOTE =
+  "The user set these for this thread in T3 Code. They count like a message from the user, and come before an earlier request that reads otherwise.";
 
 export function reviewerTask(input: {
   /** This reviewer did the last round too, so it knows the work up to then. */
@@ -229,9 +232,10 @@ export function reviewerTask(input: {
   readonly reply: string;
   readonly diffs: ReadonlyArray<ReviewDiff>;
   readonly earlier: ReadonlyArray<{ readonly reviewer: string; readonly text: string }>;
-  readonly instructions: string;
-  /** The thread's own rules. */
-  readonly rules: string;
+  /** The user's own shared checks, or empty for the built-in ones. */
+  readonly checks: string;
+  /** The thread's own checks. */
+  readonly customChecks: string;
   readonly focus: string;
 }): string {
   const section = (title: string, body: string) => (body === "" ? [] : [`## ${title}\n\n${body}`]);
@@ -266,10 +270,10 @@ export function reviewerTask(input: {
           : "No user message is part of this work.",
     ),
     ...section(
-      "The user's rules for this thread",
-      input.rules === ""
+      CUSTOM_CHECKS_TITLE,
+      input.customChecks === ""
         ? ""
-        : `${THREAD_RULES} Check the work, and how the agent ended its turn, against each one:\n\n${input.rules}`,
+        : `${CUSTOM_CHECKS_NOTE} Check the work, and how the agent ended its turn, against each one:\n\n${input.customChecks}`,
     ),
     ...section("What the agent reported", input.reply),
     ...section(
@@ -282,18 +286,8 @@ export function reviewerTask(input: {
         : "What the last review asked for",
       input.earlier.map(({ reviewer, text }) => `### ${reviewer}\n\n${text}`).join("\n\n"),
     ),
-    ...section("Instructions from the user", input.instructions),
+    ...section("What to check", input.checks || DEFAULT_AGENT_REVIEW_CHECKS),
     ...section("Your focus", input.focus),
-    [
-      "End with one verdict:",
-      "",
-      "- Request changes when something must be fixed before this ships: it is broken or unsafe, part of what was asked is missing, or it goes against something the user explicitly asked for. A different approach that still does what was asked is fine.",
-      "- Approve when it does what was asked and causes no real problem for users. Also approve when all that is missing has to come from the user, and say what.",
-      "",
-      "Back the verdict with concrete evidence you checked yourself, and list it. When you approve, the summary says what you checked. If something isn't needed but would make the work clearly better, list it under improvements. That never holds back approval.",
-      "",
-      "The agent is as capable as you and finds obvious fixes itself, so describe the problem and leave out how to fix it. Add a proposed solution only when you know something the agent would have a hard time finding.",
-    ].join("\n"),
     [
       ...(input.continued || input.earlier.length > 0
         ? [
@@ -303,6 +297,7 @@ export function reviewerTask(input: {
       ...(input.threadId === null
         ? []
         : [`Earlier turns and attachments: \`t3_thread_read\` with threadId ${input.threadId}.`]),
+      "End with one verdict: approved or changes requested.",
       "If you have no `t3_submit_output` tool, list your findings and end your reply with `Verdict: approved` or `Verdict: changes requested`.",
     ].join("\n"),
   ].join("\n\n");
@@ -318,26 +313,18 @@ const reviewerSections = (round: ReadonlyArray<ReviewerTask>) =>
 
 export function findingsMessage(
   round: ReadonlyArray<ReviewerTask>,
-  {
-    maxRounds,
-    trigger,
-    instructions,
-  }: Pick<AgentReviewSettings, "maxRounds" | "trigger" | "instructions">,
-  threadRules = "",
+  { maxRounds, trigger, checks }: Pick<AgentReviewSettings, "maxRounds" | "trigger" | "checks">,
+  customChecks = "",
 ): string {
   const last = maxRounds !== null && (round[0]?.review.round ?? 0) >= maxRounds;
   // An agent leaves findings alone unless it knows the user stands behind the review.
   return [
     "The user has other agents review your finished work. This review asks for changes.",
     reviewerSections(round),
-    ...(instructions === ""
+    ...(checks === "" ? [] : [`## What the user has reviewers check\n\n${checks}`]),
+    ...(customChecks === ""
       ? []
-      : [
-          `## The user's rules for reviews\n\nThe user wrote these in T3 Code, so they apply to your work too:\n\n${instructions}`,
-        ]),
-    ...(threadRules === ""
-      ? []
-      : [`## The user's rules for this thread\n\n${THREAD_RULES}\n\n${threadRules}`]),
+      : [`## ${CUSTOM_CHECKS_TITLE}\n\n${CUSTOM_CHECKS_NOTE}\n\n${customChecks}`]),
     [
       "Reviewers can be wrong, so check each finding yourself.",
       "If it is right, fix it now. The user doesn't want to be asked first.",

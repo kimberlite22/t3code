@@ -6,7 +6,6 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   isClearComposerCommand,
   isForkComposerCommand,
-  type AutoReviewCommand,
   parseAutoReviewCommand,
   parseSideChatCommand,
 } from "@t3tools/shared/composerTrigger";
@@ -30,6 +29,7 @@ import {
 import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
 import { isSkillReloadCommand } from "@t3tools/client-runtime/providerSkills";
 import {
+  type AgentReviewThread,
   AuthOrchestrationOperateScope,
   type ComposerContextRecord,
   DEFAULT_MODEL,
@@ -304,6 +304,7 @@ interface ComposerSendInput {
   readonly respondingRequestIds: PendingThreadRequests["respondingRequestIds"];
   readonly activePendingUserInput: PendingThreadRequests["activePendingUserInput"];
   readonly onAdvanceActivePendingUserInput: PendingThreadRequests["onAdvanceActivePendingUserInput"];
+  readonly setActivePendingAnswer: PendingThreadRequests["setActivePendingAnswer"];
   readonly onRespondToApproval: PendingThreadRequests["onRespondToApproval"];
   readonly beginLocalDispatch: LocalDispatchState["beginLocalDispatch"];
   readonly resetLocalDispatch: LocalDispatchState["resetLocalDispatch"];
@@ -329,7 +330,7 @@ interface ComposerSendInput {
   /** Refuses `/side` with this reason and keeps the draft. */
   readonly sideChatDisabledReason: string | null;
   /** Runs `/autoreview`, or absent where the thread has no reviews. False keeps the draft. */
-  readonly onAutoReview?: ((command: AutoReviewCommand) => Promise<boolean>) | undefined;
+  readonly onAutoReview?: ((command: AgentReviewThread) => Promise<boolean>) | undefined;
   readonly handleNewThreadInActiveProject: () => void;
   readonly persistThreadSettingsForNextTurn: (input: {
     threadId: ThreadId;
@@ -407,6 +408,7 @@ export function useComposerSend(input: ComposerSendInput) {
     respondingRequestIds,
     activePendingUserInput,
     onAdvanceActivePendingUserInput,
+    setActivePendingAnswer,
     onRespondToApproval: onRespondToApprovalStable,
     beginLocalDispatch,
     resetLocalDispatch,
@@ -530,14 +532,16 @@ export function useComposerSend(input: ComposerSendInput) {
     }
 
     const autoReview =
-      directAnnotation ||
-      queuedRunEdit.isEditing ||
-      activePendingUserInput ||
-      pendingApprovals.length > 0
+      directAnnotation || queuedRunEdit.isEditing || pendingApprovals.length > 0
         ? null
         : parseAutoReviewCommand(promptAtSend);
     if (autoReview !== null) {
       const setPrompt = (prompt: string) => {
+        // While a question is open the composer shows its answer, which the question holds too.
+        if (activePendingUserInput) {
+          if (isCurrentRouteThread()) setActivePendingAnswer(prompt);
+          return;
+        }
         setComposerDraftPrompt(composerDraftTarget, prompt);
         if (!isCurrentRouteThread()) return;
         promptRef.current = prompt;

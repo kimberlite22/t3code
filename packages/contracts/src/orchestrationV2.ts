@@ -47,14 +47,13 @@ import {
   ThreadId,
   NonBlankString,
   TrimmedNonEmptyString,
-  TrimmedString,
   TurnItemId,
 } from "./baseSchemas.ts";
 import {
   AgentReviewStartInput,
   AgentReviewStartResult,
   AgentReviewTask,
-  AgentReviewThreadMode,
+  AgentReviewThread,
 } from "./agentReview.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import { AssetImageDimensions } from "./assets.ts";
@@ -685,13 +684,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   /** Set by the user: every agent but the thread's own is told this thread does not exist. */
   hiddenFromAgents: Schema.optional(Schema.Boolean),
-  /** The user's switch for automatic reviews of this thread. Absent follows settings. */
-  agentReview: Schema.optional(AgentReviewThreadMode),
-  /**
-   * What the user wants checked in this thread, on top of the rules in settings. Every finished turn
-   * is reviewed while it is set, because rules can be about how the agent stops.
-   */
-  agentReviewRules: Schema.optional(TrimmedNonEmptyString),
+  /** The user's review setup for this thread. Absent follows settings. */
+  agentReview: Schema.optional(AgentReviewThread),
   /**
    * An agent in a hidden thread started this one, though it reads as the user's own. Project
    * commands keep an agent's limits. Clients and agents are never shown it.
@@ -3025,13 +3019,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   /** Set by the user: every agent but the thread's own is told this thread does not exist. */
   hiddenFromAgents: Schema.optional(Schema.Boolean),
-  /** The user's switch for automatic reviews of this thread. Absent follows settings. */
-  agentReview: Schema.optional(AgentReviewThreadMode),
-  /**
-   * What the user wants checked in this thread, on top of the rules in settings. Every finished turn
-   * is reviewed while it is set, because rules can be about how the agent stops.
-   */
-  agentReviewRules: Schema.optional(TrimmedNonEmptyString),
+  /** The user's review setup for this thread. Absent follows settings. */
+  agentReview: Schema.optional(AgentReviewThread),
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -3128,7 +3117,6 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   autoSettleDisabledAt: OrchestrationV2ThreadShell.fields.autoSettleDisabledAt,
   hiddenFromAgents: OrchestrationV2ThreadShell.fields.hiddenFromAgents,
   agentReview: OrchestrationV2ThreadShell.fields.agentReview,
-  agentReviewRules: OrchestrationV2ThreadShell.fields.agentReviewRules,
   pinOrderKey: OrchestrationV2ThreadShell.fields.pinOrderKey,
   activeOrderKey: OrchestrationV2ThreadShell.fields.activeOrderKey,
   activeOrderAt: OrchestrationV2ThreadShell.fields.activeOrderAt,
@@ -3942,9 +3930,7 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     /** Null follows settings again. */
-    mode: Schema.NullOr(AgentReviewThreadMode),
-    /** Kept when absent. Any mode but `on` drops them. */
-    rules: Schema.optional(TrimmedString),
+    review: Schema.NullOr(AgentReviewThread),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pin"),

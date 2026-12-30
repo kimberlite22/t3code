@@ -401,7 +401,7 @@ import { resolveScrollToEndClearance } from "./composerFooterLayout";
 import { ChatHeader } from "./chat/ChatHeader";
 import { useSideChat } from "./chat/useSideChat";
 import { useAutoReview } from "../hooks/useAutoReview";
-import { agentReviewThreadChoice } from "@t3tools/client-runtime/agent-review";
+import { agentReviewThreadChoice, autoReviewSetup } from "@t3tools/client-runtime/agent-review";
 import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { useOpenSurfaceInMainView } from "../hooks/useOpenSurfaceInMainView";
 import { useRemoteOpenState } from "~/remoteOpen";
@@ -1860,6 +1860,7 @@ export default function ChatView(props: ChatViewProps) {
     onSelectActivePendingUserInputOption: onSelectActivePendingUserInputOptionStable,
     onChangeActivePendingUserInputCustomAnswer,
     onAdvanceActivePendingUserInput,
+    setActivePendingAnswer,
     onAdvanceActivePendingUserInputStable,
     onPreviousActivePendingUserInputQuestion: onPreviousActivePendingUserInputQuestionStable,
   } = usePendingThreadRequests({
@@ -3832,6 +3833,7 @@ export default function ChatView(props: ChatViewProps) {
     respondingRequestIds,
     activePendingUserInput,
     onAdvanceActivePendingUserInput,
+    setActivePendingAnswer,
     onRespondToApproval: onRespondToApprovalStable,
     beginLocalDispatch,
     resetLocalDispatch,
@@ -3852,7 +3854,8 @@ export default function ChatView(props: ChatViewProps) {
     onSideChat: sideChat.available ? sendSideChatStable : undefined,
     sideChatDisabledReason,
     onAutoReview: autoReviewAvailable
-      ? (command) => autoReview(routeThreadRef, command)
+      ? (command) =>
+          autoReview(routeThreadRef, autoReviewSetup(command, serverThreadShell.agentReview))
       : undefined,
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,

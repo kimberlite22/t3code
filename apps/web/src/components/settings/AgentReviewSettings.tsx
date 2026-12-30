@@ -3,6 +3,8 @@ import {
   AGENT_REVIEW_FOLLOW_UPS,
   AGENT_REVIEW_LATER_ROUNDS,
   AGENT_REVIEW_TRIGGERS,
+  agentReviewChecksPatch,
+  agentReviewChecksText,
   agentReviewRoundLimitLabel,
   agentReviewRoundLimits,
   nextAgentReviewer,
@@ -115,6 +117,32 @@ export function AgentReviewSettingsSection() {
         />
       </SettingsRow>
       <SettingsRow
+        {...row("checks", gt`Reset what to check to default`)}
+        {...setting("review-checks")}
+      >
+        <div className="mt-3 pb-3.5">
+          <Textarea
+            dir="auto"
+            key={`${mixed("checks")}:${review.checks}`}
+            rows={8}
+            defaultValue={mixed("checks") ? "" : agentReviewChecksText(review)}
+            placeholder={
+              mixed("checks")
+                ? gt`Mixed. Enter checks to apply to all selected targets.`
+                : undefined
+            }
+            aria-label={gt`What to check`}
+            onBlur={(event) => {
+              const { value } = event.target;
+              if (mixed("checks") && value.trim() === "") return;
+              const patch = agentReviewChecksPatch(value);
+              if (mixed("checks") || patch.checks !== review.checks) update(patch);
+              else event.target.value = agentReviewChecksText(review);
+            }}
+          />
+        </div>
+      </SettingsRow>
+      <SettingsRow
         {...row("followUp", gt`Reset requested changes to default`)}
         {...setting("requested-changes")}
         control={
@@ -177,7 +205,6 @@ export function AgentReviewSettingsSection() {
           setting("turns-per-review").id,
           setting("review-approval").id,
           setting("review-own-model").id,
-          setting("review-instructions").id,
         ]}
       >
         <SettingsRow
@@ -249,31 +276,6 @@ export function AgentReviewSettingsSection() {
             />
           }
         />
-        <SettingsRow
-          {...row("instructions", gt`Reset review instructions to default`)}
-          {...setting("review-instructions")}
-        >
-          <div className="mt-3 max-w-2xl pb-3.5">
-            <Textarea
-              dir="auto"
-              key={`${mixed("instructions")}:${review.instructions}`}
-              rows={4}
-              defaultValue={mixed("instructions") ? "" : review.instructions}
-              placeholder={
-                mixed("instructions")
-                  ? gt`Mixed. Enter instructions to apply to all selected targets.`
-                  : gt`Run the tests. Ignore formatting. Treat missing error handling as something to fix.`
-              }
-              aria-label={gt`Review instructions`}
-              onBlur={(event) => {
-                const instructions = event.target.value.trim();
-                if (instructions !== (mixed("instructions") ? "" : review.instructions)) {
-                  update({ instructions });
-                }
-              }}
-            />
-          </div>
-        </SettingsRow>
       </AdvancedSettings>
     </SettingsSection>
   );

@@ -1,4 +1,4 @@
-import { AUTO_REVIEW_UNAVAILABLE } from "@t3tools/client-runtime/agent-review";
+import { AUTO_REVIEW_UNAVAILABLE, autoReviewSetup } from "@t3tools/client-runtime/agent-review";
 import { autoReview } from "../home/threadListActions.ts";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -1234,7 +1234,10 @@ export const Composer = memo(function Composer(props: {
       }
       clearDraft();
       const { environmentId, threadId } = props.threadRef;
-      const changed = await autoReview({ environmentId, id: threadId }, reviews);
+      const changed = await autoReview(
+        { environmentId, id: threadId },
+        autoReviewSetup(reviews, local.agentReview),
+      );
       if (!changed && readComposerDraft(draftKey).text === "") {
         restoreDraft(text, records, sending);
       }

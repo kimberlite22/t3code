@@ -84,13 +84,8 @@ export const setHiddenFromAgents =
   (thread) => ({ ...thread, hiddenFromAgents: input.hidden });
 
 export const setAgentReview =
-  (input: Pick<SetThreadAgentReviewInput, "mode" | "rules">): ThreadShellUpdate =>
-  (thread) => ({
-    ...thread,
-    agentReview: input.mode ?? undefined,
-    agentReviewRules:
-      input.mode === "on" ? (input.rules ?? thread.agentReviewRules) || undefined : undefined,
-  });
+  (input: Pick<SetThreadAgentReviewInput, "review">): ThreadShellUpdate =>
+  (thread) => ({ ...thread, agentReview: input.review ?? undefined });
 
 export const pin =
   (input: Pick<PinThreadInput, "orderKey">): ThreadShellUpdate =>

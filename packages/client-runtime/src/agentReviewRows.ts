@@ -20,6 +20,8 @@ import {
   AGENT_REVIEW_FOLLOW_UPS,
   AGENT_REVIEW_LATER_ROUNDS,
   AGENT_REVIEW_TRIGGERS,
+  agentReviewChecksPatch,
+  agentReviewChecksText,
   agentReviewRoundLimitLabel,
   agentReviewRoundLimits,
   nextAgentReviewer,
@@ -67,6 +69,12 @@ export type AgentReviewRow = { readonly id: string; readonly label: string } & (
       readonly options: ReadonlyArray<AgentReviewMenuOption>;
     }
   | { readonly kind: "text"; readonly value: string; readonly prompt: AgentReviewPrompt }
+  | {
+      /** Several lines, edited in place. */
+      readonly kind: "paragraphs";
+      readonly value: string;
+      readonly patch: (text: string) => AgentReviewSettingsPatch;
+    }
 );
 
 export const isAgentReviewPrompt = (
@@ -232,6 +240,13 @@ export function agentReviewRows(input: {
       }),
     },
     {
+      kind: "paragraphs",
+      id: "checks",
+      label: m(msg("What to check")),
+      value: agentReviewChecksText(review),
+      patch: agentReviewChecksPatch,
+    },
+    {
       kind: "menu",
       id: "follow-up",
       label: m(msg("Requested changes")),
@@ -304,17 +319,6 @@ export function agentReviewRows(input: {
       ),
       value: review.skipOwnModel,
       patch: (skipOwnModel) => ({ skipOwnModel }),
-    },
-    {
-      kind: "text",
-      id: "instructions",
-      label: m(msg("Review instructions")),
-      value: review.instructions || m(msg({ context: "no review instructions" })`None`),
-      prompt: {
-        title: m(msg("Review instructions")),
-        initialValue: review.instructions,
-        patch: (text) => ({ instructions: text.trim() }),
-      },
     },
   ];
 }

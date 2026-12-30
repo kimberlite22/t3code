@@ -376,7 +376,7 @@ describe("remote thread lifecycle commands", () => {
     ["unpin", {}, { pinnedAt: null, pinOrderKey: null }],
     ["setAutoSettle", { enabled: false }, { autoSettleDisabledAt: expect.any(Object) }],
     ["setHiddenFromAgents", { hidden: true }, { hiddenFromAgents: true }],
-    ["setAgentReview", { mode: "on" }, { agentReview: "on" }],
+    ["setAgentReview", { review: { mode: "on" } }, { agentReview: { mode: "on" } }],
     ["reorderPin", { orderKey: "b" }, { pinOrderKey: "b" }],
     ["reorderActive", { orderKey: "b" }, { activeOrderKey: "b" }],
   ] as const;
@@ -415,7 +415,7 @@ describe("remote thread lifecycle commands", () => {
                 reason: "user",
                 enabled: false,
                 hidden: true,
-                mode: "off",
+                review: { mode: "off" },
                 orderKey: "a",
                 snoozedUntil: "2099-01-01T00:00:00.000Z",
                 ...input,

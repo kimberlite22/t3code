@@ -113,6 +113,7 @@ import {
 import {
   agentReviewThreadChoice,
   AUTO_REVIEW_UNAVAILABLE,
+  autoReviewSetup,
 } from "@t3tools/client-runtime/agent-review";
 import { runAutoReview } from "../features/threads/autoReview";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -820,7 +821,13 @@ export function useThreadComposerState(input: {
         return null;
       }
       clearComposerDraftContent(threadKey);
-      if (!(await runAutoReview(thread, autoReview, resolve))) {
+      if (
+        !(await runAutoReview(
+          thread,
+          autoReviewSetup(autoReview, selectedThreadShell?.agentReview),
+          resolve,
+        ))
+      ) {
         await mergeComposerDraftContent(threadKey, {
           text: draft.text,
           context: undefined,

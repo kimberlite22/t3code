@@ -9,7 +9,7 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2CheckpointUnavailableError,
   WS_METHODS,
-  type AgentReviewThreadMode,
+  type AgentReviewThread,
   type ChatAttachment,
   MessageId,
   type ModelSelection,
@@ -729,8 +729,8 @@ export const setThreadHiddenFromAgents = Effect.fn("EnvironmentCommands.setThrea
 );
 
 export interface SetThreadAgentReviewInput extends ThreadCommandInput {
-  readonly mode: AgentReviewThreadMode | null;
-  readonly rules?: string;
+  /** Null follows settings again. */
+  readonly review: AgentReviewThread | null;
 }
 export const setThreadAgentReview = Effect.fn("EnvironmentCommands.setThreadAgentReview")(
   function* (input: SetThreadAgentReviewInput) {
@@ -738,8 +738,7 @@ export const setThreadAgentReview = Effect.fn("EnvironmentCommands.setThreadAgen
       type: "thread.agent-review.set",
       commandId: yield* allocateCommandId(input),
       threadId: input.threadId,
-      mode: input.mode,
-      ...(input.rules === undefined ? {} : { rules: input.rules }),
+      review: input.review,
     });
   },
 );

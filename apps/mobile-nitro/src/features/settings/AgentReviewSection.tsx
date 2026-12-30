@@ -11,11 +11,12 @@ import type {
   ProjectId,
 } from "@t3tools/contracts";
 import { msg } from "gt-i18n";
-import { Text, View } from "nitro-ui-renderer";
-import type { ReactNode } from "react";
+import { Text, TextInput, View } from "nitro-ui-renderer";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { useMessages } from "../../i18n/messages.ts";
 import { serverEnvironment } from "../../state/server.ts";
+import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { MenuOverlay } from "../../ui/MenuButton.tsx";
@@ -59,6 +60,67 @@ function ValueRow(props: {
       </Text>
       <Icon name="chevron.down" size={14} color={theme.tertiary} />
       {props.disabled ? null : props.children}
+    </View>
+  );
+}
+
+function ParagraphsRow(props: {
+  readonly label: string;
+  readonly value: string;
+  readonly disabled: boolean;
+  readonly onSave: (text: string) => void;
+}) {
+  const theme = useTheme();
+  const m = useMessages();
+  const draft = useRef<string | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [resets, setResets] = useState(0);
+  const save = () => {
+    const text = draft.current;
+    draft.current = null;
+    setDirty(false);
+    if (text === null || text.trim() === props.value) return;
+    props.onSave(text);
+    // Emptied text goes back to the default, which may be the value it had.
+    if (text.trim() === "") setResets((count) => count + 1);
+  };
+  const saveRef = useRef(save);
+  useEffect(() => {
+    saveRef.current = save;
+  });
+  // Saves an unsent edit when leaving the screen, like the other text settings.
+  useEffect(() => () => saveRef.current(), []);
+  return (
+    <View layout={{ gap: 8, paddingLeft: 18, paddingRight: 18, paddingTop: 12, paddingBottom: 14 }}>
+      <Text fontSize={17} color={theme.foreground}>
+        {props.label}
+      </Text>
+      <View
+        layout={{ paddingLeft: 12, paddingRight: 12, paddingTop: 8, paddingBottom: 8 }}
+        style={{ background: theme.inputBackground, cornerRadius: 12 }}
+      >
+        <TextInput
+          key={`${resets}:${props.value}`}
+          defaultValue={props.value}
+          multiline
+          onTextChanged={(change) => {
+            draft.current = change.text;
+            setDirty(change.text.trim() !== props.value);
+          }}
+          onBeforeTextChange={(event) => (props.disabled ? event.text : event.proposedText)}
+          layout={{ minHeight: 92 }}
+        />
+      </View>
+      {dirty ? (
+        <View layout={{ alignItems: "flex-end" }}>
+          <Button
+            label={m(msg("Save"))}
+            tone="secondary"
+            disabled={props.disabled}
+            onPress={save}
+          />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -119,6 +181,17 @@ export function AgentReviewSection(props: {
             <Pressable key={row.id} onPress={() => void ask(row.prompt)}>
               {body}
             </Pressable>
+          );
+        }
+        if (row.kind === "paragraphs") {
+          return (
+            <ParagraphsRow
+              key={row.id}
+              label={row.label}
+              value={row.value}
+              disabled={props.disabled}
+              onSave={(text) => props.onChange(row.patch(text))}
+            />
           );
         }
         return (

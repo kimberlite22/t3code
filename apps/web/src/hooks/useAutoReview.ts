@@ -1,11 +1,10 @@
-import { autoReviewMessage } from "@t3tools/client-runtime/agent-review";
+import { autoReviewMessage, keepReviewsOn } from "@t3tools/client-runtime/agent-review";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { ScopedThreadRef } from "@t3tools/contracts";
-import type { AutoReviewCommand } from "@t3tools/shared/composerTrigger";
+import type { AgentReviewThread, ScopedThreadRef } from "@t3tools/contracts";
 import { msg, useMessages } from "gt-react";
 
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
@@ -13,7 +12,7 @@ import { orchestrationEnvironment } from "../state/orchestration";
 import { threadEnvironment } from "../state/threads";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 
-/** Runs `/autoreview`. Resolves false when nothing changed, after saying why. */
+/** Gives a thread its review setup. Resolves false when nothing changed, after saying why. */
 export function useAutoReview() {
   const m = useMessages();
   const startReview = useOrchestrationCommand(orchestrationEnvironment.startAgentReview, {
@@ -24,19 +23,12 @@ export function useAutoReview() {
   });
   return async (
     { environmentId, threadId }: ScopedThreadRef,
-    command: AutoReviewCommand,
+    review: AgentReviewThread,
   ): Promise<boolean> => {
     const result =
-      command.mode === "off"
-        ? await setReview({ environmentId, input: { threadId, mode: "off" } })
-        : await startReview({
-            environmentId,
-            input: {
-              threadId,
-              keepOn: true,
-              ...(command.rules === undefined ? {} : { rules: command.rules }),
-            },
-          });
+      review.mode === "off"
+        ? await setReview({ environmentId, input: { threadId, review } })
+        : await startReview({ environmentId, input: { threadId, ...keepReviewsOn(review) } });
     if (result._tag === "Success") {
       const outcome = "startsWhenIdle" in result.value ? result.value : "off";
       toastManager.add({ type: "success", title: autoReviewMessage(outcome, m) });

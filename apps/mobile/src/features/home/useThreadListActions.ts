@@ -1,5 +1,6 @@
 import {
   agentReviewStartedMessage,
+  autoReviewSetup,
   type AgentReviewThreadAction,
 } from "@t3tools/client-runtime/agent-review";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -45,7 +46,7 @@ import {
   threadDropLifecycle,
 } from "../threads/threadOrder";
 import { getThreadListOrderedSection } from "../threads/threadList";
-import { editReviewRules } from "../threads/autoReview";
+import { customizeReviews } from "../threads/autoReview";
 import { threadCanArchive } from "./threadArchive";
 import { resolveThreadTitleRename } from "../threads/thread-title-rename";
 import { useStableCallback } from "../../lib/useStableCallback";
@@ -802,8 +803,8 @@ export function useThreadListActions(): {
     return true;
   };
   const reviewThread = async (thread: EnvironmentThreadShell, action: AgentReviewThreadAction) => {
-    if (action === "rules") {
-      editReviewRules(thread, m);
+    if (action === "customize") {
+      customizeReviews(thread, m);
       return true;
     }
     const title =
@@ -816,7 +817,13 @@ export function useThreadListActions(): {
         ? await startAgentReviewMutation({ environmentId, input: { threadId } })
         : await setAgentReviewMutation({
             environmentId,
-            input: { threadId, mode: action === "settings" ? null : action },
+            input: {
+              threadId,
+              review:
+                action === "settings"
+                  ? null
+                  : autoReviewSetup({ mode: action }, thread.agentReview),
+            },
           });
     if (result._tag === "Failure") {
       const cause: Cause.Cause<unknown> = result.cause;

@@ -1,3 +1,5 @@
+import type { AgentReviewThread } from "@t3tools/contracts";
+
 import { parseMarkdownFileLink, SCRIPT_PUNCTUATION } from "./markdownLinks.ts";
 import { trimMessageText } from "./model.ts";
 
@@ -250,20 +252,23 @@ export function isForkComposerCommand(text: string): boolean {
   return text.trim().toLowerCase() === "/fork";
 }
 
-export type AutoReviewCommand =
-  | { readonly mode: "on"; readonly rules?: string }
-  | { readonly mode: "off" };
-
 /**
- * `/autoreview [rules]` as the whole message: keeps reviews on for the thread, with rules of its
- * own when some are given. `/autoreview off` turns them off.
+ * `/autoreview [rounds] [checks]` as the whole message: keeps reviews on for the thread. The number
+ * is its round limit, 0 for none, and the text is what to check besides the usual. `/autoreview off`
+ * turns reviews off.
  */
-export function parseAutoReviewCommand(text: string): AutoReviewCommand | null {
+export function parseAutoReviewCommand(text: string): AgentReviewThread | null {
   const match = /^\/autoreview(?=\s|$)([\s\S]*)$/i.exec(text.trim());
   if (match === null) return null;
-  const rules = (match[1] ?? "").trim();
-  if (/^off$/i.test(rules)) return { mode: "off" };
-  return rules === "" || /^on$/i.test(rules) ? { mode: "on" } : { mode: "on", rules };
+  const setup = (match[1] ?? "").trim();
+  if (/^off$/i.test(setup)) return { mode: "off" };
+  if (/^on$/i.test(setup)) return { mode: "on" };
+  const [, rounds, checks = ""] = /^(?:(\d+)(?:\s+|$))?([\s\S]*)$/.exec(setup) ?? [];
+  return {
+    mode: "on",
+    ...(rounds === undefined ? {} : { maxRounds: Number(rounds) || null }),
+    ...(checks === "" ? {} : { checks }),
+  };
 }
 
 /**

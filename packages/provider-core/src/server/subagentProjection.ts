@@ -73,7 +73,6 @@ export function makeSubagentChildThread(input: {
     // The user hides one thread, and a hidden subagent could not be read by its own parent.
     hiddenFromAgents: _hiddenFromAgents,
     agentReview: _agentReview,
-    agentReviewRules: _agentReviewRules,
     startedByAgent: _startedByAgent,
     ...inherited
   } = input.parentThread;

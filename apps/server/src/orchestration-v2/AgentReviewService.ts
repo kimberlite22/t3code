@@ -114,18 +114,21 @@ const make = Effect.gen(function* () {
   ) {
     const current = yield* settings.getSettings;
     const configured = resolveProjectSettings(current, thread.projectId).settings.agentReview;
-    // A thread's own rules can be about how the agent stops, which a turn without changes shows.
-    const review: AgentReviewSettings =
-      thread.agentReviewRules === undefined
-        ? configured
-        : { ...configured, trigger: "every-turn", everyTurns: 1 };
+    const own = thread.agentReview;
+    const review: AgentReviewSettings = {
+      ...configured,
+      // A number of rounds only means something when the agent gets the findings.
+      ...(own?.maxRounds === undefined
+        ? {}
+        : { maxRounds: own.maxRounds, followUp: "fix" as const }),
+      // A thread's own checks can be about how the agent stops, which a turn without changes shows.
+      ...(own?.checks === undefined ? {} : { trigger: "every-turn", everyTurns: 1 }),
+    };
     return {
       review,
       // A swarm agent reports to its coordinator, whose own turns are reviewed.
       automatic:
-        thread.agentReview === undefined
-          ? review.automatic && thread.swarm === undefined
-          : thread.agentReview === "on",
+        own === undefined ? review.automatic && thread.swarm === undefined : own.mode === "on",
       usable: review.reviewers.filter((reviewer) =>
         resolveProjectProviderInstanceEnabled(
           current,
@@ -346,8 +349,8 @@ const make = Effect.gen(function* () {
                       ? [{ reviewer: task.title ?? model, text: task.result }]
                       : [],
                   ),
-            instructions: review.instructions,
-            rules: thread.agentReviewRules ?? "",
+            checks: review.checks,
+            customChecks: thread.agentReview?.checks ?? "",
             focus: reviewer.focus,
           }),
           modelSelection,
@@ -359,7 +362,9 @@ const make = Effect.gen(function* () {
             round: span.round,
             maxRounds: review.maxRounds,
             ...(span.requested ? { requested: true as const } : {}),
-            ...(thread.agentReviewRules === undefined ? {} : { rules: thread.agentReviewRules }),
+            ...(thread.agentReview?.checks === undefined
+              ? {}
+              : { checks: thread.agentReview.checks }),
           },
           outputSchema: REVIEW_OUTPUT_SCHEMA,
         });
@@ -416,7 +421,7 @@ const make = Effect.gen(function* () {
     round: ReadonlyArray<ReviewerTask>,
     outcome: ReviewOutcome,
     review: AgentReviewSettings,
-    rules: string | undefined,
+    customChecks: string | undefined,
   ) {
     const [first] = round;
     if (first === undefined || (outcome !== "changes-requested" && outcome !== "failed")) {
@@ -434,7 +439,7 @@ const make = Effect.gen(function* () {
       commandId,
       threadId,
       messageId: reviewFindingsMessageId(roundId),
-      text: findingsMessage(round, review, rules),
+      text: findingsMessage(round, review, customChecks),
       // Not `delegated_task`: that joins a running turn, and a fix needs a turn of its own.
       notification: {
         source: { kind: "subagent" },
@@ -472,7 +477,7 @@ const make = Effect.gen(function* () {
     if (
       previous.length > 0 &&
       (automatic || previous[0]?.review.requested === true) &&
-      (yield* handOn(threadId, previous, outcome, review, thread.agentReviewRules))
+      (yield* handOn(threadId, previous, outcome, review, thread.agentReview?.checks))
     ) {
       return null;
     }
@@ -489,12 +494,12 @@ const make = Effect.gen(function* () {
       previous,
       automatic,
       requested: requested.delete(threadId),
-      newRules:
+      newChecks:
         automatic &&
         previous.length > 0 &&
         unreviewed.length === 0 &&
-        thread.agentReviewRules !== undefined &&
-        thread.agentReviewRules !== previous[0]?.review.rules,
+        thread.agentReview?.checks !== undefined &&
+        thread.agentReview.checks !== previous[0]?.review.checks,
       settings: review,
     });
     if (span === null) return null;
@@ -541,20 +546,19 @@ const make = Effect.gen(function* () {
   });
 
   const request: AgentReviewService["Service"]["request"] = Effect.fn("AgentReviewService.request")(
-    function* ({ threadId, keepOn, rules }) {
+    function* ({ threadId, keepOn }) {
       const refuse = (reason: AgentReviewStartError["reason"]) =>
         new AgentReviewStartError({ threadId, reason });
       const thread = yield* projections.getThread(threadId);
       if (!reviewable(thread)) return yield* refuse("unsupported");
       const { review, usable } = yield* configuration(thread);
       if (usable.length === 0) return yield* refuse("no-reviewers");
-      if (keepOn === true) {
+      if (keepOn !== undefined) {
         yield* threads.dispatch({
           type: "thread.agent-review.set",
           commandId: CommandId.make(`server:agent-review:keep-on:${yield* random.uuidV4()}`),
           threadId,
-          mode: "on",
-          ...(rules === undefined ? {} : { rules }),
+          review: { mode: "on", ...keepOn },
         });
         const results = yield* advance(threadId);
         return results === null
@@ -578,7 +582,7 @@ const make = Effect.gen(function* () {
         previous,
         automatic: false,
         requested: true,
-        newRules: false,
+        newChecks: false,
         settings: review,
       });
       if (span === null) return yield* refuse("nothing-to-review");

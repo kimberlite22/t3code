@@ -68,7 +68,7 @@ describe("Spec: Agent Reviews", () => {
   it.effect("stops at the round limit after the agent's last fix", () => {
     const worker = Thread.ref("review-cap");
     const first = Thread.ref("review-cap-1");
-    return storyWith("review-cap", { maxRounds: 1, instructions: "Caches must expire." })(
+    return storyWith("review-cap", { maxRounds: 1, checks: "Caches must expire." })(
       Story.runningTurn(worker, "Add a cache"),
       replies(worker, "CACHE_ADDED"),
       Story.reviewer(worker, { as: first }),
@@ -170,48 +170,52 @@ describe("Spec: Agent Reviews", () => {
     );
   });
 
-  it.effect("checks every stop against a thread's own rules, starting with the last one", () => {
-    const worker = Thread.ref("review-rules");
-    const [first, second] = [Thread.ref("review-rules-1"), Thread.ref("review-rules-2")];
-    const third = Thread.ref("review-rules-3");
-    return storyWith("review-rules", {
-      automatic: false,
-      trigger: "changes",
-      instructions: "Be brief.",
-    })(
-      Story.runningTurn(worker, "Publish it"),
-      replies(worker, "SHOULD_I_TAG_IT?"),
-      Story.runs(worker, ["completed"]),
-      Story.projection(worker, (p) => assert.lengthOf(p.subagents, 0)),
+  it.effect(
+    "checks every stop against a thread's own checks and round limit, starting with the last one",
+    () => {
+      const worker = Thread.ref("review-rules");
+      const [first, second] = [Thread.ref("review-rules-1"), Thread.ref("review-rules-2")];
+      const third = Thread.ref("review-rules-3");
+      return storyWith("review-rules", {
+        automatic: false,
+        trigger: "changes",
+        maxRounds: 1,
+        checks: "Be brief.",
+      })(
+        Story.runningTurn(worker, "Publish it"),
+        replies(worker, "SHOULD_I_TAG_IT?"),
+        Story.runs(worker, ["completed"]),
+        Story.projection(worker, (p) => assert.lengthOf(p.subagents, 0)),
 
-      Story.autoReview(worker, "Never ask to publish."),
-      Story.reviewer(worker, { as: first }),
-      Story.turnStarts(first, /Never ask to publish[^]*SHOULD_I_TAG_IT[^]*Be brief/),
+        Story.autoReview(worker, { checks: "Never ask to publish." }),
+        Story.reviewer(worker, { as: first }),
+        Story.turnStarts(first, /Never ask to publish[^]*SHOULD_I_TAG_IT[^]*Be brief/),
 
-      // The running review does not know these, so the same work is checked once more.
-      Story.autoReview(worker, "Never ask to tag."),
-      Story.advance("1 second"),
-      replies(first, "Verdict: approved"),
-      Story.reviewer(worker, { as: second }),
-      Story.turnStarts(second, /Never ask to tag[^]*SHOULD_I_TAG_IT/),
-      replies(second, "It asked.\n\nVerdict: changes requested"),
+        // The running review does not know these, so the same work is checked once more.
+        Story.autoReview(worker, { checks: "Never ask to tag.", maxRounds: null }),
+        Story.advance("1 second"),
+        replies(first, "Verdict: approved"),
+        Story.reviewer(worker, { as: second }),
+        Story.turnStarts(second, /Never ask to tag[^]*SHOULD_I_TAG_IT/),
+        replies(second, "It asked.\n\nVerdict: changes requested"),
 
-      Story.turnStarts(worker, /It asked[^]*Never ask to tag/),
-      Story.advance("1 second"),
-      replies(worker, "TAGGED"),
-      Story.reviewer(worker, { as: third }),
-      Story.turnStarts(third, /TAGGED/),
-      replies(third, "Verdict: approved"),
-      Story.runs(worker, ["completed", "completed"]),
-      Story.projection(worker, (p) => {
-        assert.deepEqual(p.subagents.map(({ review }) => review?.round).toSorted(), [1, 1, 2]);
-        assert.equal(p.thread.agentReviewRules, "Never ask to tag.");
-      }),
+        Story.turnStarts(worker, /It asked[^]*Never ask to tag/),
+        Story.advance("1 second"),
+        replies(worker, "TAGGED"),
+        Story.reviewer(worker, { as: third }),
+        Story.turnStarts(third, /TAGGED/),
+        replies(third, "Verdict: approved"),
+        Story.runs(worker, ["completed", "completed"]),
+        Story.projection(worker, (p) => {
+          assert.deepEqual(p.subagents.map(({ review }) => review?.round).toSorted(), [1, 1, 2]);
+          assert.equal(p.thread.agentReview?.checks, "Never ask to tag.");
+        }),
 
-      Story.when(Thread.reviewsOff(worker)),
-      Story.projection(worker, (p) => assert.isUndefined(p.thread.agentReviewRules)),
-    );
-  });
+        Story.when(Thread.reviewsOff(worker)),
+        Story.projection(worker, (p) => assert.deepEqual(p.thread.agentReview, { mode: "off" })),
+      );
+    },
+  );
 
   it.effect("leaves a stopped review alone and starts over with the user's next turn", () => {
     const worker = Thread.ref("review-stop");

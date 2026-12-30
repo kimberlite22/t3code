@@ -3484,10 +3484,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     commandText: composerSendState.trimmedPrompt,
     holdsOnlyText: holdsNoAttachedContext && replyTo === null,
     sideChat: props.sideChatAvailable === true || (props.sideChatDisabledReason ?? null) !== null,
-    autoReview:
-      !isEditingQueuedMessage &&
-      pendingApprovals.length === 0 &&
-      incomingPendingUserInputs.length === 0,
+    autoReview: !isEditingQueuedMessage && pendingApprovals.length === 0,
     usageLimits:
       props.onUsageLimitsCommand !== undefined && !composerDraftHasNonPromptContent(composerDraft),
     codexFeedback: codexFeedbackOffered,

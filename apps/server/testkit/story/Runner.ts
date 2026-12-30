@@ -407,7 +407,7 @@ const run = Effect.fn("Story.run")(function* (
       }
       case "AutoReview": {
         yield* Context.get(runtime, AgentReviewService.AgentReviewService)
-          .request({ threadId: resolve(step.threadId), keepOn: true, rules: step.rules })
+          .request({ threadId: resolve(step.threadId), keepOn: step.setup })
           .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
         return yield* settle;
       }

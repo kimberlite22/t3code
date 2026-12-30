@@ -1,6 +1,7 @@
 import {
   agentReviewActionOf,
   agentReviewStartedMessage,
+  autoReviewSetup,
 } from "@t3tools/client-runtime/agent-review";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -11,8 +12,9 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 import { msg, useMessages } from "gt-react";
 
 import type { ThreadActionMenuId } from "../components/threadActionMenu.logic";
-import { openReviewRulesDialog } from "../components/ReviewRulesDialog";
+import { openThreadReviewDialog } from "../components/ThreadReviewDialog";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
+import { readThreadShell } from "../state/entities";
 import { orchestrationEnvironment } from "../state/orchestration";
 import { threadEnvironment } from "../state/threads";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
@@ -32,8 +34,8 @@ export function useThreadReviewAction() {
   ): Promise<boolean> => {
     const action = agentReviewActionOf(itemId);
     if (action === null) return false;
-    if (action === "rules") {
-      openReviewRulesDialog({ environmentId, threadId });
+    if (action === "customize") {
+      openThreadReviewDialog({ environmentId, threadId });
       return true;
     }
     const failed = (title: string, error: unknown) =>
@@ -55,7 +57,16 @@ export function useThreadReviewAction() {
     }
     const result = await setReview({
       environmentId,
-      input: { threadId, mode: action === "settings" ? null : action },
+      input: {
+        threadId,
+        review:
+          action === "settings"
+            ? null
+            : autoReviewSetup(
+                { mode: action },
+                readThreadShell({ environmentId, threadId })?.agentReview,
+              ),
+      },
     });
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       failed(m(msg("Failed to change reviews")), squashAtomCommandFailure(result));

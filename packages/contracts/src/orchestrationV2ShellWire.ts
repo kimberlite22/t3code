@@ -118,7 +118,6 @@ export const THREAD_SHELL_WIRE_POLICY = {
   autoSettleDisabledAt: "null",
   hiddenFromAgents: "keep",
   agentReview: "keep",
-  agentReviewRules: "keep",
   pinOrderKey: "null",
   activeOrderKey: "keep",
   activeOrderAt: "keep",

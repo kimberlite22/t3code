@@ -146,6 +146,7 @@ export function useComposerLocalCommands(
       shell !== null &&
       config?.environment.capabilities.agentReview === true &&
       agentReviewThreadChoice(shell) !== undefined,
+    agentReview: shell?.agentReview,
     handlesFork,
     forkLatest: forkTarget && !busy ? forkLatest : undefined,
     offersFreshSession:

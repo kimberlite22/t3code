@@ -1,15 +1,17 @@
-import type {
-  AgentReviewApproval,
-  AgentReviewer,
-  AgentReviewFollowUp,
-  AgentReviewLaterRounds,
-  AgentReviewSettings,
-  AgentReviewStartResult,
-  AgentReviewThreadMode,
-  AgentReviewTrigger,
-  ModelSelection,
-  OrchestrationV2ThreadShell,
-  ServerSettingsPatch,
+import {
+  type AgentReviewApproval,
+  type AgentReviewer,
+  type AgentReviewFollowUp,
+  type AgentReviewLaterRounds,
+  type AgentReviewSettings,
+  type AgentReviewStartResult,
+  type AgentReviewThread,
+  type AgentReviewThreadMode,
+  type AgentReviewTrigger,
+  DEFAULT_AGENT_REVIEW_CHECKS,
+  type ModelSelection,
+  type OrchestrationV2ThreadShell,
+  type ServerSettingsPatch,
 } from "@t3tools/contracts";
 import * as Equal from "effect/Equal";
 import { mSource, msg, type M, type Msg } from "gt-i18n";
@@ -58,9 +60,9 @@ export function agentReviewRoundLimits(current: number | null): ReadonlyArray<nu
 export const agentReviewRoundLimitLabel = (limit: number | null, resolve: M = mSource): string =>
   limit === null ? resolve(msg({ context: "review rounds" })`No limit`) : String(limit);
 
-export type AgentReviewThreadAction = "now" | AgentReviewThreadChoice | "rules";
+export type AgentReviewThreadAction = "now" | AgentReviewThreadChoice | "customize";
 
-const THREAD_ACTIONS = ["now", "settings", "on", "off", "rules"] as const;
+const THREAD_ACTIONS = ["now", "settings", "on", "off", "customize"] as const;
 
 /** The review items of a thread's menu. A chosen id goes to {@link agentReviewActionOf}. */
 export const agentReviewThreadMenu = (current: AgentReviewThreadChoice, resolve: M = mSource) => ({
@@ -71,8 +73,8 @@ export const agentReviewThreadMenu = (current: AgentReviewThreadChoice, resolve:
     title:
       action === "now"
         ? resolve(msg("Review now"))
-        : action === "rules"
-          ? resolve(msg("Rules for this thread…"))
+        : action === "customize"
+          ? resolve(msg("Customize…"))
           : resolve(AGENT_REVIEW_THREAD_CHOICES[action]),
     on: action === current,
   })),
@@ -138,7 +140,7 @@ const canReviewThread = (
 export const agentReviewThreadChoice = (
   thread: Pick<EnvironmentThreadShell, "source" | "agentReview">,
 ): AgentReviewThreadChoice | undefined =>
-  canReviewThread(thread.source) ? (thread.agentReview ?? "settings") : undefined;
+  canReviewThread(thread.source) ? (thread.agentReview?.mode ?? "settings") : undefined;
 
 export const agentReviewStartedMessage = (
   { startsWhenIdle }: Pick<AgentReviewStartResult, "startsWhenIdle">,
@@ -148,7 +150,7 @@ export const agentReviewStartedMessage = (
     ? resolve(msg("The review starts when this thread finishes"))
     : resolve(msg("Review started"));
 
-/** What to tell someone after `/autoreview` or an edit of a thread's rules. */
+/** What to tell someone after a change to a thread's review setup. */
 export const autoReviewMessage = (
   result: Pick<AgentReviewStartResult, "startsWhenIdle"> | "off",
   resolve: M = mSource,
@@ -159,9 +161,33 @@ export const autoReviewMessage = (
       ? resolve(msg("Reviews are on. The next one starts when the agent finishes."))
       : resolve(msg("Reviews are on, and one has started."));
 
-export const AUTO_REVIEW_COMMAND_DESCRIPTION = msg(
-  "Turn on reviews for this thread. Add rules after it, or off to stop",
-);
+/** The checks as someone edits them: their own, or the built-in ones. */
+export const agentReviewChecksText = ({ checks }: Pick<AgentReviewSettings, "checks">): string =>
+  checks || DEFAULT_AGENT_REVIEW_CHECKS;
+
+/** What edited checks save as. Emptied or unchanged ones follow the built-in text again. */
+export const agentReviewChecksPatch = (text: string): Pick<AgentReviewSettings, "checks"> => ({
+  checks: text.trim() === DEFAULT_AGENT_REVIEW_CHECKS ? "" : text.trim(),
+});
+
+/** The setup `/autoreview` leaves a thread with. What the command doesn't say stays as it was. */
+export const autoReviewSetup = (
+  command: AgentReviewThread,
+  current: AgentReviewThread | undefined,
+): AgentReviewThread =>
+  command.mode === "on" && current?.mode === "on" ? { ...current, ...command } : command;
+
+/** The start request that keeps reviews on with a setup. */
+export const keepReviewsOn = ({ mode: _mode, ...keepOn }: AgentReviewThread) => ({ keepOn });
+
+/** A thread's setup the way someone types it after `/autoreview`. */
+export const autoReviewArguments = (review: AgentReviewThread | undefined): string =>
+  [
+    ...(review?.maxRounds === undefined ? [] : [String(review.maxRounds ?? 0)]),
+    ...(review?.checks === undefined ? [] : [review.checks]),
+  ].join(" ");
+
+export const AUTO_REVIEW_COMMAND_DESCRIPTION = msg("Turn on reviews for this thread");
 export const AUTO_REVIEW_UNAVAILABLE = msg(
   "Send it on its own, without attachments, in a thread that has started.",
 );

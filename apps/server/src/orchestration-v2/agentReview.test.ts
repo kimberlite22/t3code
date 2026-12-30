@@ -31,7 +31,7 @@ const next = (input: {
     previous: input.previous ?? [],
     automatic: true,
     requested: false,
-    newRules: false,
+    newChecks: false,
     settings: {
       trigger: "changes",
       everyTurns: input.everyTurns ?? 1,

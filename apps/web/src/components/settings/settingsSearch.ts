@@ -1148,6 +1148,13 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("agent review models second opinion codex claude add")],
   },
   {
+    id: "review-checks",
+    title: msg("What to check"),
+    to: "/settings/threads",
+    scope: "project-defaults",
+    searchTerms: [msg("agent review prompt instructions criteria rules custom guidelines")],
+  },
+  {
     id: "requested-changes",
     title: msg("Requested changes"),
     to: "/settings/threads",
@@ -1197,13 +1204,6 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/threads",
     scope: "project-defaults",
     searchTerms: [msg("agent review same model itself")],
-  },
-  {
-    id: "review-instructions",
-    title: msg("Review instructions"),
-    to: "/settings/threads",
-    scope: "project-defaults",
-    searchTerms: [msg("agent review prompt custom guidelines")],
   },
   {
     id: "thread-title-instructions",

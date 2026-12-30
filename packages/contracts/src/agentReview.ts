@@ -30,10 +30,20 @@ export type AgentReviewLaterRounds = typeof AgentReviewLaterRounds.Type;
 export const AgentReviewer = Schema.Struct({
   id: TrimmedNonEmptyString,
   modelSelection: ModelSelection,
-  /** What this reviewer looks for, on top of the shared instructions. */
+  /** What this reviewer looks for, on top of the shared checks. */
   focus: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
 });
 export type AgentReviewer = typeof AgentReviewer.Type;
+
+/** What every reviewer checks and how it decides, until the user writes their own. */
+export const DEFAULT_AGENT_REVIEW_CHECKS = [
+  "- Request changes when something must be fixed before this ships: it is broken or unsafe, part of what was asked is missing, or it goes against something the user explicitly asked for. A different approach that still does what was asked is fine.",
+  "- Approve when it does what was asked and causes no real problem for users. Also approve when all that is missing has to come from the user, and say what.",
+  "",
+  "Back the verdict with concrete evidence you checked yourself, and list it. When you approve, the summary says what you checked. If something isn't needed but would make the work clearly better, list it under improvements. That never holds back approval.",
+  "",
+  "The agent is as capable as you and finds obvious fixes itself, so describe the problem and leave out how to fix it. Add a proposed solution only when you know something the agent would have a hard time finding.",
+].join("\n");
 
 export const AgentReviewSettings = Schema.Struct({
   automatic: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -52,7 +62,8 @@ export const AgentReviewSettings = Schema.Struct({
   followUp: AgentReviewFollowUp.pipe(Schema.withDecodingDefault(Effect.succeed("fix" as const))),
   /** Leaves out a reviewer on the agent's own model, unless no other reviewer remains. */
   skipOwnModel: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  instructions: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  /** Replaces {@link DEFAULT_AGENT_REVIEW_CHECKS}. Empty uses it, so a saved copy cannot go stale. */
+  checks: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
 });
 export type AgentReviewSettings = typeof AgentReviewSettings.Type;
 
@@ -71,13 +82,27 @@ export const AgentReviewSettingsPatch = Schema.Struct({
   approval: Schema.optionalKey(AgentReviewApproval),
   followUp: Schema.optionalKey(AgentReviewFollowUp),
   skipOwnModel: Schema.optionalKey(Schema.Boolean),
-  instructions: Schema.optionalKey(TrimmedString),
+  checks: Schema.optionalKey(TrimmedString),
 } satisfies Record<keyof AgentReviewSettings, unknown>);
 export type AgentReviewSettingsPatch = typeof AgentReviewSettingsPatch.Type;
 
 /** Overrides `automatic` for one thread. */
 export const AgentReviewThreadMode = Schema.Literals(["on", "off"]);
 export type AgentReviewThreadMode = typeof AgentReviewThreadMode.Type;
+
+const threadSetup = {
+  /** Replaces the round limit from settings. Null keeps reviewing until the reviewers approve. */
+  maxRounds: Schema.optionalKey(Schema.NullOr(PositiveInt)),
+  /**
+   * What the user wants checked in this thread, on top of the checks in settings. Every finished
+   * turn is reviewed while it is set, because a check can be about how the agent stops.
+   */
+  checks: Schema.optionalKey(TrimmedNonEmptyString),
+};
+
+/** A thread's own review setup. */
+export const AgentReviewThread = Schema.Struct({ mode: AgentReviewThreadMode, ...threadSetup });
+export type AgentReviewThread = typeof AgentReviewThread.Type;
 
 export const AgentReviewVerdict = Schema.Literals(["approved", "changes_requested"]);
 export type AgentReviewVerdict = typeof AgentReviewVerdict.Type;
@@ -114,8 +139,8 @@ export const AgentReviewTask = Schema.Struct({
   maxRounds: Schema.NullOr(PositiveInt),
   /** Someone asked for this review, so its rounds go on while automatic reviews are off. */
   requested: Schema.optionalKey(Schema.Literal(true)),
-  /** The thread's own rules when this round started. */
-  rules: Schema.optionalKey(TrimmedNonEmptyString),
+  /** The thread's own checks when this round started. */
+  checks: Schema.optionalKey(TrimmedNonEmptyString),
   /** Absent until the reviewer submits one, and for good when it ends without. */
   verdict: Schema.optionalKey(AgentReviewVerdict),
 });
@@ -123,10 +148,8 @@ export type AgentReviewTask = typeof AgentReviewTask.Type;
 
 export const AgentReviewStartInput = Schema.Struct({
   threadId: ThreadId,
-  /** Also turns on automatic reviews for this thread. Then having nothing to review yet is fine. */
-  keepOn: Schema.optional(Schema.Literal(true)),
-  /** With `keepOn`, replaces the thread's own review rules. Absent keeps them. */
-  rules: Schema.optional(TrimmedString),
+  /** Also turns on automatic reviews with this setup. Then having nothing to review yet is fine. */
+  keepOn: Schema.optional(Schema.Struct(threadSetup)),
 });
 export type AgentReviewStartInput = typeof AgentReviewStartInput.Type;
 

@@ -1,7 +1,10 @@
 import {
   agentReviewStartedMessage,
   type AgentReviewThreadAction,
+  autoReviewArguments,
   autoReviewMessage,
+  autoReviewSetup,
+  keepReviewsOn,
 } from "@t3tools/client-runtime/agent-review";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
@@ -17,8 +20,8 @@ import {
 import { canSnooze, resolveCustomSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
-import type { AutoReviewCommand } from "@t3tools/shared/composerTrigger";
+import { type AgentReviewThread, AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { parseAutoReviewCommand } from "@t3tools/shared/composerTrigger";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { msg, part, plural } from "gt-i18n";
@@ -680,30 +683,23 @@ export async function setThreadHiddenFromAgents(input: Thread, hidden: boolean) 
   return true;
 }
 
-/** Runs `/autoreview`. Resolves false when nothing changed, after saying why. */
+/** Gives a thread its review setup. Resolves false when nothing changed, after saying why. */
 export async function autoReview(
   { environmentId, id: threadId }: Pick<Thread, "environmentId" | "id">,
-  command: AutoReviewCommand,
+  review: AgentReviewThread,
 ): Promise<boolean> {
   const result =
-    command.mode === "off"
+    review.mode === "off"
       ? await runAtomCommand(
           appAtomRegistry,
           threadEnvironment.setAgentReview,
-          { environmentId, input: { threadId, mode: "off" } },
+          { environmentId, input: { threadId, review } },
           { reportFailure: false },
         )
       : await runAtomCommand(
           appAtomRegistry,
           orchestrationEnvironment.startAgentReview,
-          {
-            environmentId,
-            input: {
-              threadId,
-              keepOn: true,
-              ...(command.rules === undefined ? {} : { rules: command.rules }),
-            },
-          },
+          { environmentId, input: { threadId, ...keepReviewsOn(review) } },
           { reportFailure: false },
         );
   if (result._tag === "Failure") {
@@ -719,14 +715,16 @@ export async function autoReview(
 
 export async function reviewThread(input: Thread, action: AgentReviewThreadAction) {
   const thread = liveThread(input);
-  if (action === "rules") {
-    const rules = await prompt({
-      title: m(msg("Review rules for this thread")),
-      message: m(msg("With rules, reviewers check every time the agent stops.")),
-      initialValue: thread.agentReviewRules ?? "",
+  if (action === "customize") {
+    // One line, typed like the arguments of `/autoreview`, because the prompt has one field.
+    const text = await prompt({
+      title: m(msg("Reviews for this thread")),
+      message: m(msg("Rounds, 0 for no limit, then your custom checks")),
+      initialValue: autoReviewArguments(thread.agentReview),
       confirmText: m(msg("Save and turn on")),
     });
-    return rules !== undefined && autoReview(thread, { mode: "on", rules: rules.trim() });
+    const review = text === undefined ? null : parseAutoReviewCommand(`/autoreview ${text}`);
+    return review !== null && autoReview(thread, review);
   }
   const title =
     action === "now" ? m(msg("Review not started")) : m(msg("Failed to change reviews"));
@@ -744,7 +742,16 @@ export async function reviewThread(input: Thread, action: AgentReviewThreadActio
       : await runAtomCommand(
           appAtomRegistry,
           threadEnvironment.setAgentReview,
-          { environmentId, input: { threadId, mode: action === "settings" ? null : action } },
+          {
+            environmentId,
+            input: {
+              threadId,
+              review:
+                action === "settings"
+                  ? null
+                  : autoReviewSetup({ mode: action }, thread.agentReview),
+            },
+          },
           { reportFailure: false },
         );
   if (result._tag === "Failure") {

@@ -13,10 +13,11 @@ import type {
 } from "@t3tools/contracts";
 import type { MenuAction } from "@react-native-menu/menu";
 import { msg, useGT, useMessages } from "gt-react-native";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 
 import { SymbolView } from "../../../components/ui/AppSymbol";
+import { AppText, AppTextInput } from "../../../components/ui/AppText";
 import * as Dialog from "../../../components/ui/Dialog";
 import { ListActionRow } from "../../../components/ui/ListActionRow";
 import { ListRowLayout } from "../../../components/ui/ListRowLayout";
@@ -51,6 +52,45 @@ function menuActions(options: ReadonlyArray<AgentReviewMenuOption>): MenuAction[
     actions.push({ id: `group:${group}`, title: groupTitle, subactions });
   }
   return actions;
+}
+
+function ParagraphsRow(props: {
+  readonly label: string;
+  readonly value: string;
+  readonly disabled: boolean;
+  readonly onSave: (text: string) => void;
+}) {
+  const draft = useRef<string | null>(null);
+  const [resets, setResets] = useState(0);
+  const save = () => {
+    const text = draft.current;
+    draft.current = null;
+    if (text === null || text.trim() === props.value) return;
+    props.onSave(text);
+    // Emptied text goes back to the default, which may be the value it had.
+    if (text.trim() === "") setResets((count) => count + 1);
+  };
+  const saveOnExit = useEffectEvent(save);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- saves an unsent edit when the section unmounts, since Android Back hides the keyboard without ending editing
+  useEffect(() => () => saveOnExit(), []);
+  return (
+    <View className="gap-2 px-4 py-3">
+      <AppText className="text-base text-foreground">{props.label}</AppText>
+      <AppTextInput
+        key={`${resets}:${props.value}`}
+        accessibilityLabel={props.label}
+        defaultValue={props.value}
+        editable={!props.disabled}
+        multiline
+        autoCapitalize="sentences"
+        className="min-h-24 rounded-xl px-3 py-2 text-base text-foreground"
+        onChangeText={(text) => {
+          draft.current = text;
+        }}
+        onEndEditing={save}
+      />
+    </View>
+  );
 }
 
 export function AgentReviewSection(props: {
@@ -106,6 +146,17 @@ export function AgentReviewSection(props: {
               detail={row.value}
               disabled={props.disabled}
               onPress={() => ask(row.prompt)}
+            />
+          );
+        }
+        if (row.kind === "paragraphs") {
+          return (
+            <ParagraphsRow
+              key={row.id}
+              label={row.label}
+              value={row.value}
+              disabled={props.disabled}
+              onSave={(text) => props.onChange(row.patch(text))}
             />
           );
         }

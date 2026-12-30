@@ -137,6 +137,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as FiberMap from "effect/FiberMap";
 import * as FiberSet from "effect/FiberSet";
@@ -5348,8 +5349,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     if (
       command.type === "thread.agent-review.set" &&
-      command.mode === (thread.agentReview ?? null) &&
-      (command.rules === undefined || command.rules === (thread.agentReviewRules ?? ""))
+      Equal.equals(command.review, thread.agentReview ?? null)
     ) {
       return;
     }
@@ -6084,14 +6084,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         case "thread.agent-visibility.set":
           return { ...thread, hiddenFromAgents: command.hidden };
         case "thread.agent-review.set": {
-          const { agentReview: _agentReview, agentReviewRules, ...rest } = thread;
-          if (command.mode === null) return rest;
-          const rules = command.mode === "on" ? (command.rules ?? agentReviewRules) : undefined;
-          return {
-            ...rest,
-            agentReview: command.mode,
-            ...(rules ? { agentReviewRules: rules } : {}),
-          };
+          const { agentReview: _agentReview, ...rest } = thread;
+          return command.review === null ? rest : { ...rest, agentReview: command.review };
         }
         case "thread.pin": {
           const alreadyPinned = thread.pinnedAt != null;

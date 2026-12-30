@@ -376,8 +376,8 @@ function reviewItems(
       children: items.map((item) => ({
         id: item.id,
         label: item.title,
-        separatorBefore: item.id === "review:settings" || item.id === "review:rules",
-        ...(item.id === "review:now" || item.id === "review:rules" ? {} : { checked: item.on }),
+        separatorBefore: item.id === "review:settings" || item.id === "review:customize",
+        ...(item.id === "review:now" || item.id === "review:customize" ? {} : { checked: item.on }),
       })),
     },
   ];

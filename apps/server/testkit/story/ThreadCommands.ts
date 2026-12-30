@@ -714,7 +714,7 @@ export const Thread = {
         type: "thread.agent-review.set",
         commandId: ctx.nextCommandId("reviews-off"),
         threadId: tid,
-        mode: "off",
+        review: { mode: "off" },
       }),
   }),
 

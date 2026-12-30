@@ -1453,7 +1453,7 @@ function ThreadListRowView(props: ThreadRowData) {
       case "review:settings":
       case "review:on":
       case "review:off":
-      case "review:rules":
+      case "review:customize":
         void Actions.reviewThread(thread, agentReviewActionOf(id)!);
         return;
       case "move-up":
