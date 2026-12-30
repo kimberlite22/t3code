@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Stop records must flush synchronously on process exit.
-// oxlint-disable t3code/no-global-process-runtime -- Reads process identity and observes exit signals.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 export type ServerStopReason =
@@ -101,14 +101,15 @@ export const recordServerLifecycle = Effect.fn("serverLifecycleLog.record")(func
   readonly ownerId: string;
 }) {
   const logPath = NodePath.join(input.logsDir, "server-lifecycle.ndjson");
+  const startedAt = yield* DateTime.now;
+  const startedAtMs = DateTime.toEpochMillis(startedAt);
   yield* Effect.acquireRelease(
     Effect.sync(() => {
       notedStop = undefined;
-      const startedAtMs = Date.now();
       const previous = readLastEntry(logPath);
       const startEntry: LifecycleStartEntry = {
         event: "start",
-        at: new Date(startedAtMs).toISOString(),
+        at: DateTime.formatIso(startedAt),
         pid: process.pid,
         ppid: process.ppid,
         ownerId: input.ownerId,
@@ -135,14 +136,16 @@ export const recordServerLifecycle = Effect.fn("serverLifecycleLog.record")(func
         stopWritten = true;
         const reason = notedStop?.reason ?? fallbackReason;
         const detail = notedStop?.detail ?? fallbackDetail;
+        // oxlint-disable-next-line effecttsgo/global-date -- Sync exit handler cannot run Effect.
+        const stoppedAt = new Date();
         appendEntry(logPath, {
           event: "stop",
-          at: new Date().toISOString(),
+          at: stoppedAt.toISOString(),
           pid: process.pid,
           ownerId: input.ownerId,
           reason,
           ...(detail === undefined ? {} : { detail }),
-          uptimeMs: Math.max(0, Date.now() - startedAtMs),
+          uptimeMs: Math.max(0, stoppedAt.getTime() - startedAtMs),
         });
       };
 
