@@ -996,7 +996,7 @@ describe("handoff delivery", () => {
   ) =>
     Effect.gen(function* () {
       let durable = record;
-      let deliveredIds: ReadonlyArray<string> = [];
+      let deliveredIds: ReadonlyArray<TurnItemId> = [];
       yield* deliverContextHandoffs({
         handoffs: [record],
         providerThread,
