@@ -3211,9 +3211,20 @@ export const make = Effect.gen(function* () {
         detail: "Cannot create a pull request from detached HEAD.",
       });
     }
-    // A restricted fetch refspec can leave a published branch without a local upstream.
-    // In that case Git's ahead count is relative to the base, so verify the actual PR head.
-    const headRef = details.hasUpstream
+    const upstreamBranchName =
+      details.hasUpstream && details.upstreamRef !== null
+        ? extractBranchNameFromRemoteRef(details.upstreamRef, {
+            remoteName: publishedRemoteName(
+              yield* readConfigValueNullable(cwd, `branch.${branch}.remote`),
+            ),
+          })
+        : "";
+    const tracksOwnRemoteBranch =
+      details.hasUpstream && (upstreamBranchName.length === 0 || upstreamBranchName === branch);
+    // A restricted fetch refspec can leave a published branch without a local upstream,
+    // and a new branch can still track its base (e.g. origin/main) instead of itself.
+    // In either case verify the published remote head instead of trusting aheadCount.
+    const headRef = tracksOwnRemoteBranch
       ? pushRemoteRef
       : yield* verifyPublishedPrHead(
           cwd,
@@ -3249,7 +3260,7 @@ export const make = Effect.gen(function* () {
 
     // A PR opened from the remote branch would leave out commits not pushed yet. The ahead
     // count is against the upstream, which a push to a separate push remote leaves behind.
-    if (details.hasUpstream && !pushRemoteRef && details.aheadCount > 0) {
+    if (tracksOwnRemoteBranch && !pushRemoteRef && details.aheadCount > 0) {
       return yield* new GitManagerError({
         operation: "runPrStep",
         cwd,
