@@ -78,7 +78,7 @@ import {
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import { latestExecutedRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
@@ -166,6 +166,7 @@ import {
 import {
   assertNotSignOut,
   assertSendableThread,
+  assertWorktreeReadyForSend,
   DEFAULT_WAIT_TIMEOUT_MS,
   MAX_WAIT_TIMEOUT_MS,
   assertTargetWithinLimits,
@@ -4550,26 +4551,7 @@ const make = Effect.gen(function* () {
         requestKey: key,
         operation: "thread-send",
       });
-      // A send after failed worktree setup would sit held with no checkout to start in.
-      if (target.thread.worktreePath === null && !(yield* threadManagement.hasReceipt(commandId))) {
-        const { runs } = yield* loadThreadRecords(input.threadId, ["runs"]);
-        const latestRun = latestExecutedRun(runs);
-        const hasActiveRun = runs.some((run) =>
-          ThreadManagementService.ACTIVE_RUN_STATUSES.some((status) => status === run.status),
-        );
-        if (
-          !hasActiveRun &&
-          latestRun !== null &&
-          (latestRun.status === "failed" || latestRun.status === "interrupted") &&
-          latestRun.startedAt === null &&
-          latestRun.workspacePreparation?.type === "worktree"
-        ) {
-          return yield* failure(
-            "thread_not_sendable",
-            `Nothing was sent: thread ${input.threadId} has no worktree because workspace preparation on run ${latestRun.id} ${latestRun.status}. Retry its worktree setup or start a new task.`,
-          );
-        }
-      }
+      yield* assertWorktreeReadyForSend(threadManagement, target.thread, commandId);
       const callMessageId = stableOperationMessageId({
         scope,
         requestKey: key,
