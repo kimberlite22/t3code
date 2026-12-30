@@ -221,6 +221,35 @@ describe("delegated usage", () => {
     assert.isNull(missingReset?.observedDeltaPercentagePoints);
   });
 
+  it("formats resetsIn from the current time when requested and omits it otherwise", () => {
+    const now = Date.parse("2026-09-10T09:30:00Z");
+    const limits = {
+      checkedAt: "2026-09-10T09:00:00Z",
+      windows: [
+        { ...window, id: "session", resetsAt: "2026-09-10T12:00:00Z" },
+        { ...window, id: "weekly", kind: "weekly" as const, resetsAt: "2026-09-15T17:30:00Z" },
+        { ...window, id: "soon", resetsAt: "2026-09-10T09:30:30Z" },
+        { ...window, id: "past", resetsAt: "2026-09-10T09:29:00Z" },
+        { ...window, id: "none", resetsAt: undefined },
+      ],
+    };
+
+    const withoutNow = accountUsageLimits(limits);
+    assert.isTrue(withoutNow.windows.every((entry) => entry.resetsIn === undefined));
+
+    const withNow = accountUsageLimits(limits, now);
+    assert.deepEqual(
+      withNow.windows.map((entry) => [entry.id, entry.resetsIn]),
+      [
+        ["session", "2h 30m"],
+        ["weekly", "5d 8h"],
+        ["soon", "<1m"],
+        ["past", "now"],
+        ["none", undefined],
+      ],
+    );
+  });
+
   it.effect("keeps the cache when a probe fails or never answers", () =>
     Effect.gen(function* () {
       const provider: ServerProvider = {

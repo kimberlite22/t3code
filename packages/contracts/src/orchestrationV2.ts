@@ -1006,6 +1006,7 @@ export const OrchestrationV2UsageLimits = Schema.Struct({
   windows: Schema.Array(
     Schema.Struct({
       ...usageWindowFields,
+      resetsIn: Schema.optional(TrimmedNonEmptyString),
       status: Schema.Literals(["available", "unavailable"]),
       usedPercent,
     }),

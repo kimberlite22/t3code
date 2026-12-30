@@ -3483,6 +3483,7 @@ const make = Effect.gen(function* () {
         }
       }
       const providers = withWorkspaceModels(providersToUse, cwd);
+      const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
       const inherited = parent?.thread.modelSelection;
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
@@ -3527,7 +3528,7 @@ const make = Effect.gen(function* () {
             displayName: provider.displayName ?? null,
             ...(provider.usageLimits === undefined
               ? {}
-              : { usageLimits: accountUsageLimits(provider.usageLimits) }),
+              : { usageLimits: accountUsageLimits(provider.usageLimits, nowMs) }),
             models: listed.map((model) => {
               const options = model.capabilities?.optionDescriptors ?? [];
               return {
