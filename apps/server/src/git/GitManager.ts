@@ -101,7 +101,11 @@ import * as ServerSettings from "../serverSettings.ts";
 import { type GitManagerFailureReason, GitManagerServiceError } from "@t3tools/contracts";
 import { graphemePrefix } from "../utils/graphemePrefix.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import { isAliasOfUpstreamHead, isNonRepositoryGitStderr } from "../vcs/GitVcsDriverCore.ts";
+import {
+  GIT_COMMAND_TIMEOUT_DETAIL,
+  isAliasOfUpstreamHead,
+  isNonRepositoryGitStderr,
+} from "../vcs/GitVcsDriverCore.ts";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -3715,14 +3719,30 @@ export const make = Effect.gen(function* () {
     cwd: string,
     branch: string,
   ) {
+    const currentBranch = yield* gitCore
+      .readCurrentBranch(cwd)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (currentBranch === branch) return cwd;
     const fail = (reason: GitManagerFailureReason, detail: string) =>
       new GitManagerError({ operation: "createPullRequest", cwd, reason, detail });
+    const retryOnce = <A, E extends { readonly detail: string }, R>(
+      effect: Effect.Effect<A, E, R>,
+    ) =>
+      effect.pipe(
+        Effect.catchIf(
+          (error) => error.detail === GIT_COMMAND_TIMEOUT_DETAIL,
+          () => effect,
+        ),
+      );
     const refName = `refs/heads/${branch}`;
-    const listed = yield* gitCore.execute({
-      operation: "GitManager.worktreeOfBranch",
-      cwd,
-      args: ["for-each-ref", "--format=%(refname)%00%(worktreepath)%00", refName],
-    });
+    const listed = yield* retryOnce(
+      gitCore.execute({
+        operation: "GitManager.worktreeOfBranch",
+        cwd,
+        args: ["for-each-ref", "--format=%(refname)%00%(worktreepath)%00", refName],
+        timeoutMs: 30_000,
+      }),
+    );
     // The pattern also matches refs under `<branch>/`, and a path may hold a newline.
     const fields = listed.stdout.split("\0").map((field) => field.replace(/^\n/, ""));
     const index = fields.findIndex((field, at) => at % 2 === 0 && field === refName);
@@ -3742,11 +3762,14 @@ export const make = Effect.gen(function* () {
     // Git keeps the path of a worktree that was moved by hand, and anything may be there now.
     const commonDir = Effect.fn("GitManager.worktreeOfBranch.commonDir")(
       function* (checkout: string) {
-        const result = yield* gitCore.execute({
-          operation: "GitManager.worktreeOfBranch.commonDir",
-          cwd: checkout,
-          args: ["rev-parse", "--git-common-dir"],
-        });
+        const result = yield* retryOnce(
+          gitCore.execute({
+            operation: "GitManager.worktreeOfBranch.commonDir",
+            cwd: checkout,
+            args: ["rev-parse", "--git-common-dir"],
+            timeoutMs: 30_000,
+          }),
+        );
         // Without --path-format, which Git before 2.31 lacks: absolute, or from the physical
         // `checkout`, so a symlinked subdirectory resolves `..` the way Git did.
         return yield* fileSystem.realPath(
