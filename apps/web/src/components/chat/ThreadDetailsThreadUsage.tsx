@@ -380,6 +380,9 @@ function FullLimits({
     settings?.providerInstances[instanceId]?.monthlyPriceUsd ?? planMonthlyPriceUsd(plan, windows);
   const limits = fullLimits(account, price);
   if (limits.length === 0) return null;
+  const week = account.windows.find((window) => window.kind === "weekly");
+  const weekly = limits.find((limit) => limit.id === week?.id);
+  const subsidy = (share: number) => format.wholePercent(Math.floor(share * 100));
   const fact = (
     label: string,
     value: (limit: FullLimit) => number | null,
@@ -394,8 +397,29 @@ function FullLimits({
   ];
   return (
     <Collapsible className="-mx-2.5 -mb-1.5">
-      <CollapsibleTrigger render={<ThreadDetailsControl />} className="group/full">
-        <span className="min-w-0 flex-1">{gt`What 100% gets you`}</span>
+      <CollapsibleTrigger
+        render={<ThreadDetailsControl multiline={weekly?.threadTokens != null} />}
+        className="group/full"
+      >
+        <span className="flex min-w-0 flex-1 flex-col gap-1 whitespace-normal">
+          <span>{gt`What 100% gets you`}</span>
+          {weekly?.threadTokens != null ? (
+            <span className="grid grid-cols-[1fr_auto] items-baseline gap-x-2 text-xs font-normal tabular-nums group-aria-expanded/full:hidden">
+              <span>{weekly.label}</span>
+              <span className="text-end font-medium text-foreground">
+                ~{format.tokens(weekly.threadTokens)} {gt`tokens`}
+              </span>
+              {weekly.subsidized !== null ? (
+                <>
+                  <span>{gt`Subsidized`}</span>
+                  <span className="text-end font-medium text-foreground">
+                    {subsidy(weekly.subsidized)}
+                  </span>
+                </>
+              ) : null}
+            </span>
+          ) : null}
+        </span>
         <ChevronRightIcon aria-hidden className="group-aria-expanded/full:rotate-90" />
       </CollapsibleTrigger>
       <CollapsiblePanel>
@@ -417,7 +441,7 @@ function FullLimits({
                         gt`Subsidized`,
                         (limit) => limit.subsidized,
                         // Rounding up would call a cheap subscription free.
-                        (subsidized) => format.wholePercent(Math.floor(subsidized * 100)),
+                        subsidy,
                         "",
                       ),
                     ]
