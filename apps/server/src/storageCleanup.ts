@@ -1137,6 +1137,7 @@ const make = Effect.gen(function* () {
           ? "--untracked-files=no"
           : "--untracked-files=normal",
       ],
+      env: { GIT_OPTIONAL_LOCKS: "0" },
       maxOutputBytes: 64 * 1024,
       appendTruncationMarker: true,
     });
