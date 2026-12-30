@@ -110,6 +110,10 @@ export const GIT_COMMAND_TIMEOUT_DETAIL = "Git command timed out.";
 const WINDOWS_CONFIG_WRITE_DENIED_PATTERN = /could not write config file .+: Permission denied/i;
 const WINDOWS_CONFIG_WRITE_DENIED_DETAIL =
   "Git could not write the configuration file (permission denied).";
+const CONFIG_LOCK_MAX_RETRIES = 10;
+const CONFIG_LOCK_RETRY_DELAY_MS = 50;
+const WINDOWS_UPSTREAM_CONFIG_MAX_RETRIES = 3;
+const WINDOWS_UPSTREAM_CONFIG_RETRY_DELAY_MS = 150;
 const DEFAULT_TIMEOUT_MS = 30_000;
 /** T3's record of the branch, named as on the host, that a branch was cut from. */
 const branchBaseConfigKey = (branch: string) => `branch.${branch}.t3-merge-base`;
@@ -6308,36 +6312,76 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   });
 
   // `push -u` exits 0 without the upstream when another writer holds the config lock.
-  const recordPushedUpstream = Effect.fn("recordPushedUpstream")(
-    function* (cwd: string, branch: string, remoteName: string, publishBranch: string) {
-      // On Windows, renaming .git/config.lock over .git/config fails transiently with Permission denied
-      // while another reader or AV hook holds the file open; keep POSIX permission errors non-retryable.
-      const writeUpstreamConfig = (key: string, value: string) =>
-        writeConfigValue({ cwd, key, value }).pipe(
-          Effect.retry({
-            while: (error) =>
-              hostPlatform === "win32" && error.detail === WINDOWS_CONFIG_WRITE_DENIED_DETAIL,
-            times: 3,
-            schedule: Schedule.spaced("150 millis"),
-          }),
-        );
+  const recordPushedUpstream = Effect.fn("recordPushedUpstream")(function* (
+    cwd: string,
+    branch: string,
+    remoteName: string,
+    publishBranch: string,
+  ) {
+    const startedAtMs = yield* Clock.currentTimeMillis;
+    let activeKey: string | null = null;
+    let attempts = 0;
+    // On Windows, renaming .git/config.lock over .git/config fails transiently with Permission denied
+    // while another reader or AV hook holds the file open; keep POSIX permission errors non-retryable.
+    // Do not probe OS lock-holder PIDs here to avoid extra native calls and stalls under load.
+    const writeUpstreamConfig = (key: string, value: string) =>
+      Effect.suspend(() => {
+        if (activeKey !== key) {
+          activeKey = key;
+          attempts = 0;
+        }
+        attempts += 1;
+        return writeConfigValue({ cwd, key, value });
+      }).pipe(
+        Effect.retry({
+          while: (error) =>
+            hostPlatform === "win32" && error.detail === WINDOWS_CONFIG_WRITE_DENIED_DETAIL,
+          times: WINDOWS_UPSTREAM_CONFIG_MAX_RETRIES,
+          schedule: Schedule.spaced(`${WINDOWS_UPSTREAM_CONFIG_RETRY_DELAY_MS} millis`),
+        }),
+      );
+    return yield* Effect.gen(function* () {
       // Without a prior upstream, Git ignores a merge ref with no remote, so losing the second
       // write leaves none rather than a wrong one.
       yield* writeUpstreamConfig(`branch.${branch}.merge`, `refs/heads/${publishBranch}`);
       yield* writeUpstreamConfig(`branch.${branch}.remote`, remoteName);
       // Matches what `push -u` sets for a remote upstream.
+      activeKey = null;
+      attempts = 0;
       const autoSetupRebase = yield* readConfigValue(cwd, "branch.autoSetupRebase");
       if (autoSetupRebase === "always" || autoSetupRebase === "remote") {
         yield* writeUpstreamConfig(`branch.${branch}.rebase`, "true");
       }
       return true;
-    },
-    Effect.catch((cause) =>
-      Effect.logWarning("pushed, but could not record the branch upstream", { cause }).pipe(
-        Effect.as(false),
+    }).pipe(
+      Effect.catch((cause) =>
+        Effect.gen(function* () {
+          const elapsedMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedAtMs);
+          const configPath = yield* resolveGitCommonDir(cwd).pipe(
+            Effect.map((commonDir) => path.join(commonDir, "config")),
+            Effect.orElseSucceed(() => null),
+          );
+          yield* Effect.logWarning("pushed, but could not record the branch upstream", {
+            cause,
+            cwd,
+            configPath,
+            hostPlatform,
+            branch,
+            remoteName,
+            publishBranch,
+            failedKey: activeKey,
+            attempts,
+            maxRetries: WINDOWS_UPSTREAM_CONFIG_MAX_RETRIES,
+            retryDelayMs: WINDOWS_UPSTREAM_CONFIG_RETRY_DELAY_MS,
+            configLockMaxRetries: CONFIG_LOCK_MAX_RETRIES,
+            configLockRetryDelayMs: CONFIG_LOCK_RETRY_DELAY_MS,
+            elapsedMs,
+          });
+          return false;
+        }),
       ),
-    ),
-  );
+    );
+  });
 
   // `publishes` is false only when HEAD goes to the head of its current `upstream`.
   const resolvePushDestination = Effect.fn("resolvePushDestination")(function* (
@@ -9463,8 +9507,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     effect.pipe(
       Effect.retry({
         while: (error) => error.reason === "config_locked",
-        times: 10,
-        schedule: Schedule.spaced("50 millis"),
+        times: CONFIG_LOCK_MAX_RETRIES,
+        schedule: Schedule.spaced(`${CONFIG_LOCK_RETRY_DELAY_MS} millis`),
       }),
     );
 
