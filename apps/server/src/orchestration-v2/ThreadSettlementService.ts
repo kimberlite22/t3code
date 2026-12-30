@@ -253,6 +253,28 @@ export const isSnoozed = ProjectionStore.isSnoozed;
  * last one to leave runs it. Children that leave cleanup to a parent there, archived or not, don't
  * hold it back.
  */
+export function worktreeBlockingThreadIds(
+  threadId: ThreadId,
+  worktree: {
+    readonly threads: ReadonlyArray<
+      Pick<OrchestrationV2ThreadShell, "id" | "settledOverride" | "lineage">
+    >;
+    readonly archivedThreads: ReadonlyArray<Pick<OrchestrationV2ThreadShell, "id">>;
+  },
+): ReadonlyArray<ThreadId> {
+  const ids = new Set([...worktree.threads, ...worktree.archivedThreads].map(({ id }) => id));
+  return worktree.threads
+    .filter(
+      (other) =>
+        other.id !== threadId &&
+        other.settledOverride !== "settled" &&
+        (other.lineage.swarmPeer === true ||
+          other.lineage.parentThreadId === null ||
+          !ids.has(other.lineage.parentThreadId)),
+    )
+    .map((other) => other.id);
+}
+
 export function worktreeUsedByOtherThread(
   threadId: ThreadId,
   worktree: {
@@ -262,15 +284,7 @@ export function worktreeUsedByOtherThread(
     readonly archivedThreads: ReadonlyArray<Pick<OrchestrationV2ThreadShell, "id">>;
   },
 ): boolean {
-  const ids = new Set([...worktree.threads, ...worktree.archivedThreads].map(({ id }) => id));
-  return worktree.threads.some(
-    (other) =>
-      other.id !== threadId &&
-      other.settledOverride !== "settled" &&
-      (other.lineage.swarmPeer === true ||
-        other.lineage.parentThreadId === null ||
-        !ids.has(other.lineage.parentThreadId)),
-  );
+  return worktreeBlockingThreadIds(threadId, worktree).length > 0;
 }
 
 export function resolveAutoSettlementAt(input: {
