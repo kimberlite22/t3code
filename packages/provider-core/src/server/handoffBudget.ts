@@ -506,10 +506,7 @@ export function selectDeliveredHistory(input: {
     .filter((_, index) => !selected.has(index))
     .map((message) => message.itemId);
   const omittedItems = maxOmitted - selected.size;
-  const context = contextFor(selected.size, omittedItems, [
-    ...priorOmittedIds,
-    ...omittedItemIds,
-  ]);
+  const context = contextFor(selected.size, omittedItems, [...priorOmittedIds, ...omittedItemIds]);
   const candidateMessages = input.messages.filter((_, index) => selected.has(index));
   if (historyCost(candidateMessages, context) > input.budget) return baseline;
   return {

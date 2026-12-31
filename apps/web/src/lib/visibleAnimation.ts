@@ -29,7 +29,8 @@ function collectStepAnimations(element: Element) {
     .getAnimations({ subtree: true })
     .filter(
       (animation) =>
-        "animationName" in animation && STEPPED_ANIMATION_NAMES.has(String(animation.animationName)),
+        "animationName" in animation &&
+        STEPPED_ANIMATION_NAMES.has(String(animation.animationName)),
     );
 }
 
@@ -46,8 +47,7 @@ function buildSamples(found: Animation[]) {
       const steps = Number(/^steps\((\d+)/.exec(frame.easing)?.[1] ?? 1);
       for (let step = 1; step <= steps; step++) {
         const offset =
-          frame.computedOffset +
-          ((following.computedOffset - frame.computedOffset) * step) / steps;
+          frame.computedOffset + ((following.computedOffset - frame.computedOffset) * step) / steps;
         boundaries.push(offset * duration);
       }
     }

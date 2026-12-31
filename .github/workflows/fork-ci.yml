@@ -77,119 +77,9 @@ jobs:
   check-and-test:
     name: Format, screenshots, smoke and web build
     needs: changes
-    if: ${{ github.repository != 'pingdotgg/t3code' && !cancelled() && (needs.changes.outputs.test_server != 'false' || needs.changes.outputs.test_web != 'false' || needs.changes.outputs.test != 'false' || needs.changes.outputs.build != 'false') }}
+    if: ${{ github.repository != 'pingdotgg/t3code' && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    env:
-      CHECK_FILES: >-
-        apps/server/src/auth/RpcAuthorization.ts
-        apps/server/src/mcp/McpFootprint.ts
-        apps/server/src/mcp/McpHttpServer.ts
-        apps/server/src/mcp/OrchestratorMcpService.activity.test.ts
-        apps/server/src/mcp/OrchestratorMcpService.test.ts
-        apps/server/src/mcp/OrchestratorMcpService.ts
-        apps/server/src/mcp/ThreadMcpInsights.test.ts
-        apps/server/src/mcp/ThreadMcpInsights.ts
-        apps/server/src/mcp/toolkits/orchestrator/handlers.ts
-        apps/server/src/mcp/toolkits/orchestrator/swarm.test.ts
-        apps/server/src/mcp/toolkits/orchestrator/tools.ts
-        apps/server/src/mcp/toolkits/toolSearch/tools.ts
-        apps/server/src/observability/RpcInstrumentation.ts
-        apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts
-        apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts
-        apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts
-        apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts
-        apps/server/src/orchestration-v2/DelegatedTaskUsage.test.ts
-        apps/server/src/orchestration-v2/DelegatedTaskUsage.ts
-        apps/server/src/orchestration-v2/Orchestrator.ts
-        apps/server/src/orchestration-v2/ProjectionStore.test.ts
-        apps/server/src/orchestration-v2/ProjectionStore.ts
-        apps/server/src/orchestration-v2/ProviderTurnStartService.ts
-        apps/server/src/orchestration-v2/SwarmBoard.ts
-        apps/server/src/orchestration-v2/SwarmEngine.test.ts
-        apps/server/src/orchestration-v2/SwarmEngine.ts
-        apps/server/src/orchestration-v2/SwarmHost.ts
-        apps/server/src/orchestration-v2/SwarmService.ts
-        apps/server/src/orchestration-v2/ThreadManagementService.ts
-        apps/server/src/orchestration-v2/WireProjection.test.ts
-        apps/server/src/orchestration-v2/WireProjection.ts
-        apps/server/src/peer/RemoteDelegation.test.ts
-        apps/server/src/peer/RemoteDelegation.ts
-        apps/server/src/peer/SwarmLink.ts
-        apps/server/src/cloud/servicePreflight.ts
-        apps/server/src/persistence/databaseMigrationHead.ts
-        apps/server/src/persistence/ForkMigrations.test.ts
-        apps/server/src/persistence/ForkMigrations.ts
-        apps/server/src/persistence/ForkMigrations/001_RunUsageIndexes.ts
-        apps/server/src/persistence/ForkMigrations/002_MessageSwarms.ts
-        apps/server/src/persistence/ForkMigrations/003_SwarmDelivery.ts
-        apps/server/src/persistence/ForkMigrations/004_SwarmSteering.ts
-        apps/server/src/persistence/Migrations.ts
-        apps/server/src/persistence/reconcileV2PreviewMigration.test.ts
-        apps/server/src/persistence/Sqlite.ts
-        apps/server/src/relay/AgentAwarenessRelay.ts
-        apps/server/src/server.ts
-        apps/server/src/ws.ts
-        apps/server/stories/DelegatedTasks.story.ts
-        apps/server/testkit/story/ProviderEvents.ts
-        apps/web/src/components/chat/canvasStore.test.ts
-        apps/web/src/components/chat/canvasStore.ts
-        apps/web/src/components/chat/ChatCanvas.tsx
-        apps/web/src/components/chat/ChatCanvasContext.ts
-        apps/web/src/components/chat/MessagesTimeline.logic.ts
-        apps/web/src/components/chat/ThreadDetailsCard.browser.test.tsx
-        apps/web/src/components/chat/ThreadDetailsCard.tsx
-        apps/web/src/components/chat/threadDetailsCardLayout.ts
-        apps/web/src/components/chat/threadDetailsItems.test.ts
-        apps/web/src/components/chat/threadDetailsItems.ts
-        apps/web/src/components/chat/ThreadDetailsMcp.browser.test.tsx
-        apps/web/src/components/chat/ThreadDetailsMcp.tsx
-        apps/web/src/components/chat/ThreadDetailsPanel.browser.test.tsx
-        apps/web/src/components/chat/ThreadDetailsPanel.tsx
-        apps/web/src/components/chat/ThreadDetailsSwarm.tsx
-        apps/web/src/components/chat/ThreadDetailsThreadUsage.tsx
-        apps/web/src/components/chat/ThreadDetailsUsage.tsx
-        apps/web/src/components/chat/timelineMinimapItems.ts
-        apps/web/src/components/ChatView.tsx
-        apps/web/src/components/Sidebar.tsx
-        apps/web/src/components/sidebar/mainAppLocation.ts
-        apps/web/src/components/swarm/Swarm.browser.test.tsx
-        apps/web/src/components/swarm/SwarmAgents.tsx
-        apps/web/src/components/swarm/SwarmAgentState.tsx
-        apps/web/src/components/swarm/SwarmAgentTrigger.tsx
-        apps/web/src/components/swarm/SwarmAvatar.tsx
-        apps/web/src/components/swarm/SwarmComposer.tsx
-        apps/web/src/components/swarm/SwarmImage.tsx
-        apps/web/src/components/swarm/SwarmMap.tsx
-        apps/web/src/components/swarm/SwarmMessages.tsx
-        apps/web/src/components/swarm/SwarmPanel.tsx
-        apps/web/src/components/swarm/swarmSprites.ts
-        apps/web/src/components/swarm/SwarmText.tsx
-        apps/web/src/components/swarm/useSwarmModel.ts
-        apps/web/src/components/swarm/useSwarmMessages.ts
-        apps/web/src/routeTree.gen.ts
-        apps/web/src/state/swarmAgents.ts
-        apps/web/src/state/swarms.ts
-        packages/client-runtime/src/rpc/client.ts
-        packages/client-runtime/src/state/orchestrationV2Projection.test.ts
-        packages/client-runtime/src/state/orchestrationV2Projection.ts
-        packages/client-runtime/src/state/server.ts
-        packages/client-runtime/src/state/swarms.ts
-        packages/client-runtime/src/state/threadShell.test.ts
-        packages/client-runtime/src/state/threadShell.ts
-        packages/client-runtime/src/swarm.ts
-        packages/contracts/src/agentTools.ts
-        packages/contracts/src/clientRpcPermissions.ts
-        packages/contracts/src/index.ts
-        packages/contracts/src/orchestrationV2.ts
-        packages/contracts/src/orchestratorMcp.ts
-        packages/contracts/src/rpc.ts
-        packages/contracts/src/swarm.ts
-        packages/provider-core/src/server/ProviderAdapter.ts
-        packages/shared/src/t3McpToolPresentation.ts
-        scripts/run-web-tests-ci.test.ts
-        scripts/run-web-tests-ci.ts
-        scripts/smoke-built-server.ts
     steps:
       - name: Checkout
         id: checkout
@@ -222,7 +112,7 @@ jobs:
           install-args: --filter=. --filter=@t3tools/oxlint-plugin-t3code... --filter=t3... --filter=@t3tools/contracts... --filter=@t3tools/web... --filter=@t3tools/client-runtime... --filter=@t3tools/scripts...
 
       - name: Format check
-        run: vp fmt --check .github/workflows/fork-ci.yml $CHECK_FILES apps/web/src/i18n/translations/*.json
+        run: vp fmt --check
 
       - name: Check web message catalogs
         if: ${{ !cancelled() && needs.changes.outputs.test_web != 'false' }}

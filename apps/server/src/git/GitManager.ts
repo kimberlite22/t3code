@@ -3238,17 +3238,17 @@ export const make = Effect.gen(function* () {
       details.hasUpstream && !verifyDifferentUpstream
         ? pushRemoteRef
         : yield* verifyPublishedPrHead(
-          cwd,
-          branch,
-          pushRemoteRef
-            ? {
-                remoteName: pushRemoteRef.remoteName,
-                branchName: extractBranchNameFromRemoteRef(pushRemoteRef.upstreamRef, {
+            cwd,
+            branch,
+            pushRemoteRef
+              ? {
                   remoteName: pushRemoteRef.remoteName,
-                }),
-              }
-            : yield* gitCore.resolvePushTarget(cwd, { branch, hasUpstream: false }),
-        );
+                  branchName: extractBranchNameFromRemoteRef(pushRemoteRef.upstreamRef, {
+                    remoteName: pushRemoteRef.remoteName,
+                  }),
+                }
+              : yield* gitCore.resolvePushTarget(cwd, { branch, hasUpstream: false }),
+          );
 
     // A separate push remote receives the commits while the branch keeps tracking its upstream.
     const headContext = yield* resolveBranchHeadContext(
@@ -3360,9 +3360,7 @@ export const make = Effect.gen(function* () {
           const sameCommitRange = yield* Effect.gen(function* () {
             const remoteName =
               headContext.remoteName ??
-              (yield* gitCore
-                .resolvePrimaryRemoteName(cwd)
-                .pipe(Effect.orElseSucceed(() => null)));
+              (yield* gitCore.resolvePrimaryRemoteName(cwd).pipe(Effect.orElseSucceed(() => null)));
             if (!remoteName) return false;
             const fallbackRef = `refs/remotes/${remoteName}/${fallbackBase}`;
             const [baseRange, fallbackRange, baseMergeBase, fallbackMergeBase] = yield* Effect.all([
