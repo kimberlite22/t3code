@@ -94,7 +94,7 @@ export function AgentReviewSettingsSection() {
         description={
           noReviewers
             ? gt`Add a reviewer to turn this on.`
-            : gt`Reviewers check an agent's work when it finishes. Reviews count toward their providers' usage limits.`
+            : gt`Reviewers check an agent's work when it finishes.`
         }
         control={
           <Switch

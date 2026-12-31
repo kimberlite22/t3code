@@ -219,11 +219,7 @@ export function agentReviewRows(input: {
       label: m(msg("Automatic reviews")),
       description: noReviewers
         ? m(msg("Add a reviewer to turn this on."))
-        : m(
-            msg(
-              "Reviewers check an agent's work when it finishes. Reviews count toward their providers' usage limits.",
-            ),
-          ),
+        : m(msg("Reviewers check an agent's work when it finishes.")),
       value: review.automatic,
       disabled: noReviewers && !review.automatic,
       patch: (automatic) => ({ automatic }),
