@@ -9328,6 +9328,14 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           }
           assert.isTrue(NodeFS.existsSync(pathService.join(worktreePath, ".env")));
 
+          yield* git(cwd, ["config", "--local", "--add", "t3.disposableIgnoredPath", "build/"]);
+          yield* git(cwd, ["config", "--local", "--add", "t3.disposableIgnoredPath", "out/"]);
+          const kept = yield* Effect.flip(driver.removeWorktree({ cwd, path: worktreePath }));
+          assert.include(kept.detail, ".env");
+          assert.notInclude(kept.detail, "build/");
+          assert.notInclude(kept.detail, "out/");
+          assert.isTrue(NodeFS.existsSync(pathService.join(worktreePath, ".env")));
+
           yield* driver.removeWorktree({ cwd, path: worktreePath, allowIgnored: true });
           assert.isFalse(NodeFS.existsSync(worktreePath));
         }),
