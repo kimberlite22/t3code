@@ -351,8 +351,9 @@ const make = Effect.gen(function* () {
     const laterRunIds = new Set(
       span.runs.filter((run) => run.ordinal > reviewedThrough).map((run) => run.id),
     );
+    const planned = chosenReviewers(input.configured.usable, review, last);
     return yield* Effect.forEach(
-      chosenReviewers(input.configured.usable, review, last),
+      planned,
       Effect.fnUntraced(function* (reviewer) {
         const { modelSelection } = reviewer;
         // A reviewer on another model, or whose thread is gone, cannot pick up where it left off.
@@ -402,6 +403,7 @@ const make = Effect.gen(function* () {
           review: {
             roundId,
             reviewerId: reviewer.id,
+            ...(planned.length > 1 ? { plannedReviewers: planned.length } : {}),
             fromRunId: from.id,
             runId: last.id,
             round: span.round,

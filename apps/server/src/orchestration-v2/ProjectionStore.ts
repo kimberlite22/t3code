@@ -14045,6 +14045,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             AND (
               json_extract(s.payload_json, '$.review.verdict') = 'changes_requested'
               OR (
+                json_extract(s.payload_json, '$.review.plannedReviewers') IS NOT NULL
+                AND json_extract(s.payload_json, '$.review.plannedReviewers') > (
+                  SELECT COUNT(*) FROM orchestration_v2_projection_subagents AS peer
+                  WHERE peer.thread_id = s.thread_id
+                    AND json_valid(peer.payload_json)
+                    AND json_extract(peer.payload_json, '$.review.roundId')
+                      = json_extract(s.payload_json, '$.review.roundId')
+                )
+              )
+              OR (
                 json_extract(s.payload_json, '$.review.verdict') IS NULL
                 AND s.status NOT IN ('cancelled', 'interrupted')
               )

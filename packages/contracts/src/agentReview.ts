@@ -136,6 +136,7 @@ export const AgentReviewTask = Schema.Struct({
   roundId: TrimmedNonEmptyString,
   /** The {@link AgentReviewer} this one runs for. */
   reviewerId: TrimmedNonEmptyString,
+  plannedReviewers: Schema.optionalKey(PositiveInt),
   /** The first turn of the reviewed span. */
   fromRunId: RunId,
   /** The last turn of the reviewed span. */
