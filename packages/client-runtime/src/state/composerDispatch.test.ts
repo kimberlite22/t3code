@@ -52,7 +52,7 @@ it("treats only the commands the composer runs itself as local", () => {
   const none = {
     holdsOnlyText: true,
     sideChat: false,
-    autoReview: false,
+    checkers: false,
     usageLimits: false,
     codexFeedback: false,
     freshSession: false,
@@ -61,7 +61,7 @@ it("treats only the commands the composer runs itself as local", () => {
   const all = {
     ...none,
     sideChat: true,
-    autoReview: true,
+    checkers: true,
     usageLimits: true,
     codexFeedback: true,
     freshSession: true,
@@ -74,6 +74,7 @@ it("treats only the commands the composer runs itself as local", () => {
     "/clear",
     "/fork",
     "/autoreview",
+    "/wingman",
   ]) {
     expect(composerRunsDraftLocally({ ...all, text })).toBe(true);
     expect(composerRunsDraftLocally({ ...none, text })).toBe(false);

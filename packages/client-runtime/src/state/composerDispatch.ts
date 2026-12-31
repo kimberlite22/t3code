@@ -1,7 +1,7 @@
 import {
   isClearComposerCommand,
   isForkComposerCommand,
-  parseAutoReviewCommand,
+  parseCheckerCommand,
   parseSideChatCommand,
 } from "@t3tools/shared/composerTrigger";
 import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
@@ -73,7 +73,8 @@ export function composerRunsDraftLocally(input: {
   readonly commandText?: string;
   readonly holdsOnlyText: boolean;
   readonly sideChat: boolean;
-  readonly autoReview: boolean;
+  /** `/autoreview` and `/wingman`. */
+  readonly checkers: boolean;
   readonly usageLimits: boolean;
   readonly codexFeedback: boolean;
   readonly freshSession: boolean;
@@ -83,7 +84,7 @@ export function composerRunsDraftLocally(input: {
   if (!input.holdsOnlyText) return false;
   const commandText = input.commandText ?? input.text;
   return (
-    (input.autoReview && parseAutoReviewCommand(commandText) !== null) ||
+    (input.checkers && parseCheckerCommand(commandText) !== null) ||
     (input.usageLimits && isUsageLimitsCommand(input.text)) ||
     (input.codexFeedback && parseCodexFeedbackCommand(commandText) !== null) ||
     (input.fork && isForkComposerCommand(commandText)) ||

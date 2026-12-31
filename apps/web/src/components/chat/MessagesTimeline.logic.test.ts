@@ -1538,10 +1538,11 @@ describe("v2 run and attempt history", () => {
       timelineEntries: ReadonlyArray<TimelineEntry>,
       toolCallVisibility: "hideSuccessful" | "hideAll" | "zen",
       latestRun?: typeof ended | typeof running,
+      expandedRunIds: ReadonlySet<RunId> = new Set([runId]),
     ) =>
       deriveMessagesTimelineRows({
         timelineEntries,
-        expandedRunIds: new Set([runId]),
+        expandedRunIds,
         isWorking: latestRun !== undefined,
         ...(latestRun ? { latestRun } : {}),
         turnDiffSummaries: [],
@@ -1558,6 +1559,36 @@ describe("v2 run and attempt history", () => {
       "final",
     ]);
     expect(rows([user, failed, final], "hideAll")).toEqual(["user", "final"]);
+    const wingman = (id: string, outcome: "completed" | "updated"): TimelineEntry => ({
+      id,
+      kind: "work",
+      createdAt: at(10),
+      entry: {
+        id,
+        createdAt: at(10),
+        runId,
+        label: id,
+        tone: "info",
+        itemType: "notification",
+        structuredPayload: {
+          type: "notification",
+          source: { kind: "wingman" },
+          outcome,
+        } as never,
+      },
+    });
+    const watched = [
+      user,
+      step,
+      passed,
+      wingman("on-track", "completed"),
+      wingman("corrected", "updated"),
+      final,
+    ];
+    expect(rows(watched, "zen")).toEqual(["user", "corrected", "final"]);
+    const folded = rows(watched, "hideSuccessful", undefined, new Set());
+    expect(folded).not.toContain("on-track");
+    expect(folded).toContain("corrected");
     expect(rows(turn, "zen")).toEqual(["user", "final"]);
     const [steer, answer] = [
       message("steer", "user", 4, "steer"),
@@ -1964,13 +1995,14 @@ describe("v2 run and attempt history", () => {
 
   it.each([
     [false, "interrupted", 5, "You stopped after 5s"],
+    [false, "interrupted", 5, "Worked for 5s", "Stopped by Wingman"],
     // The turn runs until its stop lands; a background command that finished later adds nothing.
     [false, "completed", 9, "You stopped after 5s"],
     // A restart cancels the command without a stop event.
     [false, "cancelled", 7, "Worked for 7s"],
   ] as const)(
     "folds a stopped turn once a newer turn has run after it (stop requested first: %s, last work %s)",
-    (requestedFirst, lastWorkStatus, lastWorkEnd, expectedLabel) => {
+    (requestedFirst, lastWorkStatus, lastWorkEnd, expectedLabel, reason?: string) => {
       const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
       const work = (id: string, runId: string, second: number, endedSecond?: number) => ({
         id,
@@ -2042,7 +2074,7 @@ describe("v2 run and attempt history", () => {
             completedAt: null,
             updatedAt: {},
             type,
-            message: "Stopped",
+            message: reason ?? "Stopped",
           },
         } as never,
       });

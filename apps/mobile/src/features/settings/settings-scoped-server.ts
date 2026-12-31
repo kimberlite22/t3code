@@ -97,7 +97,9 @@ export function planMobileScopedSettingsPatch(
       } else {
         // A project stores the whole object, so a partial change keeps its other fields.
         next[key] =
-          key === "agentReview" ? { ...target.settings.agentReview, ...(value as object) } : value;
+          key === "agentReview" || key === "wingman"
+            ? { ...target.settings[key], ...(value as object) }
+            : value;
       }
     }
     const overrides = writes.get(target.environment.environmentId) ?? {};

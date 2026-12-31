@@ -10,6 +10,7 @@ import {
   OrchestrationV2CheckpointUnavailableError,
   WS_METHODS,
   type AgentReviewThread,
+  type WingmanThread,
   type ChatAttachment,
   MessageId,
   type ModelSelection,
@@ -742,6 +743,21 @@ export const setThreadAgentReview = Effect.fn("EnvironmentCommands.setThreadAgen
     });
   },
 );
+
+export interface SetThreadWingmanInput extends ThreadCommandInput {
+  /** Null follows settings again. */
+  readonly wingman: WingmanThread | null;
+}
+export const setThreadWingman = Effect.fn("EnvironmentCommands.setThreadWingman")(function* (
+  input: SetThreadWingmanInput,
+) {
+  return yield* dispatch({
+    type: "thread.wingman.set",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    wingman: input.wingman,
+  });
+});
 
 export const reorderPinnedThread = Effect.fn("EnvironmentCommands.reorderPinnedThread")(function* (
   input: ReorderPinnedThreadInput,

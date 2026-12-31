@@ -1,3 +1,4 @@
+import type { ThreadChecker } from "@t3tools/client-runtime/thread-checkers";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { FORK_UNAVAILABLE } from "@t3tools/client-runtime/state/composer-dispatch";
@@ -359,7 +360,7 @@ export interface ThreadDetailScreenProps {
   readonly onResumeQueue: (() => Promise<void>) | null;
   readonly missingWorkspace?: ReturnType<typeof useMissingWorkspace>;
   readonly offersSideChat: boolean;
-  readonly offersAutoReview?: boolean;
+  readonly checkers?: ReadonlyArray<ThreadChecker>;
   readonly onSendMessage: (
     followUp?: ActiveTurnComposerAction,
     beforeDispatch?: (
@@ -2332,7 +2333,9 @@ function ThreadDetailBody(
                             }
                           : {})}
                         offersSideChat={props.offersSideChat && canRunThreadCommand}
-                        offersAutoReview={props.offersAutoReview === true && canRunThreadCommand}
+                        {...(canRunThreadCommand && props.checkers !== undefined
+                          ? { checkers: props.checkers }
+                          : {})}
                         serverConfig={props.serverConfig}
                         queueCount={props.selectedThreadQueueCount}
                         activeThreadBusy={props.activeThreadBusy}

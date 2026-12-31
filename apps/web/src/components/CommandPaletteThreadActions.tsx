@@ -10,9 +10,8 @@ import {
   FolderPlusIcon,
   GitBranchIcon,
   HashIcon,
-  type LucideIcon,
   ListTreeIcon,
-  UngroupIcon,
+  type LucideIcon,
   MailOpenIcon,
   MessageSquareIcon,
   MessageSquarePlusIcon,
@@ -20,11 +19,13 @@ import {
   NetworkIcon,
   PinIcon,
   PinOffIcon,
+  PlaneIcon,
   RefreshCwIcon,
   SquareArrowDownLeftIcon,
   SquareArrowOutUpRightIcon,
   TimerIcon,
   Trash2Icon,
+  UngroupIcon,
 } from "lucide-react";
 
 import { useThreadActionMenu } from "../hooks/useThreadActionMenu";
@@ -42,6 +43,7 @@ const ICONS: Record<string, LucideIcon> = {
   archive: ArchiveIcon,
   "circle-check": CircleCheckIcon,
   "clipboard-check": ClipboardCheckIcon,
+  plane: PlaneIcon,
   clock: ClockIcon,
   copy: CopyIcon,
   folder: FolderIcon,
@@ -71,6 +73,7 @@ const SKIPPED: ReadonlySet<ThreadActionMenuId> = new Set([
 
 const SEARCH_TERMS: Partial<Record<ThreadActionMenuId, ReadonlyArray<string>>> = {
   review: ["review", "reviewer", "second opinion"],
+  wingman: ["wingman", "watch", "lost", "stuck", "off track"],
   popout: ["popout", "pop out", "detach", "window", "new window", "main window"],
 };
 

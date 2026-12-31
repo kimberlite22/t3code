@@ -12,7 +12,11 @@ import {
   withAssistantCitationComment,
 } from "@t3tools/shared/assistantCitations";
 import type { ComposerContextReferenceOccurrence } from "@t3tools/shared/composerContextReferences";
-import { detectComposerTrigger, type ComposerTrigger } from "@t3tools/shared/composerTrigger";
+import {
+  type CheckerCommand,
+  detectComposerTrigger,
+  type ComposerTrigger,
+} from "@t3tools/shared/composerTrigger";
 import {
   splitPromptIntoComposerSegments,
   type ComposerPromptSegment,
@@ -36,7 +40,7 @@ export type ComposerSlashCommand =
   | "btw"
   | "clear"
   | "fork"
-  | "autoreview";
+  | CheckerCommand;
 export type ComposerSubmissionIntent = "foreground" | "background" | "next" | "alternate";
 
 export function isPathSuggestionCurrent(

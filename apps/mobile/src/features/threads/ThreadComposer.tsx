@@ -1,3 +1,4 @@
+import type { ThreadChecker } from "@t3tools/client-runtime/thread-checkers";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import type { ComposerTextPaste } from "../../native/T3ComposerEditor.types";
@@ -197,7 +198,7 @@ export interface ThreadComposerProps {
   readonly onFreshSession?: () => void;
   readonly onForkLatest?: ForkLatest | undefined;
   readonly offersSideChat?: boolean;
-  readonly offersAutoReview?: boolean;
+  readonly checkers?: ReadonlyArray<ThreadChecker>;
   readonly serverConfig: T3ServerConfig | null;
   readonly queueCount: number;
   readonly activeThreadBusy: boolean;
@@ -428,7 +429,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     holdsOnlyText: draftAttachments.length === 0,
     // A redirect's text answers its approval, so `/side` there is that text.
     sideChat: !props.redirectsApproval,
-    autoReview: !props.redirectsApproval && queuedEdit === null,
+    checkers: !props.redirectsApproval && queuedEdit === null,
     usageLimits: usageLimitsOffered,
     codexFeedback: selectedProviderStatus?.driver === "codex",
     fork: handlesFork && draftContext === undefined,
@@ -533,7 +534,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     ...(props.onFreshSession === undefined ? {} : { onFreshSession: props.onFreshSession }),
     onForkLatest: props.onForkLatest,
     offersSideChat: props.offersSideChat === true,
-    offersAutoReview: props.offersAutoReview === true,
+    ...(props.checkers === undefined ? {} : { checkers: props.checkers }),
     ...(canAddSecret ? { onAddSecret: openAddSecret } : {}),
   });
   const rawAudioEnabled = useAtomValue(rawAudioChoiceAtom);

@@ -318,6 +318,7 @@ import {
   RelayClientStatusSchema,
 } from "./relayClient.ts";
 import { AgentReviewStartError } from "./agentReview.ts";
+import { WingmanLookError } from "./wingman.ts";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationGetWorkflowScriptError,
@@ -2536,6 +2537,12 @@ const WsOrchestrationV2StartAgentReviewRpc = Rpc.make(
   },
 );
 
+const WsOrchestrationV2WingmanLookRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.wingmanLook, {
+  payload: OrchestrationV2RpcSchemas.wingmanLook.input,
+  success: OrchestrationV2RpcSchemas.wingmanLook.output,
+  error: Schema.Union([WingmanLookError, EnvironmentAuthorizationError]),
+});
+
 const WsOrchestrationV2ForceStopThreadRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.forceStopThread, {
   payload: OrchestrationV2RpcSchemas.forceStopThread.input,
   success: OrchestrationV2RpcSchemas.forceStopThread.output,
@@ -3122,6 +3129,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetNativeChildWorkRpc,
   WsOrchestrationV2StopWorkflowRpc,
   WsOrchestrationV2StartAgentReviewRpc,
+  WsOrchestrationV2WingmanLookRpc,
   WsOrchestrationV2ForceStopThreadRpc,
   WsOrchestrationV2GetTurnItemRpc,
   WsOrchestrationV2GetTurnDiffRpc,

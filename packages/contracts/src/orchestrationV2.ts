@@ -55,6 +55,7 @@ import {
   AgentReviewTask,
   AgentReviewThread,
 } from "./agentReview.ts";
+import { WingmanLookInput, WingmanLookResult, WingmanThread } from "./wingman.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import { AssetImageDimensions } from "./assets.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
@@ -686,6 +687,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   hiddenFromAgents: Schema.optional(Schema.Boolean),
   /** The user's review setup for this thread. Absent follows settings. */
   agentReview: Schema.optional(AgentReviewThread),
+  /** The user's Wingman setup for this thread. Absent follows settings. */
+  wingman: Schema.optional(WingmanThread),
   /**
    * An agent in a hidden thread started this one, though it reads as the user's own. Project
    * commands keep an agent's limits. Clients and agents are never shown it.
@@ -778,6 +781,7 @@ export const IDLE_COMPACTION_TEXT = "/compact";
  * missing reason means a person stopped the run. Clients show these defaults translated.
  */
 export const RUN_STOPPED_BY_USER_REASON = "Stopped by user";
+export const RUN_STOPPED_BY_WINGMAN_REASON = "Stopped by Wingman";
 export const RUN_STOPPED_BY_PROVIDER_REASON = "Stopped by the provider";
 
 interface CompactionMessageFields {
@@ -1897,6 +1901,11 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
       kind: Schema.Literal("system"),
       launchedThreadId: Schema.optional(ThreadId),
     }),
+    /**
+     * What Wingman saw in the running turn `sourceRunId`. `completed` is a note for the user that
+     * the agent never gets; anything else is a message to the agent.
+     */
+    Schema.Struct({ kind: Schema.Literal("wingman") }),
   ],
   (kind) => Schema.Struct({ kind }),
   () => ({ kind: "background_task" }),
@@ -3021,6 +3030,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   hiddenFromAgents: Schema.optional(Schema.Boolean),
   /** The user's review setup for this thread. Absent follows settings. */
   agentReview: Schema.optional(AgentReviewThread),
+  /** The user's Wingman setup for this thread. Absent follows settings. */
+  wingman: Schema.optional(WingmanThread),
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -3117,6 +3128,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   autoSettleDisabledAt: OrchestrationV2ThreadShell.fields.autoSettleDisabledAt,
   hiddenFromAgents: OrchestrationV2ThreadShell.fields.hiddenFromAgents,
   agentReview: OrchestrationV2ThreadShell.fields.agentReview,
+  wingman: OrchestrationV2ThreadShell.fields.wingman,
   pinOrderKey: OrchestrationV2ThreadShell.fields.pinOrderKey,
   activeOrderKey: OrchestrationV2ThreadShell.fields.activeOrderKey,
   activeOrderAt: OrchestrationV2ThreadShell.fields.activeOrderAt,
@@ -3933,6 +3945,13 @@ export const OrchestrationV2Command = Schema.Union([
     review: Schema.NullOr(AgentReviewThread),
   }),
   Schema.Struct({
+    type: Schema.Literal("thread.wingman.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    /** Null follows settings again. */
+    wingman: Schema.NullOr(WingmanThread),
+  }),
+  Schema.Struct({
     type: Schema.Literal("thread.pin"),
     commandId: CommandId,
     threadId: ThreadId,
@@ -4397,6 +4416,19 @@ const OrchestrationV2InternalCommand = Schema.Union([
     review: AgentReviewTask,
     outputSchema: Schema.Record(Schema.String, Schema.Json),
   }),
+  /** Starts Wingman as an agent that looks at a running turn. Only the Wingman service gets its result. */
+  Schema.Struct({
+    type: Schema.Literal("wingman-look.request"),
+    ...OrchestrationV2CreationFields,
+    commandId: CommandId,
+    parentThreadId: ThreadId,
+    parentRunId: RunId,
+    parentNodeId: NodeId,
+    task: TrimmedNonEmptyString,
+    title: TrimmedNonEmptyString,
+    modelSelection: ModelSelection,
+    outputSchema: Schema.Record(Schema.String, Schema.Json),
+  }),
   /** Gives a reviewer that finished the next round, as another task its parent thread lists. */
   Schema.Struct({
     type: Schema.Literal("agent-review.continue"),
@@ -4759,6 +4791,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getNativeChildWork: "orchestration.getNativeChildWork",
   stopWorkflow: "orchestration.stopWorkflow",
   startAgentReview: "orchestration.startAgentReview",
+  wingmanLook: "orchestration.wingmanLook",
   forceStopThread: "orchestration.forceStopThread",
   getTurnItem: "orchestration.getTurnItem",
   launchThread: "orchestration.launchThread",
@@ -5622,6 +5655,10 @@ export const OrchestrationV2RpcSchemas = {
   startAgentReview: {
     input: AgentReviewStartInput,
     output: AgentReviewStartResult,
+  },
+  wingmanLook: {
+    input: WingmanLookInput,
+    output: WingmanLookResult,
   },
   forceStopThread: {
     input: OrchestrationV2ForceStopThreadInput,

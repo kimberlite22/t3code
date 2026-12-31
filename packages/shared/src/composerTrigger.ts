@@ -1,4 +1,4 @@
-import type { AgentReviewThread } from "@t3tools/contracts";
+import type { AgentReviewThread, WingmanThread } from "@t3tools/contracts";
 
 import { parseMarkdownFileLink, SCRIPT_PUNCTUATION } from "./markdownLinks.ts";
 import { trimMessageText } from "./model.ts";
@@ -252,24 +252,62 @@ export function isForkComposerCommand(text: string): boolean {
   return text.trim().toLowerCase() === "/fork";
 }
 
+/** Who checks an agent's work: reviewers when it is done, Wingman while it works. */
+export type ThreadChecker = "review" | "wingman";
+export type ThreadCheckerSetup =
+  | { readonly checker: "review"; readonly setup: AgentReviewThread }
+  | { readonly checker: "wingman"; readonly setup: WingmanThread };
+
+export const CHECKER_COMMANDS = {
+  review: "autoreview",
+  wingman: "wingman",
+} as const satisfies Record<ThreadChecker, string>;
+export type CheckerCommand = (typeof CHECKER_COMMANDS)[ThreadChecker];
+
+/** Whether a composer command turns on a checker, which needs nothing typed after it. */
+export const isCheckerCommand = (command: string): command is CheckerCommand =>
+  command === CHECKER_COMMANDS.review || command === CHECKER_COMMANDS.wingman;
+
 /**
- * `/autoreview [rounds] [checks]` as the whole message: keeps reviews on for the thread. The number
- * is its round limit, 0 for none, and the text is what to check besides the usual. `/autoreview off`
- * turns reviews off.
+ * `/autoreview [rounds] [checks]` or `/wingman [t | f] [minutes] [what to watch for]` as the whole
+ * message: keeps that checker on for the thread. Rounds of 0 are no limit. Wingman's `t` is with an
+ * agent and `f` without. `off` alone turns it off.
  */
-export function parseAutoReviewCommand(text: string): AgentReviewThread | null {
-  const match = /^\/autoreview(?=\s|$)([\s\S]*)$/i.exec(text.trim());
+export function parseCheckerCommand(text: string): ThreadCheckerSetup | null {
+  const match = /^\/(autoreview|wingman)(?=\s|$)([\s\S]*)$/i.exec(text.trim());
   if (match === null) return null;
-  const setup = (match[1] ?? "").trim();
-  if (/^off$/i.test(setup)) return { mode: "off" };
-  if (/^on$/i.test(setup)) return { mode: "on" };
-  const [, rounds, checks = ""] = /^(?:(\d+)(?:\s+|$))?([\s\S]*)$/.exec(setup) ?? [];
+  const checker = match[1]?.toLowerCase() === CHECKER_COMMANDS.review ? "review" : "wingman";
+  const typed = (match[2] ?? "").trim();
+  if (/^off$/i.test(typed)) return { checker, setup: { mode: "off" } };
+  if (/^on$/i.test(typed)) return { checker, setup: { mode: "on" } };
+  if (checker === "review") {
+    const { number, rest } = leadingNumber(typed);
+    return {
+      checker,
+      setup: {
+        mode: "on",
+        ...(number === undefined ? {} : { maxRounds: number || null }),
+        ...(rest === "" ? {} : { checks: rest }),
+      },
+    };
+  }
+  const [, agent, afterAgent = ""] = /^(?:([tf])(?:\s+|$))?([\s\S]*)$/i.exec(typed) ?? [];
+  const { number: minutes, rest } = leadingNumber(afterAgent);
   return {
-    mode: "on",
-    ...(rounds === undefined ? {} : { maxRounds: Number(rounds) || null }),
-    ...(checks === "" ? {} : { checks }),
+    checker,
+    setup: {
+      mode: "on",
+      ...(agent === undefined ? {} : { agent: agent.toLowerCase() === "t" }),
+      ...(minutes ? { everyMinutes: minutes } : {}),
+      ...(rest === "" ? {} : { checks: rest }),
+    },
   };
 }
+
+const leadingNumber = (text: string) => {
+  const [, digits, rest = ""] = /^(?:(\d+)(?:\s+|$))?([\s\S]*)$/.exec(text) ?? [];
+  return { number: digits === undefined ? undefined : Number(digits), rest };
+};
 
 /**
  * `/side [prompt]`, or its alias `/btw [prompt]`, as the whole message. A `/btw` repeated on the

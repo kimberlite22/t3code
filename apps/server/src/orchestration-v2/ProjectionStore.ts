@@ -2628,6 +2628,7 @@ export function threadShellFromProjection(
     ...(projection.thread.agentReview === undefined
       ? {}
       : { agentReview: projection.thread.agentReview }),
+    ...(projection.thread.wingman === undefined ? {} : { wingman: projection.thread.wingman }),
     pinOrderKey: projection.thread.pinOrderKey ?? null,
     ...(projection.thread.group ? { group: projection.thread.group } : {}),
     ...(projection.thread.tags?.length ? { tags: projection.thread.tags } : {}),
@@ -2917,6 +2918,7 @@ function shellFromState(input: {
     ...(input.state.thread.agentReview === undefined
       ? {}
       : { agentReview: input.state.thread.agentReview }),
+    ...(input.state.thread.wingman === undefined ? {} : { wingman: input.state.thread.wingman }),
     pinOrderKey: input.state.thread.pinOrderKey ?? null,
     ...(input.state.thread.group ? { group: input.state.thread.group } : {}),
     ...(input.state.thread.tags?.length ? { tags: input.state.thread.tags } : {}),

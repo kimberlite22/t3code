@@ -1,4 +1,9 @@
-import { AUTO_REVIEW_COMMAND_DESCRIPTION } from "@t3tools/client-runtime/agent-review";
+import { CHECKER_TEXTS } from "@t3tools/client-runtime/thread-checkers";
+import {
+  CHECKER_COMMANDS,
+  type CheckerCommand,
+  isCheckerCommand,
+} from "@t3tools/shared/composerTrigger";
 import { useAtomValue } from "@effect/atom-react";
 import { appThreadOpens } from "@t3tools/client-runtime/state/thread-search";
 import {
@@ -106,6 +111,8 @@ const PATH_SEARCH_LIMIT = 20;
 const PULL_REQUEST_SEARCH_DEBOUNCE_MS = 180;
 const MAX_LIST_HEIGHT = 180;
 
+type LocalCommand = "side" | "btw" | "clear" | "fork" | "usage" | "secret" | CheckerCommand;
+
 type CommandItem =
   | {
       readonly id: string;
@@ -117,7 +124,7 @@ type CommandItem =
       readonly id: string;
       /** T3's own commands, which the composer runs rather than sends. */
       readonly type: "command";
-      readonly command: "side" | "btw" | "autoreview" | "clear" | "fork" | "usage" | "secret";
+      readonly command: LocalCommand;
       readonly label: string;
       readonly description: string;
     }
@@ -291,10 +298,7 @@ function slashItems(input: {
     : [];
   const skills = input.provider ? resolveProviderSkillsForCwd(input.provider, input.cwd) : [];
   const visibleSkills = getProviderSkillsForSlashMenu(skills, true);
-  const local = (
-    command: "side" | "btw" | "autoreview" | "clear" | "fork" | "usage" | "secret",
-    description: string,
-  ) => {
+  const local = (command: LocalCommand, description: string) => {
     if (command.includes(query)) {
       items.push({
         id: `cmd:${command}`,
@@ -312,8 +316,8 @@ function slashItems(input: {
     local("side", resolve(msg("Ask a side question in a new side chat")));
     local("btw", resolve(msg("Same as /side")));
   }
-  if (input.atPromptStart && input.local.offersAutoReview) {
-    local("autoreview", resolve(AUTO_REVIEW_COMMAND_DESCRIPTION));
+  for (const checker of input.atPromptStart ? input.local.checkers : []) {
+    local(CHECKER_COMMANDS[checker], resolve(CHECKER_TEXTS[checker].description));
   }
   if (input.atPromptStart && input.local.forkLatest) {
     local("fork", resolve(msg("Fork from the last response")));
@@ -471,7 +475,7 @@ function modelItems(
 function replacementFor(item: CommandItem): string {
   switch (item.type) {
     case "command":
-      return item.command === "side" || item.command === "btw" || item.command === "autoreview"
+      return item.command === "side" || item.command === "btw" || isCheckerCommand(item.command)
         ? `/${item.command} `
         : "";
     case "thread":

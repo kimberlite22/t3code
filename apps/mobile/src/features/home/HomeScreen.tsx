@@ -1,4 +1,4 @@
-import type { AgentReviewThreadAction } from "@t3tools/client-runtime/agent-review";
+import type { ThreadCheckerAction } from "@t3tools/client-runtime/thread-checkers";
 import { createListedThreadGroupsCache } from "@t3tools/client-runtime/state/thread-groups";
 import { useGT, useMessages } from "gt-react-native";
 
@@ -184,9 +184,9 @@ interface HomeScreenProps {
     thread: EnvironmentThreadShell,
     enabled: boolean,
   ) => Promise<boolean>;
-  readonly onReviewThread: (
+  readonly onCheckThread: (
     thread: EnvironmentThreadShell,
-    action: AgentReviewThreadAction,
+    action: ThreadCheckerAction,
   ) => Promise<boolean>;
   readonly onSetThreadHiddenFromAgents: (
     thread: EnvironmentThreadShell,
@@ -471,7 +471,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const handleUnpinThread = props.onUnpinThread;
   const handleSetThreadAutoSettle = props.onSetThreadAutoSettle;
   const handleSetThreadHiddenFromAgents = props.onSetThreadHiddenFromAgents;
-  const handleReviewThread = props.onReviewThread;
+  const handleCheckThread = props.onCheckThread;
   const handleRegenerateThreadTitle = props.onRegenerateThreadTitle;
   const handleRenameThread = props.onRenameThread;
   const handleDeleteThread = props.onDeleteThread;
@@ -528,7 +528,7 @@ export function HomeScreen(props: HomeScreenProps) {
     pinningEnvironmentIds,
     autoSettleOptOutEnvironmentIds,
     hideFromAgentsEnvironmentIds,
-    reviewEnvironmentIds,
+    checkersByEnvironmentId,
     pinReorderEnvironmentIds,
     activeReorderEnvironmentIds,
     titleRegenerationEnvironmentIds,
@@ -860,7 +860,7 @@ export function HomeScreen(props: HomeScreenProps) {
         pinningSupported={pinningEnvironmentIds.has(thread.environmentId)}
         autoSettleOptOutSupported={autoSettleOptOutEnvironmentIds.has(thread.environmentId)}
         hideFromAgentsSupported={hideFromAgentsEnvironmentIds.has(thread.environmentId)}
-        reviewSupported={reviewEnvironmentIds.has(thread.environmentId)}
+        checkers={checkersByEnvironmentId.get(thread.environmentId)}
         reorderSupported={item.reorderSupported}
         canMoveUp={item.canMoveUp}
         canMoveDown={item.canMoveDown}
@@ -871,7 +871,7 @@ export function HomeScreen(props: HomeScreenProps) {
         onUnpinThread={handleUnpinThread}
         onSetThreadAutoSettle={handleSetThreadAutoSettle}
         onSetThreadHiddenFromAgents={handleSetThreadHiddenFromAgents}
-        onReviewThread={handleReviewThread}
+        onCheckThread={handleCheckThread}
         onMoveThread={handleMoveThread}
         onSwipeableClose={handleSwipeableClose}
         onSwipeableWillOpen={handleSwipeableWillOpen}
@@ -897,7 +897,7 @@ export function HomeScreen(props: HomeScreenProps) {
     pinningEnvironmentIds,
     autoSettleOptOutEnvironmentIds,
     hideFromAgentsEnvironmentIds,
-    reviewEnvironmentIds,
+    checkersByEnvironmentId,
     titleRegenerationEnvironmentIds,
     snoozePresetsByEnvironmentId,
     rowPermissionsByEnvironmentId,

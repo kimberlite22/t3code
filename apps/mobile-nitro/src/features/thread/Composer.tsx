@@ -1,5 +1,9 @@
-import { AUTO_REVIEW_UNAVAILABLE, autoReviewSetup } from "@t3tools/client-runtime/agent-review";
-import { autoReview } from "../home/threadListActions.ts";
+import {
+  CHECKER_COMMAND_UNAVAILABLE,
+  CHECKER_TEXTS,
+  checkerSetupFor,
+} from "@t3tools/client-runtime/thread-checkers";
+import { setUpChecker } from "../home/threadListActions.ts";
 import { useAtomValue } from "@effect/atom-react";
 import {
   formatComposerModelMention,
@@ -58,7 +62,7 @@ import {
   isClearComposerCommand,
   isForkComposerCommand,
   isTriggerAtPromptStart,
-  parseAutoReviewCommand,
+  parseCheckerCommand,
   parseSideChatCommand,
   replaceTextRange,
 } from "@t3tools/shared/composerTrigger";
@@ -1139,7 +1143,7 @@ export const Composer = memo(function Composer(props: {
     text: draft,
     holdsOnlyText: attachments.length === 0,
     sideChat: props.run !== undefined && props.onSend === undefined && !redirectsApproval,
-    autoReview: props.run !== undefined && props.onSend === undefined && !redirectsApproval,
+    checkers: props.run !== undefined && props.onSend === undefined && !redirectsApproval,
     usageLimits: local.offersUsageLimits,
     codexFeedback: local.codexFeedback && !redirectsApproval,
     fork: local.handlesFork,
@@ -1226,17 +1230,18 @@ export const Composer = memo(function Composer(props: {
       });
       return;
     }
-    const reviews = threadCommand ? parseAutoReviewCommand(text) : null;
-    if (reviews !== null) {
-      if (!local.offersAutoReview || sending.length > 0 || records.length > 0) {
-        void showAlert(m(msg("Reviews not turned on")), m(AUTO_REVIEW_UNAVAILABLE));
+    const checkerCommand = threadCommand ? parseCheckerCommand(text) : null;
+    if (checkerCommand !== null) {
+      const { checker } = checkerCommand;
+      if (!local.checkers.includes(checker) || sending.length > 0 || records.length > 0) {
+        void showAlert(m(CHECKER_TEXTS[checker].notTurnedOn), m(CHECKER_COMMAND_UNAVAILABLE));
         return;
       }
       clearDraft();
       const { environmentId, threadId } = props.threadRef;
-      const changed = await autoReview(
+      const changed = await setUpChecker(
         { environmentId, id: threadId },
-        autoReviewSetup(reviews, local.agentReview),
+        checkerSetupFor(checkerCommand, local.checked),
         appAtomRegistry.get(composerSettingsAtom(props.threadRef)).modelSelection,
       );
       if (!changed && readComposerDraft(draftKey).text === "") {

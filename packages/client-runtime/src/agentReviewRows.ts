@@ -2,8 +2,6 @@ import type {
   AgentReviewer,
   AgentReviewSettings,
   AgentReviewSettingsPatch,
-  ModelCapabilities,
-  ModelSelection,
 } from "@t3tools/contracts";
 import {
   buildProviderOptionSelectionsFromDescriptors,
@@ -11,9 +9,8 @@ import {
   getProviderOptionCurrentLabel,
   getProviderOptionCurrentValue,
   getProviderOptionDescriptors,
-  pickModelSelection,
 } from "@t3tools/shared/model";
-import { mSource, msg, type M } from "gt-i18n";
+import { mSource, msg } from "gt-i18n";
 
 import {
   AGENT_REVIEW_APPROVALS,
@@ -27,67 +24,19 @@ import {
   nextAgentReviewer,
 } from "./agentReview.ts";
 import { replaceDescriptorCurrentValue, selectableProviderOptionChoices } from "./modelTraits.ts";
-
-export interface AgentReviewModel {
-  readonly label: string;
-  readonly providerLabel: string;
-  readonly capabilities: ModelCapabilities | null;
-  readonly selection: ModelSelection;
-}
-
-export interface AgentReviewPrompt {
-  readonly title: string;
-  readonly placeholder?: string;
-  readonly initialValue: string;
-  /** The change the text makes, or null when it is not usable. */
-  readonly patch: (text: string) => AgentReviewSettingsPatch | null;
-}
-
-export interface AgentReviewMenuOption {
-  readonly id: string;
-  readonly title: string;
-  readonly subtitle?: string;
-  readonly group: string;
-  /** Names a group a menu can fold into a submenu. */
-  readonly groupTitle?: string;
-  readonly on: boolean;
-  readonly destructive?: boolean;
-  readonly run: () => AgentReviewSettingsPatch | AgentReviewPrompt;
-}
-
-export type AgentReviewRow = { readonly id: string; readonly label: string } & (
-  | {
-      readonly kind: "toggle";
-      readonly description?: string;
-      readonly value: boolean;
-      readonly disabled?: boolean;
-      readonly patch: (value: boolean) => AgentReviewSettingsPatch;
-    }
-  | {
-      readonly kind: "menu";
-      readonly value: string;
-      readonly options: ReadonlyArray<AgentReviewMenuOption>;
-    }
-  | { readonly kind: "text"; readonly value: string; readonly prompt: AgentReviewPrompt }
-  | {
-      /** Several lines, edited in place. */
-      readonly kind: "paragraphs";
-      readonly value: string;
-      readonly patch: (text: string) => AgentReviewSettingsPatch;
-    }
-);
-
-export const isAgentReviewPrompt = (
-  result: AgentReviewSettingsPatch | AgentReviewPrompt,
-): result is AgentReviewPrompt => "patch" in result;
+import {
+  choiceMenu,
+  modelMenuOptions,
+  positiveIntegerRow,
+  type SettingMenuOption,
+  type SettingRow,
+  type SettingRowsContext,
+} from "./settingRows.ts";
 
 /** The review settings as rows a phone lists; each app only draws them. */
-export function agentReviewRows(input: {
-  readonly review: AgentReviewSettings;
-  readonly models: ReadonlyArray<AgentReviewModel>;
-  readonly agentModel: ModelSelection | null;
-  readonly resolve?: M;
-}): ReadonlyArray<AgentReviewRow> {
+export function agentReviewRows(
+  input: SettingRowsContext & { readonly review: AgentReviewSettings },
+): ReadonlyArray<SettingRow<AgentReviewSettingsPatch>> {
   const { review, models } = input;
   const m = input.resolve ?? mSource;
   const replace = (id: string, patch: Partial<AgentReviewer>): AgentReviewSettingsPatch => ({
@@ -95,36 +44,7 @@ export function agentReviewRows(input: {
       reviewer.id === id ? { ...reviewer, ...patch } : reviewer,
     ),
   });
-  const modelOptions = (
-    current: ModelSelection | null,
-    pick: (selection: ModelSelection) => AgentReviewSettingsPatch,
-  ): ReadonlyArray<AgentReviewMenuOption> =>
-    models.map(({ label, providerLabel, selection: { instanceId, model } }) => ({
-      id: `model:${instanceId}:${model}`,
-      title: label,
-      subtitle: providerLabel,
-      group: `model:${instanceId}`,
-      groupTitle: providerLabel,
-      on: current?.instanceId === instanceId && current.model === model,
-      run: () => pick(pickModelSelection(current, instanceId, model)),
-    }));
-  const choices = <Value extends string>(
-    group: string,
-    labels: Record<Value, string>,
-    current: Value,
-    patch: (value: Value) => AgentReviewSettingsPatch,
-  ) => ({
-    value: m(labels[current]),
-    options: (Object.keys(labels) as Array<Value>).map((value) => ({
-      id: value,
-      title: m(labels[value]),
-      group,
-      on: value === current,
-      run: () => patch(value),
-    })),
-  });
-
-  const reviewerRow = (reviewer: AgentReviewer): AgentReviewRow => {
+  const reviewerRow = (reviewer: AgentReviewer): SettingRow<AgentReviewSettingsPatch> => {
     const { modelSelection } = reviewer;
     const model = models.find(
       ({ selection }) =>
@@ -147,25 +67,26 @@ export function agentReviewRows(input: {
           ),
         ),
       });
-    const traits = descriptors.flatMap((descriptor): ReadonlyArray<AgentReviewMenuOption> =>
-      descriptor.type === "select"
-        ? selectableProviderOptionChoices(descriptor).map((choice) => ({
-            id: `option:${descriptor.id}:${choice.id}`,
-            title: choice.label,
-            group: `option:${descriptor.id}`,
-            groupTitle: descriptor.label,
-            on: getProviderOptionCurrentValue(descriptor) === choice.id,
-            run: withValue(descriptor.id, choice.id),
-          }))
-        : [
-            {
-              id: `option:${descriptor.id}`,
-              title: descriptor.label,
-              group: "switches",
-              on: getProviderOptionCurrentValue(descriptor) === true,
-              run: withValue(descriptor.id, getProviderOptionCurrentValue(descriptor) !== true),
-            },
-          ],
+    const traits = descriptors.flatMap(
+      (descriptor): ReadonlyArray<SettingMenuOption<AgentReviewSettingsPatch>> =>
+        descriptor.type === "select"
+          ? selectableProviderOptionChoices(descriptor).map((choice) => ({
+              id: `option:${descriptor.id}:${choice.id}`,
+              title: choice.label,
+              group: `option:${descriptor.id}`,
+              groupTitle: descriptor.label,
+              on: getProviderOptionCurrentValue(descriptor) === choice.id,
+              run: withValue(descriptor.id, choice.id),
+            }))
+          : [
+              {
+                id: `option:${descriptor.id}`,
+                title: descriptor.label,
+                group: "switches",
+                on: getProviderOptionCurrentValue(descriptor) === true,
+                run: withValue(descriptor.id, getProviderOptionCurrentValue(descriptor) !== true),
+              },
+            ],
     );
     const effort = descriptors.find((descriptor) => descriptor.type === "select");
     return {
@@ -177,7 +98,7 @@ export function agentReviewRows(input: {
           ? m(msg("Unavailable"))
           : reviewer.focus || (effort ? (getProviderOptionCurrentLabel(effort) ?? "") : ""),
       options: [
-        ...modelOptions(modelSelection, (selection) =>
+        ...modelMenuOptions(models, modelSelection, (selection) =>
           replace(reviewer.id, { modelSelection: selection }),
         ),
         ...traits,
@@ -206,10 +127,11 @@ export function agentReviewRows(input: {
   };
 
   const noReviewers = review.reviewers.length === 0;
-  const requestedChanges = choices(
+  const requestedChanges = choiceMenu(
     "follow-up",
     AGENT_REVIEW_FOLLOW_UPS,
     review.followUp,
+    m,
     (followUp) => ({ followUp }),
   );
   return [
@@ -230,7 +152,7 @@ export function agentReviewRows(input: {
       id: "add",
       label: m(msg("Add reviewer")),
       value: models.length === 0 ? m(msg("No models available")) : "",
-      options: modelOptions(null, (modelSelection) => {
+      options: modelMenuOptions(models, null, (modelSelection) => {
         const added = nextAgentReviewer(review.reviewers, [modelSelection], input.agentModel);
         return added === null ? {} : { reviewers: [...review.reviewers, added] };
       }),
@@ -267,10 +189,11 @@ export function agentReviewRows(input: {
             kind: "menu" as const,
             id: "later-rounds",
             label: m(msg("Later rounds")),
-            ...choices(
+            ...choiceMenu(
               "later-rounds",
               AGENT_REVIEW_LATER_ROUNDS,
               review.laterRounds,
+              m,
               (laterRounds) => ({ laterRounds }),
             ),
           },
@@ -280,27 +203,19 @@ export function agentReviewRows(input: {
       kind: "menu",
       id: "trigger",
       label: m(msg("Reviewed turns")),
-      ...choices("trigger", AGENT_REVIEW_TRIGGERS, review.trigger, (trigger) => ({ trigger })),
+      ...choiceMenu("trigger", AGENT_REVIEW_TRIGGERS, review.trigger, m, (trigger) => ({
+        trigger,
+      })),
     },
-    {
-      kind: "text",
-      id: "every-turns",
-      label: m(msg("Turns per review")),
-      value: String(review.everyTurns),
-      prompt: {
-        title: m(msg("Turns per review")),
-        initialValue: String(review.everyTurns),
-        patch: (text) => {
-          const everyTurns = Number(text.trim());
-          return Number.isInteger(everyTurns) && everyTurns >= 1 ? { everyTurns } : null;
-        },
-      },
-    },
+    positiveIntegerRow(
+      { id: "every-turns", label: m(msg("Turns per review")), value: review.everyTurns },
+      (everyTurns) => ({ everyTurns }),
+    ),
     {
       kind: "menu",
       id: "approval",
       label: m(msg("Who must approve")),
-      ...choices("approval", AGENT_REVIEW_APPROVALS, review.approval, (approval) => ({
+      ...choiceMenu("approval", AGENT_REVIEW_APPROVALS, review.approval, m, (approval) => ({
         approval,
       })),
     },

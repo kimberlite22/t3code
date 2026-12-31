@@ -1,7 +1,6 @@
-import {
-  agentReviewSettingsDiffer,
-  mergeSettingsPatches,
-} from "@t3tools/client-runtime/agent-review";
+import { mergeSettingsPatches, settingsDiffer } from "@t3tools/client-runtime/agent-review";
+import { agentReviewRows } from "@t3tools/client-runtime/agent-review-rows";
+import { wingmanRows } from "@t3tools/client-runtime/wingman";
 import {
   T3_TOOLS_TITLE,
   alwaysAllowedCount,
@@ -50,7 +49,7 @@ import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { prompt } from "../../ui/uikit.ts";
-import { AgentReviewSection } from "./AgentReviewSection.tsx";
+import { SettingRowsSection } from "./SettingRowsSection.tsx";
 import { ChoiceRow, Note, SettingsPage, ToggleRow } from "./controls.tsx";
 import {
   type SettingsTarget,
@@ -82,6 +81,7 @@ const PAGE_PROJECT_KEYS: Record<ServerSettingsPage, readonly ProjectScopedServer
     "defaultRuntimeMode",
     "responseStreamingMode",
     "enableAgentBrowserAccess",
+    "wingman",
     "agentReview",
     "sidebarAutoSettleOnMerge",
     "sidebarAutoSettleAfterDays",
@@ -738,20 +738,38 @@ export function ServerSettingsScreen() {
             </GroupedSection>
             {displayTargets.every(
               ({ environment }) =>
+                environment.serverConfig.environment.capabilities.wingman === true,
+            ) ? (
+              <SettingRowsSection
+                title={
+                  !pending && settingsDiffer(displayTargets.map(({ settings }) => settings.wingman))
+                    ? `${m(msg("Wingman"))} · ${m(msg("Mixed"))}`
+                    : m(msg("Wingman"))
+                }
+                environmentId={reference.environment.environmentId}
+                projectId={reference.projectId}
+                rows={(context) => wingmanRows({ wingman: reference.settings.wingman, ...context })}
+                disabled={disabledFor("wingman")}
+                footer={managed("wingman")}
+                onChange={(wingman) => write({ wingman })}
+              />
+            ) : null}
+            {displayTargets.every(
+              ({ environment }) =>
                 environment.serverConfig.environment.capabilities.agentReview === true,
             ) ? (
-              <AgentReviewSection
+              <SettingRowsSection
                 title={
                   !pending &&
-                  agentReviewSettingsDiffer(
-                    displayTargets.map(({ settings }) => settings.agentReview),
-                  )
+                  settingsDiffer(displayTargets.map(({ settings }) => settings.agentReview))
                     ? `${m(msg("Reviews"))} · ${m(msg("Mixed"))}`
                     : m(msg("Reviews"))
                 }
-                review={reference.settings.agentReview}
                 environmentId={reference.environment.environmentId}
                 projectId={reference.projectId}
+                rows={(context) =>
+                  agentReviewRows({ review: reference.settings.agentReview, ...context })
+                }
                 disabled={disabledFor("agentReview")}
                 footer={managed("agentReview")}
                 onChange={(agentReview) => write({ agentReview })}

@@ -5,6 +5,7 @@ import type {
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadShell,
   ThreadId,
+  WingmanLookInput,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as Duration from "effect/Duration";
@@ -63,6 +64,7 @@ export type Step =
     }
   | { readonly _tag: "Reviewer"; readonly threadId: ThreadId; readonly as: ThreadId }
   | { readonly _tag: "AutoReview"; readonly threadId: ThreadId; readonly setup: AgentReviewSetup }
+  | { readonly _tag: "Wingman"; readonly threadId: ThreadId; readonly setup: WingmanSetup }
   | { readonly _tag: "Absent"; readonly threadId: ThreadId }
   | {
       readonly _tag: "BrowserFocus";
@@ -156,7 +158,7 @@ export const runs = (threadId: ThreadId, expected: ReadonlyArray<RunStatusSpec>)
   expected,
 });
 
-/** Names the thread's newest reviewer without a name yet, for later steps. */
+/** Names the thread's newest reviewer, or Wingman as an agent, without a name yet. */
 export const reviewer = (threadId: ThreadId, options: { readonly as: ThreadId }): Step => ({
   _tag: "Reviewer",
   threadId,
@@ -168,6 +170,15 @@ type AgentReviewSetup = NonNullable<AgentReviewStartInput["keepOn"]>;
 /** Keeps reviews on for the thread with this setup, like `/autoreview`. */
 export const autoReview = (threadId: ThreadId, setup: AgentReviewSetup): Step => ({
   _tag: "AutoReview",
+  threadId,
+  setup,
+});
+
+type WingmanSetup = NonNullable<WingmanLookInput["keepOn"]>;
+
+/** Turns Wingman on for the thread and has it look now, like `/wingman`. */
+export const wingman = (threadId: ThreadId, setup: WingmanSetup = {}): Step => ({
+  _tag: "Wingman",
   threadId,
   setup,
 });

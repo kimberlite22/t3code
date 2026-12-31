@@ -4,6 +4,7 @@ package com.margelo.nitro.app.t3uikit
 /** The Pierre drawable native Android chrome draws for an SF Symbol name. */
 internal val PIERRE_SYMBOLS: Map<String, String> = mapOf(
   "1.magnifyingglass" to "ic_pierre_magnifying_glass_reset",
+  "airplane" to "ic_pierre_plane",
   "alarm" to "ic_pierre_alarm",
   "alarm.fill" to "ic_pierre_alarm_fill",
   "archivebox" to "ic_pierre_archive",
@@ -56,6 +57,7 @@ internal val PIERRE_SYMBOLS: Map<String, String> = mapOf(
   "car" to "ic_pierre_car",
   "chart.bar" to "ic_pierre_bar_chart",
   "chart.bar.xaxis" to "ic_pierre_bar_chart",
+  "checklist" to "ic_pierre_list_check",
   "checkmark" to "ic_pierre_check",
   "checkmark.circle" to "ic_pierre_circle_check",
   "checkmark.circle.fill" to "ic_pierre_circle_check_fill",

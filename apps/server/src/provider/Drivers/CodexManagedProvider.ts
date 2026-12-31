@@ -395,6 +395,8 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
         "generateTranscriptionPostProcessing",
         nativeGeneration.generateTranscriptionPostProcessing(value),
       ),
+    generateWingmanLook: (value) =>
+      protect("generateWingmanLook", nativeGeneration.generateWingmanLook(value)),
   };
   return {
     instanceId,

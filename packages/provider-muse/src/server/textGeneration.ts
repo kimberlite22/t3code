@@ -28,6 +28,7 @@ import {
   investigationUnsupported,
   timeoutResponse,
   TranscriptionPostProcessingOutput,
+  WingmanLookOutput,
 } from "@t3tools/provider-core/server/textGenerationOperations";
 import {
   buildBranchNamePrompt,
@@ -395,6 +396,16 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
         modelSelection: input.modelSelection,
       });
     });
+  const generateWingmanLook: ProviderTextGeneration["generateWingmanLook"] = Effect.fn(
+    "MuseTextGeneration.generateWingmanLook",
+  )(function* (input) {
+    return yield* runMuseJson({
+      operation: "generateWingmanLook",
+      prompt: input.prompt,
+      outputSchema: WingmanLookOutput,
+      modelSelection: input.modelSelection,
+    });
+  });
   const generateReviewGuide: ProviderTextGeneration["generateReviewGuide"] = () =>
     Effect.fail(investigationUnsupported("generateReviewGuide", "Muse Code"));
   return {
@@ -404,5 +415,6 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
     generateThreadTitle,
     generateReviewGuide,
     generateTranscriptionPostProcessing,
+    generateWingmanLook,
   } satisfies ProviderTextGeneration;
 });

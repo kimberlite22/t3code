@@ -8,6 +8,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   type ThreadId,
+  type WingmanSettingsPatch,
 } from "@t3tools/contracts";
 import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as Cause from "effect/Cause";
@@ -27,6 +28,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlitePersistence from "../../src/persistence/Sqlite.ts";
 import * as PreviewAgentActivity from "../../src/preview/PreviewAgentActivity.ts";
 import * as AgentReviewService from "../../src/orchestration-v2/AgentReviewService.ts";
+import * as WingmanService from "../../src/orchestration-v2/WingmanService.ts";
 import * as EffectWorker from "../../src/orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../../src/orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
@@ -55,6 +57,7 @@ export interface StoryOptions extends Pick<
   | "continueThreadsAfterServerUpdate"
   | "responseStreamingMode"
   | "wrapProjectionStore"
+  | "textGeneration"
 > {
   readonly name?: string;
   readonly defaultModel?: ModelSelection;
@@ -62,6 +65,8 @@ export interface StoryOptions extends Pick<
     readonly backgroundCompactionEnabled?: boolean;
     /** Also starts the review service, which other stories leave off. */
     readonly agentReview?: AgentReviewSettingsPatch;
+    /** Also starts Wingman, which other stories leave off. */
+    readonly wingman?: WingmanSettingsPatch;
   };
 }
 
@@ -144,6 +149,9 @@ const run = Effect.fn("Story.run")(function* (
   const previewActivity = Context.get(runtime, PreviewAgentActivity.PreviewAgentActivity);
   if (settings?.agentReview !== undefined) {
     yield* Context.get(runtime, AgentReviewService.AgentReviewService).start();
+  }
+  if (settings?.wingman !== undefined) {
+    yield* Context.get(runtime, WingmanService.WingmanService).start();
   }
 
   const recorded: Array<OrchestrationV2StoredEvent> = [];
@@ -391,13 +399,13 @@ const run = Effect.fn("Story.run")(function* (
         const bound = new Set(aliases.values());
         const childThreadId = projection.subagents.findLast(
           (task) =>
-            task.review !== undefined &&
+            task.origin === "app_owned" &&
             task.childThreadId !== null &&
             !bound.has(task.childThreadId),
         )?.childThreadId;
         if (childThreadId == null) {
           return yield* new StepFailed({
-            message: `${step.threadId} has no reviewer that is not bound yet`,
+            message: `${step.threadId} has no reviewer or Wingman that is not bound yet`,
             label: step.threadId,
           });
         }
@@ -407,6 +415,12 @@ const run = Effect.fn("Story.run")(function* (
       }
       case "AutoReview": {
         yield* Context.get(runtime, AgentReviewService.AgentReviewService)
+          .request({ threadId: resolve(step.threadId), keepOn: step.setup })
+          .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
+        return yield* settle;
+      }
+      case "Wingman": {
+        yield* Context.get(runtime, WingmanService.WingmanService)
           .request({ threadId: resolve(step.threadId), keepOn: step.setup })
           .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
         return yield* settle;

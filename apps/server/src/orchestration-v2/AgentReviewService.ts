@@ -6,12 +6,10 @@ import {
   type AgentReviewStartResult,
   type AgentReviewThread,
   CommandId,
-  type ModelSelection,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
   resolveProjectProviderInstanceEnabled,
-  type ServerProvider,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -48,6 +46,7 @@ import {
   reviewRoundLabel,
   type ReviewSpan,
 } from "./agentReview.ts";
+import { modelName, pickedForChecker } from "./checkerModel.ts";
 import { checkpointRefForScopeOrdinal, turnStartRef } from "./CheckpointService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import {
@@ -101,14 +100,6 @@ export class AgentReviewService extends Context.Service<
     ) => Effect.Effect<AgentReviewStartResult, AgentReviewStartError>;
   }
 >()("t3/orchestration-v2/AgentReviewService") {}
-
-const modelName = (
-  catalog: ReadonlyArray<ServerProvider>,
-  { instanceId, model }: ModelSelection,
-): string =>
-  catalog
-    .find((provider) => provider.instanceId === instanceId)
-    ?.models.find(({ slug }) => slug === model)?.name ?? model;
 
 const make = Effect.gen(function* () {
   const threads = yield* ThreadManagementService.ThreadManagementService;
@@ -663,8 +654,7 @@ const make = Effect.gen(function* () {
       if (keepOn !== undefined) {
         const agent = (yield* startedRuns(threadId)).runs.at(-1)?.modelSelection;
         // A pick on the agent's own provider is saved on the thread at once.
-        const pick = picked ?? thread.modelSelection;
-        const reviewer = agent !== undefined && pick.model !== agent.model ? pick : undefined;
+        const reviewer = pickedForChecker(agent, picked ?? thread.modelSelection);
         const setup: AgentReviewThread = {
           mode: "on",
           ...keepOn,

@@ -300,6 +300,7 @@ it.effect(
             generateReviewGuide: () => unsupported("generateReviewGuide"),
             generateTranscriptionPostProcessing: () =>
               unsupported("generateTranscriptionPostProcessing"),
+            generateWingmanLook: () => unsupported("generateWingmanLook"),
           } satisfies ProviderTextGeneration;
         }),
       }).pipe(

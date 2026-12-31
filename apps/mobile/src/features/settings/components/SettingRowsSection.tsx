@@ -1,18 +1,14 @@
 import {
-  type AgentReviewMenuOption,
-  type AgentReviewPrompt,
-  agentReviewRows,
-  isAgentReviewPrompt,
-} from "@t3tools/client-runtime/agent-review-rows";
+  isSettingPrompt,
+  type SettingMenuOption,
+  type SettingPrompt,
+  type SettingRow,
+  type SettingRowsContext,
+} from "@t3tools/client-runtime/setting-rows";
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  AgentReviewSettings,
-  AgentReviewSettingsPatch,
-  EnvironmentId,
-  ProjectId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import type { MenuAction } from "@react-native-menu/menu";
-import { msg, useGT, useMessages } from "gt-react-native";
+import { msg, useMessages } from "gt-react-native";
 import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 
@@ -28,7 +24,7 @@ import { SettingsSection } from "./SettingsSection";
 import { SettingsSwitchRow } from "./SettingsSwitchRow";
 
 /** Folds each named group into a submenu, and leaves the rest at the top level. */
-function menuActions(options: ReadonlyArray<AgentReviewMenuOption>): MenuAction[] {
+function menuActions<Patch>(options: ReadonlyArray<SettingMenuOption<Patch>>): MenuAction[] {
   const actions: MenuAction[] = [];
   const submenus = new Map<string, MenuAction[]>();
   for (const { id, title, group, groupTitle, on, destructive } of options) {
@@ -93,25 +89,26 @@ function ParagraphsRow(props: {
   );
 }
 
-export function AgentReviewSection(props: {
-  readonly review: AgentReviewSettings;
+/** A group of settings drawn from rows that every phone app shares. */
+export function SettingRowsSection<Patch extends object>(props: {
+  readonly title: string;
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId | null;
+  readonly rows: (context: SettingRowsContext) => ReadonlyArray<SettingRow<Patch>>;
   readonly disabled: boolean;
   readonly footer?: string | undefined;
   readonly trailing?: ReactNode;
-  readonly onChange: (patch: AgentReviewSettingsPatch) => void;
+  readonly onChange: (patch: Patch) => void;
 }) {
-  const gt = useGT();
   const m = useMessages();
   const config = useAtomValue(serverEnvironment.configValueAtom(props.environmentId));
-  const rows = agentReviewRows({
-    review: props.review,
+  const rows = props.rows({
     models: buildModelOptions(config, null, undefined, props.projectId),
+    providers: config?.providers ?? [],
     agentModel: config?.settings.defaultModelSelection ?? null,
     resolve: m,
   });
-  const ask = (prompt: AgentReviewPrompt) =>
+  const ask = (prompt: SettingPrompt<Patch>) =>
     void Dialog.prompt({
       title: prompt.title,
       ...(prompt.placeholder === undefined ? {} : { placeholder: prompt.placeholder }),
@@ -124,7 +121,7 @@ export function AgentReviewSection(props: {
     });
 
   return (
-    <SettingsSection title={gt`Reviews`} footer={props.footer} trailing={props.trailing}>
+    <SettingsSection title={props.title} footer={props.footer} trailing={props.trailing}>
       {rows.map((row) => {
         if (row.kind === "toggle") {
           return (
@@ -181,7 +178,7 @@ export function AgentReviewSection(props: {
             onPressAction={({ nativeEvent }) => {
               const result = row.options.find(({ id }) => id === nativeEvent.event)?.run();
               if (result === undefined) return;
-              if (isAgentReviewPrompt(result)) ask(result);
+              if (isSettingPrompt(result)) ask(result);
               else props.onChange(result);
             }}
           >

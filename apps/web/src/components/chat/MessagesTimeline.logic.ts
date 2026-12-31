@@ -34,7 +34,9 @@ import {
   commandlessCommandLabel,
   workEntryCommandDescription,
   genericCommandStatusLabel,
-  isCommandCompletion,
+  isRoutineNotification,
+  isStoppedByWingman,
+  isWingmanOnTrack,
   liveActivityToolStatus,
   normalizeCompactToolLabel,
   resolveWorkEntryToolPresentation,
@@ -1066,7 +1068,9 @@ function timelineEntryIsSteer(entry: TimelineEntry): boolean {
 export function timelineEntryStartsResponse(entry: TimelineEntry): boolean {
   return (
     (entry.kind === "message" && entry.message.role === "user" && !timelineEntryIsSteer(entry)) ||
-    (entry.kind === "work" && entry.entry.itemType === "notification")
+    (entry.kind === "work" &&
+      entry.entry.itemType === "notification" &&
+      !isWingmanOnTrack(entry.entry.structuredPayload))
   );
 }
 
@@ -1095,7 +1099,7 @@ function lastResponseBoundaryIndex(timelineEntries: ReadonlyArray<TimelineEntry>
   return timelineEntries.findLastIndex((entry, index) => {
     if (!timelineEntryStartsResponse(entry)) return false;
     // A report delivered during a turn doesn't start a new response. A wake after the answer does.
-    if (entry.kind !== "work" || !isCommandCompletion(entry.entry.structuredPayload)) return true;
+    if (entry.kind !== "work" || !isRoutineNotification(entry.entry.structuredPayload)) return true;
     const previous = timelineEntries[index - 1];
     return !previous || responseBoundaryRunId(previous) !== entry.entry.runId;
   });
@@ -1428,6 +1432,7 @@ function deriveTurnFolds(input: {
   resolve: MessageResolver;
 }): ReadonlyMap<string, TurnFold> {
   const interruptedRunIds = new Set<RunId>();
+  const stoppedByWingman = new Set<RunId>();
   // Interrupt events stay out of turn groups, but a stopped turn ran until its stop landed.
   const stoppedAtByRunId = new Map<RunId, string>();
   for (const entry of input.timelineEntries) {
@@ -1439,6 +1444,7 @@ function deriveTurnFolds(input: {
     ) {
       const { runId } = entry.projectedItem.item;
       interruptedRunIds.add(runId);
+      if (isStoppedByWingman(entry.projectedItem.item)) stoppedByWingman.add(runId);
       if (entry.projectedItem.item.type === "run_interrupt_result") {
         stoppedAtByRunId.set(
           runId,
@@ -1501,7 +1507,8 @@ function deriveTurnFolds(input: {
       if (
         entry.kind === "work" &&
         entry.entry.itemType === "notification" &&
-        entry.entry.runId === runId
+        entry.entry.runId === runId &&
+        !isWingmanOnTrack(entry.entry.structuredPayload)
       ) {
         continue;
       }
@@ -1523,9 +1530,10 @@ function deriveTurnFolds(input: {
       continue;
     }
 
-    const isStoppedTurn =
-      interruptedRunIds.has(runId) ||
-      (input.latestRun?.runId === runId && input.latestRun.status === "interrupted");
+    const stoppedByUser =
+      !stoppedByWingman.has(runId) &&
+      (interruptedRunIds.has(runId) ||
+        (input.latestRun?.runId === runId && input.latestRun.status === "interrupted"));
     // A turn cut short by a steer leaves trailing work entries behind its
     // terminal message — take whichever ended last. A subagent card after it was
     // spawned by background work once the turn settled, so it adds no turn time.
@@ -1573,7 +1581,7 @@ function deriveTurnFolds(input: {
     }, 0);
     const { resolve } = input;
     const duration = elapsedMs !== null ? formatDuration(elapsedMs, resolve) : null;
-    const label = isStoppedTurn
+    const label = stoppedByUser
       ? duration
         ? resolve(msg`You stopped after ${{ duration }}`)
         : resolve(msg("You stopped this response"))
@@ -2187,7 +2195,7 @@ export function deriveMessagesTimelineRows(
     !(
       input.isWorking &&
       runIdIsActiveResponse(entry.runId) &&
-      isCommandCompletion(entry.structuredPayload)
+      isRoutineNotification(entry.structuredPayload)
     );
 
   const activeToolEntries: Array<Extract<TimelineEntry, { kind: "work" }>> = [];

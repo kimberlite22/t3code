@@ -147,6 +147,8 @@ import IconTypography from "@tabler/icons-react-native/IconTypography";
 import IconLetterCase from "@tabler/icons-react-native/IconLetterCase";
 import IconDownload from "@tabler/icons-react-native/IconDownload";
 import IconSitemap from "@tabler/icons-react-native/IconSitemap";
+import IconPlane from "@tabler/icons-react-native/IconPlane";
+import IconListCheck from "@tabler/icons-react-native/IconListCheck";
 import IconUpload from "@tabler/icons-react-native/IconUpload";
 import IconUserCircle from "@tabler/icons-react-native/IconUserCircle";
 import IconUserCheck from "@tabler/icons-react-native/IconUserCheck";
@@ -246,6 +248,8 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   gearshape: IconSettings,
   globe: IconWorld,
   hammer: IconHammer,
+  airplane: IconPlane,
+  checklist: IconListCheck,
   headphones: IconHeadphones,
   house: IconHome,
   "info.circle": IconInfoCircle,

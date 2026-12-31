@@ -5,7 +5,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   detectComposerTrigger,
-  parseAutoReviewCommand,
+  parseCheckerCommand,
   parseSideChatCommand,
   serializeComposerFileLink,
 } from "./composerTrigger.ts";
@@ -229,25 +229,46 @@ describe("serializeComposerFileLink", () => {
   );
 });
 
-it("reads /autoreview with its round limit and checks, and on or off alone as the switch", () => {
-  expect(parseAutoReviewCommand("/autoreview")).toEqual({ mode: "on" });
-  expect(parseAutoReviewCommand(" /AutoReview OFF ")).toEqual({ mode: "off" });
-  expect(parseAutoReviewCommand("/autoreview Off by one errors\nmatter")).toEqual({
+it("reads a checker command with its number and checks, and on or off alone as the switch", () => {
+  const review = (text: string) => {
+    const command = parseCheckerCommand(text);
+    return command?.checker === "review" ? command.setup : command;
+  };
+  expect(review("/autoreview")).toEqual({ mode: "on" });
+  expect(review(" /AutoReview OFF ")).toEqual({ mode: "off" });
+  expect(review("/autoreview Off by one errors\nmatter")).toEqual({
     mode: "on",
     checks: "Off by one errors\nmatter",
   });
-  expect(parseAutoReviewCommand("/autoreview 5")).toEqual({ mode: "on", maxRounds: 5 });
-  expect(parseAutoReviewCommand("/autoreview 0  Run the tests\n2 times")).toEqual({
+  expect(review("/autoreview 5")).toEqual({ mode: "on", maxRounds: 5 });
+  expect(review("/autoreview 0  Run the tests\n2 times")).toEqual({
     mode: "on",
     maxRounds: null,
     checks: "Run the tests\n2 times",
   });
-  expect(parseAutoReviewCommand("/autoreview 1. Run the tests")).toEqual({
+  expect(review("/autoreview 1. Run the tests")).toEqual({
     mode: "on",
     checks: "1. Run the tests",
   });
-  expect(parseAutoReviewCommand("/autoreviewer")).toBeNull();
-  expect(parseAutoReviewCommand("run /autoreview")).toBeNull();
+  expect(parseCheckerCommand("/wingman 10 Stay out of the logger")).toEqual({
+    checker: "wingman",
+    setup: { mode: "on", everyMinutes: 10, checks: "Stay out of the logger" },
+  });
+  const wingman = (text: string) => parseCheckerCommand(`/wingman ${text}`)?.setup;
+  expect(wingman("t")).toEqual({ mode: "on", agent: true });
+  expect(wingman("F 10")).toEqual({ mode: "on", agent: false, everyMinutes: 10 });
+  expect(wingman("t 1 Stay out of the logger")).toEqual({
+    mode: "on",
+    agent: true,
+    everyMinutes: 1,
+    checks: "Stay out of the logger",
+  });
+  expect(wingman("1")).toEqual({ mode: "on", everyMinutes: 1 });
+  expect(wingman("tests must pass")).toEqual({ mode: "on", checks: "tests must pass" });
+  // Looks cannot be zero minutes apart, so the thread keeps the time from settings.
+  expect(wingman("0")).toEqual({ mode: "on" });
+  expect(parseCheckerCommand("/autoreviewer")).toBeNull();
+  expect(parseCheckerCommand("run /wingman")).toBeNull();
 });
 
 describe("parseSideChatCommand", () => {

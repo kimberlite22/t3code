@@ -38,6 +38,7 @@ import * as AgentReviewService from "../../../orchestration-v2/AgentReviewServic
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
+import * as WingmanService from "../../../orchestration-v2/WingmanService.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
@@ -544,6 +545,18 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       if (input.action === "review") {
         const reviews = yield* AgentReviewService.AgentReviewService;
         return yield* reviews.request({ threadId: projection.thread.id }).pipe(
+          Effect.mapError(
+            (error) =>
+              new OrchestratorMcpFailure({
+                code: error.reason === "failed" ? "orchestration_error" : "invalid_request",
+                message: error.message,
+              }),
+          ),
+        );
+      }
+      if (input.action === "wingman") {
+        const wingman = yield* WingmanService.WingmanService;
+        return yield* wingman.request({ threadId: projection.thread.id }).pipe(
           Effect.mapError(
             (error) =>
               new OrchestratorMcpFailure({

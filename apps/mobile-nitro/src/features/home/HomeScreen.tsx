@@ -1193,7 +1193,7 @@ function ChatsContent() {
         autoSettleOptOutSupported:
           listEnvironments.autoSettleOptOutEnvironmentIds.has(environmentId),
         hideFromAgentsSupported: listEnvironments.hideFromAgentsEnvironmentIds.has(environmentId),
-        reviewSupported: listEnvironments.reviewEnvironmentIds.has(environmentId),
+        checkers: listEnvironments.checkersByEnvironmentId.get(environmentId),
         titleRegenerationSupported:
           listEnvironments.titleRegenerationEnvironmentIds.has(environmentId),
         reorderSupported: pinned

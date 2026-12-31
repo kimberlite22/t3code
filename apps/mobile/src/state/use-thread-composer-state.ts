@@ -107,15 +107,17 @@ import {
 } from "./use-composer-drafts";
 import {
   isClearComposerCommand,
-  parseAutoReviewCommand,
+  parseCheckerCommand,
   parseSideChatCommand,
 } from "@t3tools/shared/composerTrigger";
 import {
-  agentReviewThreadChoice,
-  AUTO_REVIEW_UNAVAILABLE,
-  autoReviewSetup,
-} from "@t3tools/client-runtime/agent-review";
-import { runAutoReview } from "../features/threads/autoReview";
+  CHECKER_COMMAND_UNAVAILABLE,
+  CHECKER_TEXTS,
+  checkerSetupFor,
+  environmentCheckers,
+  threadCheckers,
+} from "@t3tools/client-runtime/thread-checkers";
+import { setUpChecker } from "../features/threads/threadCheckers";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
 import {
   compactionBlocksSteering,
@@ -814,17 +816,24 @@ export function useThreadComposerState(input: {
       }
       return null;
     }
-    const autoReview = beforeDispatch === undefined ? parseAutoReviewCommand(text) : null;
-    if (autoReview !== null) {
-      if (!autoReviewAvailable || attachments.length > 0 || draft.context !== undefined) {
-        Dialog.alert(resolve(msg("Reviews not turned on")), resolve(AUTO_REVIEW_UNAVAILABLE));
+    const checkerCommand = beforeDispatch === undefined ? parseCheckerCommand(text) : null;
+    if (checkerCommand !== null) {
+      if (
+        !checkers.includes(checkerCommand.checker) ||
+        attachments.length > 0 ||
+        draft.context !== undefined
+      ) {
+        Dialog.alert(
+          resolve(CHECKER_TEXTS[checkerCommand.checker].notTurnedOn),
+          resolve(CHECKER_COMMAND_UNAVAILABLE),
+        );
         return null;
       }
       clearComposerDraftContent(threadKey);
       if (
-        !(await runAutoReview(
+        !(await setUpChecker(
           thread,
-          autoReviewSetup(autoReview, selectedThreadShell?.agentReview),
+          checkerSetupFor(checkerCommand, selectedThreadShell ?? undefined),
           resolve,
           draft.modelSelection,
         ))
@@ -1005,11 +1014,13 @@ export function useThreadComposerState(input: {
     return messageId;
   };
 
-  const autoReviewAvailable =
-    selectedThreadShell !== null &&
-    selectedThreadCreation === null &&
-    selectedEnvironmentRuntime?.serverConfig?.environment.capabilities.agentReview === true &&
-    agentReviewThreadChoice(selectedThreadShell) !== undefined;
+  const offeredCheckers = environmentCheckers(
+    selectedThreadCreation === null
+      ? selectedEnvironmentRuntime?.serverConfig?.environment.capabilities
+      : undefined,
+  );
+  const checkers =
+    selectedThreadShell === null ? [] : threadCheckers(selectedThreadShell, offeredCheckers);
 
   // Side chats do not nest or start from subagents, and need a server that forks them.
   const sideChatUnavailableReason = (() => {
@@ -1176,6 +1187,6 @@ export function useThreadComposerState(input: {
     onSendMessage,
     onSendCommand,
     sideChatUnavailableReason,
-    autoReviewAvailable,
+    checkers,
   };
 }

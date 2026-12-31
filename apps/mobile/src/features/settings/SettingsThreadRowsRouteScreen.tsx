@@ -415,14 +415,14 @@ export function SettingsThreadRowsRouteScreen() {
                   onUnpinThread={noop}
                   onSetThreadAutoSettle={noop}
                   onSetThreadHiddenFromAgents={noop}
-                  onReviewThread={noop}
+                  onCheckThread={noop}
                   settlementSupported={false}
                   snoozeSupported={false}
                   snoozePresets={undefined}
                   pinningSupported={false}
                   autoSettleOptOutSupported={false}
                   hideFromAgentsSupported={false}
-                  reviewSupported={false}
+                  checkers={undefined}
                   titleRegenerationSupported={false}
                   canOperateThread={false}
                   triageOnly={false}

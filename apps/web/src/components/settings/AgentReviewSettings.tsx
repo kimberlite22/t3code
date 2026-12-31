@@ -120,27 +120,14 @@ export function AgentReviewSettingsSection() {
         {...row("checks", gt`Reset what to check to default`)}
         {...setting("review-checks")}
       >
-        <div className="mt-3 pb-3.5">
-          <Textarea
-            dir="auto"
-            key={`${mixed("checks")}:${review.checks}`}
-            rows={8}
-            defaultValue={mixed("checks") ? "" : agentReviewChecksText(review)}
-            placeholder={
-              mixed("checks")
-                ? gt`Mixed. Enter checks to apply to all selected targets.`
-                : undefined
-            }
-            aria-label={gt`What to check`}
-            onBlur={(event) => {
-              const { value } = event.target;
-              if (mixed("checks") && value.trim() === "") return;
-              const patch = agentReviewChecksPatch(value);
-              if (mixed("checks") || patch.checks !== review.checks) update(patch);
-              else event.target.value = agentReviewChecksText(review);
-            }}
-          />
-        </div>
+        <ChecksTextarea
+          label={gt`What to check`}
+          saved={review.checks}
+          text={agentReviewChecksText(review)}
+          mixed={mixed("checks")}
+          read={(text) => agentReviewChecksPatch(text).checks}
+          onChange={(checks) => update({ checks })}
+        />
       </SettingsRow>
       <SettingsRow
         {...row("followUp", gt`Reset requested changes to default`)}
@@ -281,7 +268,42 @@ export function AgentReviewSettingsSection() {
   );
 }
 
-function OptionSelect<Value extends string>(props: {
+/** Edits a prompt whose saved form is empty while it is the built-in one. */
+export function ChecksTextarea(props: {
+  readonly label: string;
+  readonly saved: string;
+  /** What `saved` stands for. */
+  readonly text: string;
+  readonly mixed: boolean;
+  /** What typed text saves as. */
+  readonly read: (text: string) => string;
+  readonly onChange: (saved: string) => void;
+}) {
+  const gt = useGT();
+  return (
+    <div className="mt-3 pb-3.5">
+      <Textarea
+        dir="auto"
+        key={`${props.mixed}:${props.saved}`}
+        rows={8}
+        defaultValue={props.mixed ? "" : props.text}
+        placeholder={
+          props.mixed ? gt`Mixed. Enter checks to apply to all selected targets.` : undefined
+        }
+        aria-label={props.label}
+        onBlur={(event) => {
+          const { value } = event.target;
+          if (props.mixed && value.trim() === "") return;
+          const saved = props.read(value);
+          if (props.mixed || saved !== props.saved) props.onChange(saved);
+          else event.target.value = props.text;
+        }}
+      />
+    </div>
+  );
+}
+
+export function OptionSelect<Value extends string>(props: {
   readonly label: string;
   /** Null while the selected machines disagree. */
   readonly value: Value | null;

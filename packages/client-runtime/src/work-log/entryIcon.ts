@@ -100,6 +100,7 @@ export function workEntryIconName(entry: WorkLogPresentationEntry): WorkEntryIco
       case "command":
         return "terminal";
       case "monitor":
+      case "wingman":
         return "eye";
       case "background_task":
         return "zap";

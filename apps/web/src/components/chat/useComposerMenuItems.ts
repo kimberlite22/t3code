@@ -54,7 +54,8 @@ import type { ComposerCommandItem } from "./ComposerCommandMenu";
 import { matchComposerModelItems } from "./composerModelMentions";
 import type { ModelEsque } from "./providerIconUtils";
 import type { ProviderInstanceEntry } from "../../providerInstances";
-import { AUTO_REVIEW_COMMAND_DESCRIPTION } from "@t3tools/client-runtime/agent-review";
+import { CHECKER_TEXTS } from "@t3tools/client-runtime/thread-checkers";
+import { CHECKER_COMMANDS, type ThreadChecker } from "@t3tools/shared/composerTrigger";
 import {
   searchSlashCommandItems,
   slashCommandItemsForPromptPosition,
@@ -85,7 +86,7 @@ export function useComposerMenuItems({
   threadPullRequests,
   sideChatAvailable,
   sideChatDisabledReason,
-  autoReviewAvailable,
+  checkers,
   freshSessionAvailable,
   forkAvailable,
   secretAvailable,
@@ -109,7 +110,7 @@ export function useComposerMenuItems({
   readonly threadPullRequests: ReadonlyArray<ThreadPullRequestLink> | undefined;
   readonly sideChatAvailable: boolean;
   readonly sideChatDisabledReason: string | null;
-  readonly autoReviewAvailable: boolean;
+  readonly checkers: ReadonlyArray<ThreadChecker>;
   readonly freshSessionAvailable: boolean;
   readonly forkAvailable: boolean;
   readonly secretAvailable: boolean;
@@ -322,17 +323,13 @@ export function useComposerMenuItems({
               },
             ] as const)
           : []),
-        ...(autoReviewAvailable
-          ? ([
-              {
-                id: "slash:autoreview",
-                type: "slash-command",
-                command: "autoreview",
-                label: "/autoreview",
-                description: messages(AUTO_REVIEW_COMMAND_DESCRIPTION),
-              },
-            ] as const)
-          : []),
+        ...checkers.map((checker) => ({
+          id: `slash:${CHECKER_COMMANDS[checker]}`,
+          type: "slash-command" as const,
+          command: CHECKER_COMMANDS[checker],
+          label: `/${CHECKER_COMMANDS[checker]}`,
+          description: messages(CHECKER_TEXTS[checker].description),
+        })),
         ...(forkAvailable
           ? ([
               {

@@ -277,6 +277,7 @@ export const make = Effect.gen(function* () {
       threadAutoSettleOptOut: true,
       threadHideFromAgents: true,
       agentReview: true,
+      wingman: true,
       threadProjectFromScratch: true,
       threadTitleRegeneration: true,
       commandOutputStreaming: true,

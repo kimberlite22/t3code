@@ -291,7 +291,10 @@ it("keeps the interrupted row for a compaction stopped before its provider start
   ).toContain("run_interrupt_result");
 });
 
-it("folds a stopped run once a newer run has finished after it", () => {
+it.each([
+  ["Stopped by user", "You stopped after 3s"],
+  ["Stopped by Wingman", "Worked for 3s"],
+])("folds a run once a newer run has finished after it: %s", (reason, label) => {
   const nextRunId = RunId.make("run-2");
   const next = (item: OrchestrationV2TurnItem) => ({ ...item, runId: nextRunId });
   const latestRun = {
@@ -309,7 +312,7 @@ it("folds a stopped run once a newer run has finished after it", () => {
           ...base("interrupt-result", "2026-06-20T00:00:04.000Z", 2),
           type: "run_interrupt_result",
           status: "interrupted",
-          message: "Stopped by user",
+          message: reason,
         },
         2,
       ),
@@ -340,7 +343,7 @@ it("folds a stopped run once a newer run has finished after it", () => {
 
   expect(rows.find((entry) => entry.id === "run-fold:run-1")).toMatchObject({
     type: "run-fold",
-    label: "You stopped after 3s",
+    label,
   });
   expect(rows.find((entry) => entry.id === "run-fold:run-2")).toMatchObject({
     label: "Worked for 3s",
@@ -1997,11 +2000,12 @@ describe("buildThreadFeed", () => {
       items: ReadonlyArray<OrchestrationV2TurnItem>,
       toolCallVisibility: "hideSuccessful" | "hideAll" | "zen",
       latestRun: ThreadFeedLatestRun | null = null,
+      expandedRunIds: ReadonlySet<RunId> = new Set([runId]),
     ) =>
       deriveThreadFeedPresentation(
         buildThreadFeed(items.map((item, index) => projected(item, index))),
         latestRun,
-        new Set([runId]),
+        expandedRunIds,
         new Set(),
         latestRun ? at(1) : null,
         false,
@@ -2021,6 +2025,31 @@ describe("buildThreadFeed", () => {
     expect(rows(turn, "hideSuccessful")).toEqual(["user", "fold", "step", "failed", "final"]);
     expect(rows(turn, "hideAll")).toEqual(["user", "fold", "step", "final"]);
     expect(rows(turn, "zen")).toEqual(["user", "final"]);
+    const wingman = (
+      name: string,
+      second: number,
+      outcome: "completed" | "updated",
+    ): OrchestrationV2TurnItem => ({
+      ...base(name, at(second), second),
+      type: "notification",
+      source: { kind: "wingman" },
+      outcome,
+      summary: name,
+    });
+    const watched = [
+      user,
+      passed,
+      wingman("on-track", 3, "completed"),
+      wingman("corrected", 4, "updated"),
+      final,
+    ];
+    expect(rows(watched, "zen")).toEqual(["user", "corrected", "final"]);
+    expect(rows(watched, "hideSuccessful", null, new Set())).toEqual([
+      "user",
+      "fold",
+      "corrected",
+      "final",
+    ]);
     const [steer, answer] = [say("steer", 2, true, true), say("answer", 3)];
     expect(rows([user, steer, answer, final], "zen")).toEqual(["user", "steer", "answer", "final"]);
     const commentary = { ...step, phase: "commentary" as const };

@@ -1,6 +1,7 @@
 import {
   isOrchestrationV2WorkActive,
   isToolLifecycleItemType,
+  RUN_STOPPED_BY_WINGMAN_REASON,
   type AssetResource,
   type RuntimeItemStatus,
   type ToolActivitySource,
@@ -436,10 +437,25 @@ export function workEntryDisplayIndicatesToolFailure(entry: WorkLogPresentationE
   ));
 }
 
-export function isCommandCompletion(item: OrchestrationV2TurnItem | undefined): boolean {
+/** A report that needs nothing from anyone, so it folds into the turn's activity. */
+export function isRoutineNotification(item: OrchestrationV2TurnItem | undefined): boolean {
   return (
-    item?.type === "notification" && item.source.kind === "command" && item.outcome === "completed"
+    item?.type === "notification" &&
+    (item.source.kind === "command" || item.source.kind === "wingman") &&
+    item.outcome === "completed"
   );
+}
+
+/** Wingman found nothing wrong. A long turn has many of these, so they stay folded once it ends. */
+export function isWingmanOnTrack(item: OrchestrationV2TurnItem | undefined): boolean {
+  return (
+    isRoutineNotification(item) && item?.type === "notification" && item.source.kind === "wingman"
+  );
+}
+
+/** Then the user did not stop the turn, so its fold must not say they did. */
+export function isStoppedByWingman(item: OrchestrationV2TurnItem): boolean {
+  return item.type === "run_interrupt_result" && item.message === RUN_STOPPED_BY_WINGMAN_REASON;
 }
 
 export function workEntryIsFoldableTrailingActivity(entry: WorkLogPresentationEntry): boolean {

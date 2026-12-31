@@ -90,6 +90,7 @@ import {
   type ProviderDriverKind,
   RunId,
   RUN_STOPPED_BY_USER_REASON,
+  RUN_STOPPED_BY_WINGMAN_REASON,
   RuntimeMode,
   RuntimeRequestId,
   ThreadLinkedPullRequest,
@@ -811,6 +812,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.auto-settle.set":
     case "thread.agent-visibility.set":
     case "thread.agent-review.set":
+    case "thread.wingman.set":
     case "thread.pin":
     case "thread.unpin":
     case "thread.pin.reorder":
@@ -866,6 +868,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "agent-review.continue":
       return command.threadId;
     case "agent-review.request":
+    case "wingman-look.request":
     case "delegated_task.request":
     case "delegated_task.remote.request":
     case "delegated_task.remote.complete":
@@ -5239,6 +5242,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.auto-settle.set"
           | "thread.agent-visibility.set"
           | "thread.agent-review.set"
+          | "thread.wingman.set"
           | "thread.pin"
           | "thread.unpin"
           | "thread.pin.reorder"
@@ -5350,6 +5354,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       command.type === "thread.agent-review.set" &&
       Equal.equals(command.review, thread.agentReview ?? null)
+    ) {
+      return;
+    }
+    if (
+      command.type === "thread.wingman.set" &&
+      Equal.equals(command.wingman, thread.wingman ?? null)
     ) {
       return;
     }
@@ -6087,6 +6097,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const { agentReview: _agentReview, ...rest } = thread;
           return command.review === null ? rest : { ...rest, agentReview: command.review };
         }
+        case "thread.wingman.set": {
+          const { wingman: _wingman, ...rest } = thread;
+          return command.wingman === null ? rest : { ...rest, wingman: command.wingman };
+        }
         case "thread.pin": {
           const alreadyPinned = thread.pinnedAt != null;
           const promotes = thread.settledOverride === "settled" || thread.snoozedUntil != null;
@@ -6699,6 +6713,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         case "thread.group.set":
         case "thread.agent-visibility.set":
         case "thread.agent-review.set":
+        case "thread.wingman.set":
           return "thread.tags-updated" as const;
         case "thread.tool-overrides.set":
           return "thread.tool-overrides-updated" as const;
@@ -9171,6 +9186,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: "Notifications must be server- or provider-created queued messages.",
       });
     }
+    if (command.notification?.source.kind === "wingman") {
+      // Wingman judged one running turn. Once that ends, its message must not start another.
+      const watchedRunId = command.notification.sourceRunId;
+      const watched = projection.runs.find((run) => run.id === watchedRunId);
+      if (
+        watched?.status !== "running" ||
+        command.steerFollowUpOfRunId !== undefined ||
+        (yield* stopReachedRun(command, command.threadId, watched.id))
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The turn Wingman looked at has ended.",
+        });
+      }
+      if (freshContext) {
+        queuedRunStop = {
+          runId: watched.id,
+          reason: RUN_STOPPED_BY_WINGMAN_REASON,
+          skipsHeldQueue: true,
+        };
+      } else {
+        dispatchMode = { type: "steer_active", targetRunId: watched.id };
+      }
+    }
     let delegatedCompletion: OrchestrationV2ConversationMessage["delegatedCompletion"] | undefined;
     if (command.delegatedCompletion !== undefined) {
       const requestedCompletion = command.delegatedCompletion;
@@ -11627,12 +11667,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     function* (
       command: Extract<
         OrchestrationV2ServerCommand,
-        { readonly type: "delegated_task.request" | "agent-review.request" }
+        {
+          readonly type: "delegated_task.request" | "agent-review.request" | "wingman-look.request";
+        }
       >,
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
       effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     ) {
-      // A reviewer starts once the run it reviews has ended, in that run's folder.
+      // A reviewer starts once the run it reviews has ended, and Wingman while it goes on, both in
+      // that run's folder.
       const request =
         command.type === "delegated_task.request"
           ? command
@@ -11674,7 +11717,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
       if (
-        command.type === "delegated_task.request" &&
+        command.type !== "agent-review.request" &&
         (yield* stopReachedRun(command, command.parentThreadId, parentRun.id))
       ) {
         return yield* new OrchestratorDispatchError({
@@ -11744,9 +11787,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           createdBy: command.createdBy,
           creationSource: command.creationSource,
         }),
-        ...(command.type === "agent-review.request"
-          ? { interactionMode: "default" as const }
-          : { runtimeMode: command.runtimeMode, interactionMode: command.interactionMode }),
+        ...(command.type === "delegated_task.request"
+          ? { runtimeMode: command.runtimeMode, interactionMode: command.interactionMode }
+          : { interactionMode: "default" as const }),
         ...(request.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
         // The parent's checkout and pull request belong to its own project's repository.
         ...(request.projectId === undefined ||
@@ -11780,13 +11823,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         model: command.modelSelection.model,
         modelSelection: command.modelSelection,
         ...(request.completionWake === undefined ? {} : { completionWake: request.completionWake }),
-        ...(command.type === "agent-review.request"
-          ? {
-              review: command.review,
-              // The review service hands findings on once every reviewer of the round ended.
-              completionDelivery: { state: "disposed" as const, observedByRunId: null },
-            }
-          : {}),
+        ...(command.type === "agent-review.request" ? { review: command.review } : {}),
+        // The service that asked reads the result, and tells the thread itself what is worth it.
+        ...(command.type === "delegated_task.request"
+          ? {}
+          : { completionDelivery: { state: "disposed" as const, observedByRunId: null } }),
         status: "running",
         result: null,
         startedAt: now,
@@ -11890,7 +11931,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         text: command.task,
         attachments: [],
         modelSelection: command.modelSelection,
-        ...(command.type === "agent-review.request" ? { outputSchema: command.outputSchema } : {}),
+        ...(command.type === "delegated_task.request"
+          ? {}
+          : { outputSchema: command.outputSchema }),
         dispatchMode:
           request.workspaceStrategy === undefined
             ? { type: "start_immediately" }
@@ -19191,6 +19234,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.auto-settle.set":
       case "thread.agent-visibility.set":
       case "thread.agent-review.set":
+      case "thread.wingman.set":
       case "thread.pin":
       case "thread.unpin":
       case "thread.pin.reorder":
@@ -19558,6 +19602,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchThreadMergeBack(command, events);
         break;
       case "agent-review.request":
+      case "wingman-look.request":
       case "delegated_task.request":
         yield* dispatchDelegatedTaskRequest(command, events, effects);
         break;
@@ -19804,6 +19849,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.group.set" ||
           command.type === "thread.agent-visibility.set" ||
           command.type === "thread.agent-review.set" ||
+          command.type === "thread.wingman.set" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>
           new OrchestratorDispatchError({
