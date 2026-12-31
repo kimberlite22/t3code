@@ -36,6 +36,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -503,6 +504,10 @@ const seedLaptopThreads = Layer.effectDiscard(
         // Work another environment's link started on this laptop.
         linkOrigin: { sessionId: "session:desk", label: "T3 Code · Desk" },
       },
+      {
+        ...liveThreadShell(ThreadId.make("thread:laptop-hidden"), { runtimeMode: "full-access" }),
+        hiddenFromAgents: true,
+      },
     ];
     yield* eventSink.write({
       events: shells.flatMap((shell, index): ReadonlyArray<OrchestrationV2DomainEvent> => {
@@ -546,7 +551,7 @@ const makeLaptop = Effect.gen(function* () {
     Layer.provide(DocumentText.layer),
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(layerNamedProjectsRoot),
-    Layer.provide(McpToolkitSupport.layerMcpToolkitSupport),
+    Layer.provideMerge(McpToolkitSupport.layerMcpToolkitSupport),
     Layer.provide(seedLaptopThreads),
     Layer.provide(FetchHttpClient.layer),
     Layer.provide(Layer.succeedContext(linking)),
@@ -601,7 +606,13 @@ const makeLaptop = Effect.gen(function* () {
       }),
       Effect.provideService(McpSchema.McpServerClient, mcpClient),
     );
-  return { links: Context.get(linking, PeerLinks.PeerLinks), call, callAsClient };
+  return {
+    links: Context.get(linking, PeerLinks.PeerLinks),
+    forwarding: Context.get(here, PeerForwarding.PeerForwarding),
+    scopeOf,
+    call,
+    callAsClient,
+  };
 });
 
 const setupLinked = (access: AuthMcpClientAccess = "auto") =>
@@ -1018,6 +1029,93 @@ it.effect("refuses what a linked environment cannot take before anything leaves"
         expect(failureOf(relayed), name).toMatchObject({ code: "capability_denied" });
       }
       expect(yield* Ref.get(b.bearers)).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("carries T3-Source-Hidden only when a hidden thread forwards t3_thread_import", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, b, seen } = yield* setupLinked("auto");
+      // Open the PeerMcpClient session first so notifications/initialized precedes the header check.
+      const warmup = yield* a.call("thread:laptop-full", "t3_thread_list", {
+        environmentId: box.environmentId,
+        projectId: boxProject,
+      });
+      expect(warmup.isError).toBe(false);
+      yield* Ref.set(b.sourceHiddenHeaders, []);
+      const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+
+      const hiddenImported = yield* a.forwarding.call(
+        a.scopeOf("thread:laptop-hidden"),
+        ProjectToolkit.tools.t3_thread_import,
+        box.environmentId,
+        {
+          source: {
+            environmentId: laptop.environmentId,
+            threadId: ThreadId.make("thread:laptop-hidden"),
+            handoffId: "handoff-hidden",
+          },
+          projectId: boxProject,
+          title: "Moved hidden",
+          modelSelection,
+          runtimeMode: "auto",
+          interactionMode: "default",
+          messages: [],
+        },
+      );
+      const visibleImported = yield* a.forwarding.call(
+        a.scopeOf("thread:laptop-full"),
+        ProjectToolkit.tools.t3_thread_import,
+        box.environmentId,
+        {
+          source: {
+            environmentId: laptop.environmentId,
+            threadId: ThreadId.make("thread:laptop-full"),
+            handoffId: "handoff-visible",
+          },
+          projectId: boxProject,
+          title: "Moved visible",
+          modelSelection,
+          runtimeMode: "auto",
+          interactionMode: "default",
+          messages: [],
+        },
+      );
+      const sentFromHidden = yield* a.call("thread:laptop-hidden", "t3_thread_send", {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        message: "From hidden.",
+      });
+      expect(sentFromHidden.isError).toBe(false);
+
+      expect(yield* Ref.get(b.sourceHiddenHeaders)).toEqual(["1", undefined, undefined]);
+      expect((yield* Ref.get(seen)).sends[0]?.linkedSender).toBeUndefined();
+
+      const readHidden = yield* a.call("thread:laptop-full", "t3_thread_read", {
+        environmentId: box.environmentId,
+        threadId: hiddenImported.threadId,
+      });
+      expect(failureOf(readHidden)).toMatchObject({ code: "thread_not_found" });
+
+      const readVisible = yield* a.call("thread:laptop-full", "t3_thread_read", {
+        environmentId: box.environmentId,
+        threadId: visibleImported.threadId,
+      });
+      expect(readVisible.isError).toBe(false);
+
+      const listed = yield* a.call("thread:laptop-full", "t3_thread_list", {
+        environmentId: box.environmentId,
+        projectId: boxProject,
+      });
+      expect(listed.isError).toBe(false);
+      const listedIds = (
+        listed.structuredContent as {
+          readonly threads: ReadonlyArray<{ readonly threadId: string }>;
+        }
+      ).threads.map((thread) => thread.threadId);
+      expect(listedIds).toContain(visibleImported.threadId);
+      expect(listedIds).not.toContain(hiddenImported.threadId);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

@@ -29,6 +29,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerHttp from "../http.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as PeerHttp from "./http.ts";
@@ -88,6 +89,7 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
   Effect.gen(function* () {
     const descriptor = yield* Ref.make(initial);
     const bearers = yield* Ref.make<ReadonlyArray<string>>([]);
+    const sourceHiddenHeaders = yield* Ref.make<ReadonlyArray<string | undefined>>([]);
     const probes = yield* Ref.make(0);
     const asleep = yield* Ref.make(false);
     const unanswered = yield* Queue.unbounded<void>();
@@ -112,6 +114,12 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
           const authorization = request.headers.authorization;
           if (authorization !== undefined) {
             yield* Ref.update(bearers, (seen) => [...seen, authorization]);
+          }
+          if (request.url.startsWith("/mcp") && request.headers["mcp-session-id"] !== undefined) {
+            yield* Ref.update(sourceHiddenHeaders, (seen) => [
+              ...seen,
+              request.headers[McpInvocationContext.SOURCE_HIDDEN_HEADER],
+            ]);
           }
           return yield* httpEffect;
         }),
@@ -157,6 +165,7 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
       settings: Context.get(authContext, ServerSettings.ServerSettingsService),
       descriptor,
       bearers,
+      sourceHiddenHeaders,
       /** How often its descriptor was asked for, as a probe of whether it answers. */
       probes,
       /** While set, its descriptor never answers, as a machine that is asleep. */
