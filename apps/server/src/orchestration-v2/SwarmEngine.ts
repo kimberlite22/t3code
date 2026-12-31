@@ -1163,10 +1163,12 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
         p.worktreePath && !missing.has(p.name)
           ? yield* host.remove(s, p, force, removeSharedWorktrees)
           : // Nothing is checked out, but a merged branch can be left behind.
-            yield* host.remove(s, p, force, removeSharedWorktrees).pipe(
-              Effect.ignore({ log: "Debug", message: "Swarm branch cleanup skipped." }),
-              Effect.as(undefined),
-            );
+            yield* host
+              .remove(s, p, force, removeSharedWorktrees)
+              .pipe(
+                Effect.ignore({ log: "Debug", message: "Swarm branch cleanup skipped." }),
+                Effect.as(undefined),
+              );
       if (removed) {
         const shared =
           removed.sharedThreadIds.length > 0
