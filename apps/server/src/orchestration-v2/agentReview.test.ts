@@ -63,4 +63,12 @@ describe("nextReviewSpan", () => {
     assert.isNull(next({ runs, changed: [2], everyTurns: 2 }));
     assert.deepEqual(next({ runs, changed: [2, 4], everyTurns: 2 }), [1, [2, 3, 4]]);
   });
+
+  it("skips a completed turn whose awaited background work was cut by a restart", () => {
+    const interrupted: OrchestrationV2Run = {
+      ...run(1),
+      restartCancelledBackgroundWork: [{ id: "task-1", kind: "subagent", label: "Child" }],
+    };
+    assert.isNull(next({ runs: [interrupted], changed: [1], everyTurns: 1 }));
+  });
 });

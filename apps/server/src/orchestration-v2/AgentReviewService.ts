@@ -21,6 +21,7 @@ import {
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -49,7 +50,10 @@ import {
 } from "./agentReview.ts";
 import { checkpointRefForScopeOrdinal, turnStartRef } from "./CheckpointService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import { cancelledBeforeStart } from "./RestartBackgroundNote.ts";
+import {
+  cancelledBeforeStart,
+  restartContinuationBlockReason,
+} from "./RestartBackgroundNote.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 
 /** Turns read per check, and so the most a single review covers. */
@@ -482,6 +486,10 @@ const make = Effect.gen(function* () {
     if (previous.length > 0 && outcome === "running") return null;
     const { busy, runs } = yield* startedRuns(threadId);
     if (busy) return null;
+    const latest = runs.at(-1);
+    if (latest !== undefined && (yield* threads.restartContinuationPending(latest))) {
+      return null;
+    }
     if (yield* awaitsBackgroundWork(threadId)) {
       held.add(threadId);
       return null;
@@ -523,27 +531,111 @@ const make = Effect.gen(function* () {
     return yield* startRound({ thread, span, previous, review, usable });
   });
 
+  const recoverReviewCoordination = Effect.fn("AgentReviewService.recoverReviewCoordination")(
+    function* (threadIds: ReadonlyArray<ThreadId>) {
+      const now = yield* DateTime.now;
+      yield* Effect.forEach(
+        threadIds,
+        (threadId) =>
+          locks
+            .withLock(
+              threadId,
+              Effect.gen(function* () {
+                const thread = yield* projections.getThread(threadId);
+                if (!reviewable(thread)) return;
+                const current = yield* settings.getSettings;
+                if (
+                  !resolveProjectSettings(current, thread.projectId).settings
+                    .continueThreadsAfterServerUpdate
+                ) {
+                  return;
+                }
+                const { runs } = yield* startedRuns(threadId);
+                const latest = runs.at(-1);
+                if (latest !== undefined) {
+                  const records = yield* projections.getThreadRecords(
+                    threadId,
+                    ["runtimeRequests", "turnItems", "providerTurns"],
+                    { turnItemTypes: ["secret_request"] },
+                  );
+                  if (
+                    restartContinuationBlockReason(
+                      {
+                        thread,
+                        runtimeRequests: records.runtimeRequests,
+                        providerTurns: records.providerTurns,
+                        turnItems: records.turnItems,
+                      },
+                      latest,
+                      now,
+                      true,
+                    ) !== undefined
+                  ) {
+                    return;
+                  }
+                } else if (
+                  thread.settledOverride === "settled" ||
+                  (thread.snoozedUntil != null && DateTime.isGreaterThan(thread.snoozedUntil, now))
+                ) {
+                  return;
+                }
+                yield* advance(threadId);
+              }),
+            )
+            .pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("resuming agent review coordination failed", {
+                  threadId,
+                  cause,
+                }),
+              ),
+            ),
+        { concurrency: 1 },
+      );
+    },
+  );
+
   const start: AgentReviewService["Service"]["start"] = Effect.fn("AgentReviewService.start")(
     function* () {
       const reactions = yield* KeyedLock.makeRunner<ThreadId>();
       yield* forkParked(
-        Stream.runForEach(threads.streamReactorEvents("lifecycle"), (event) => {
-          const threadId = threadToAdvance(event, held);
-          return threadId === null
-            ? Effect.void
-            : reactions.run(
-                threadId,
-                locks
-                  .withLock(threadId, advance(threadId))
-                  .pipe(
-                    Effect.catchCause((cause) =>
-                      Effect.logWarning("advancing a thread's review failed", { threadId, cause }),
-                    ),
-                  ),
-              );
+        Effect.gen(function* () {
+          const { threadIds, snapshotSequence } =
+            yield* projections.listPendingReviewCoordinationThreadIds(yield* DateTime.now);
+          yield* recoverReviewCoordination(threadIds).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("recovering agent review coordination failed", { cause }),
+            ),
+            Effect.forkChild,
+          );
+          yield* Stream.runForEach(
+            threads.streamReactorEvents("lifecycle", snapshotSequence),
+            (event) => {
+              const threadId = threadToAdvance(event, held);
+              return threadId === null
+                ? Effect.void
+                : reactions.run(
+                    threadId,
+                    locks
+                      .withLock(threadId, advance(threadId))
+                      .pipe(
+                        Effect.catchCause((cause) =>
+                          Effect.logWarning("advancing a thread's review failed", {
+                            threadId,
+                            cause,
+                          }),
+                        ),
+                      ),
+                  );
+            },
+          ).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("agent review event stream failed", { cause }),
+            ),
+          );
         }).pipe(
           Effect.catchCause((cause) =>
-            Effect.logWarning("agent review event stream failed", { cause }),
+            Effect.logWarning("agent review startup failed", { cause }),
           ),
         ),
       );

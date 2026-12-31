@@ -42,6 +42,7 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2RuntimeRequest,
+  type OrchestrationV2TurnItem,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -86,6 +87,8 @@ import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import { REVIEW_OUTPUT_SCHEMA, reviewFindingsMessageId } from "./agentReview.ts";
+import * as AgentReviewService from "./AgentReviewService.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { ROLLBACK_FAILED_MESSAGE } from "./CheckpointRollbackService.ts";
@@ -4528,6 +4531,1366 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           result: null,
         });
       }),
+  );
+
+  it.effect.each([
+    "enabled",
+    "disabled",
+    "stopped",
+    "settled-parent",
+    "usage-limit-resume",
+    "stop-before-review",
+    "continue-enabled",
+  ] as const)(
+    "handles an unstarted agent review prompt on restart when %s",
+    (mode) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const serverSettings = yield* ServerSettings.ServerSettingsService;
+        const parentThreadId = ThreadId.make(`review-resend-${mode}`);
+        const projectId = ProjectId.make(`${parentThreadId}:project`);
+        if (mode === "disabled") {
+          const existing = yield* serverSettings.getSettings;
+          yield* serverSettings.updateSettings({
+            projectSettingsOverrides: {
+              ...existing.projectSettingsOverrides,
+              [projectId]: { continueThreadsAfterServerUpdate: false },
+            },
+          });
+        }
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${parentThreadId}:create`),
+          threadId: parentThreadId,
+          projectId,
+          title: "Review parent",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: process.cwd(),
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${parentThreadId}:message`),
+          threadId: parentThreadId,
+          messageId: MessageId.make(`${parentThreadId}:message`),
+          text: "Do work",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "start_immediately" },
+        });
+        const parentBefore = yield* orchestrator.getThreadProjection(parentThreadId);
+        const parentRun = parentBefore.runs[0]!;
+        const parentCompletedAt = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`${parentThreadId}:parent:completed`),
+              type: "run.updated",
+              threadId: parentThreadId,
+              runId: parentRun.id,
+              occurredAt: parentCompletedAt,
+              payload: {
+                ...parentRun,
+                status: "completed",
+                startedAt: parentCompletedAt,
+                completedAt: parentCompletedAt,
+              },
+            },
+            ...(mode === "stop-before-review"
+              ? [
+                  {
+                    id: EventId.make(`${parentThreadId}:parent:stop`),
+                    type: "turn-item.updated" as const,
+                    threadId: parentThreadId,
+                    runId: parentRun.id,
+                    nodeId: parentRun.rootNodeId!,
+                    occurredAt: parentCompletedAt,
+                    payload: {
+                      id: TurnItemId.make(`${parentThreadId}:parent:stop`),
+                      threadId: parentThreadId,
+                      runId: parentRun.id,
+                      nodeId: parentRun.rootNodeId,
+                      providerThreadId: parentRun.providerThreadId,
+                      providerTurnId: null,
+                      nativeItemRef: null,
+                      parentItemId: null,
+                      ordinal: 99,
+                      status: "completed" as const,
+                      title: "Stop requested",
+                      startedAt: parentCompletedAt,
+                      completedAt: parentCompletedAt,
+                      updatedAt: parentCompletedAt,
+                      type: "run_interrupt_request" as const,
+                      message: "Stop requested.",
+                    },
+                  },
+                ]
+              : []),
+          ],
+        });
+        if (mode === "stop-before-review") {
+          yield* TestClock.adjust("2 seconds");
+        }
+        yield* orchestrator.dispatch({
+          type: "agent-review.request",
+          commandId: CommandId.make(`${parentThreadId}:review`),
+          parentThreadId,
+          parentRunId: parentRun.id,
+          parentNodeId: parentRun.rootNodeId!,
+          task: "Review the diff",
+          title: "Review 1",
+          modelSelection,
+          review: {
+            roundId: `${parentThreadId}:round-1`,
+            reviewerId: "reviewer-1",
+            fromRunId: parentRun.id,
+            runId: parentRun.id,
+            round: 1,
+            maxRounds: null,
+          },
+          outputSchema: REVIEW_OUTPUT_SCHEMA,
+          createdBy: "agent",
+          creationSource: "server",
+        });
+        const threadId = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents[0]!
+          .childThreadId!;
+        let run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+        if (mode === "continue-enabled") {
+          const round1DoneAt = yield* DateTime.now;
+          const firstTask = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents[0]!;
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(`${threadId}:round1:completed`),
+                type: "run.updated",
+                threadId,
+                runId: run.id,
+                occurredAt: round1DoneAt,
+                payload: {
+                  ...run,
+                  status: "completed",
+                  startedAt: round1DoneAt,
+                  completedAt: round1DoneAt,
+                },
+              },
+              {
+                id: EventId.make(`${parentThreadId}:round1:task-completed`),
+                type: "subagent.updated",
+                threadId: parentThreadId,
+                runId: parentRun.id,
+                nodeId: firstTask.id,
+                occurredAt: round1DoneAt,
+                payload: {
+                  ...firstTask,
+                  status: "completed",
+                  result: "Changes requested.",
+                  completedAt: round1DoneAt,
+                  updatedAt: round1DoneAt,
+                  review: { ...firstTask.review!, verdict: "changes_requested" },
+                },
+              },
+            ],
+          });
+          yield* orchestrator.dispatch({
+            type: "agent-review.continue",
+            commandId: CommandId.make(`${parentThreadId}:review:2`),
+            threadId,
+            task: "Review round 2",
+            title: "Review 2",
+            modelSelection,
+            review: {
+              roundId: `${parentThreadId}:round-2`,
+              reviewerId: "reviewer-1",
+              fromRunId: parentRun.id,
+              runId: parentRun.id,
+              round: 2,
+              maxRounds: null,
+            },
+            outputSchema: REVIEW_OUTPUT_SCHEMA,
+            createdBy: "agent",
+            creationSource: "server",
+          });
+          run = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+        }
+        const before = yield* orchestrator.getThreadProjection(threadId);
+        const attempt = before.attempts.find((row) => row.id === run.activeAttemptId)!;
+        const rootNode = before.nodes.find((row) => row.id === run.rootNodeId)!;
+        const startedAt = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`${threadId}:running:run`),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: startedAt,
+              payload: {
+                ...run,
+                status: "running",
+                startedAt,
+                ...(mode === "usage-limit-resume"
+                  ? { usageLimitContinuationOfRunId: run.id }
+                  : {}),
+              },
+            },
+            {
+              id: EventId.make(`${threadId}:running:attempt`),
+              type: "run-attempt.updated",
+              threadId,
+              runId: run.id,
+              nodeId: rootNode.id,
+              occurredAt: startedAt,
+              payload: { ...attempt, status: "running", startedAt },
+            },
+            {
+              id: EventId.make(`${threadId}:running:node`),
+              type: "node.updated",
+              threadId,
+              runId: run.id,
+              nodeId: rootNode.id,
+              occurredAt: startedAt,
+              payload: { ...rootNode, status: "running", startedAt },
+            },
+            ...(mode === "settled-parent"
+              ? [
+                  {
+                    id: EventId.make(`${parentThreadId}:parent:settled`),
+                    type: "thread.metadata-updated" as const,
+                    threadId: parentThreadId,
+                    occurredAt: startedAt,
+                    payload: {
+                      ...parentBefore.thread,
+                      settledOverride: "settled" as const,
+                      settledAt: startedAt,
+                      updatedAt: startedAt,
+                    },
+                  },
+                ]
+              : []),
+            ...(mode === "stopped"
+              ? [
+                  {
+                    id: EventId.make(`${threadId}:stop`),
+                    type: "turn-item.updated" as const,
+                    threadId,
+                    runId: run.id,
+                    nodeId: rootNode.id,
+                    occurredAt: startedAt,
+                    payload: {
+                      id: TurnItemId.make(`${threadId}:stop`),
+                      threadId,
+                      runId: run.id,
+                      nodeId: rootNode.id,
+                      providerThreadId: run.providerThreadId,
+                      providerTurnId: null,
+                      nativeItemRef: null,
+                      parentItemId: null,
+                      ordinal: 99,
+                      status: "completed" as const,
+                      title: "Stop requested",
+                      startedAt,
+                      completedAt: startedAt,
+                      updatedAt: startedAt,
+                      type: "run_interrupt_request" as const,
+                      message: "Stop requested.",
+                    },
+                  },
+                ]
+              : []),
+          ],
+        });
+        yield* recovery.reconcile("startup");
+        const shouldResend =
+          mode === "enabled" || mode === "stop-before-review" || mode === "continue-enabled";
+        if (shouldResend) {
+          // A second restart before the worker claims the resend still keeps the run resendable.
+          yield* TestClock.adjust("1 second");
+          yield* recovery.reconcile("startup");
+        }
+        const child = yield* orchestrator.getThreadProjection(threadId);
+        const actualRun = child.runs.find((row) => row.id === run.id)!;
+        const starts = yield* outbox.listByCommandId(
+          CommandId.make(`command:restart-resend:${run.id}`),
+        );
+        const pendingStarts = starts
+          .filter((effect) => effect.status === "pending")
+          .map((effect) => effect.request);
+        if (shouldResend) {
+          assert.deepEqual(
+            [actualRun.id, actualRun.status, actualRun.startedAt],
+            [run.id, "starting", null],
+          );
+          assert.deepEqual(pendingStarts, [{ type: "provider-turn.start", runId: run.id }]);
+        } else {
+          assert.deepEqual([actualRun.id, actualRun.status], [run.id, "cancelled"]);
+          assert.deepEqual(pendingStarts, []);
+        }
+      }),
+  );
+
+  it.effect("lists only threads with pending review coordination", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const makeParent = Effect.fnUntraced(function* (
+        id: string,
+        options?: {
+          readonly agentReview?: { readonly mode: "on" | "off" };
+          readonly settled?: true;
+          readonly snoozedUntil?: DateTime.Utc;
+        },
+      ) {
+        const parentThreadId = ThreadId.make(`review-coord-${id}`);
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${parentThreadId}:create`),
+          threadId: parentThreadId,
+          projectId: ProjectId.make(`${parentThreadId}:project`),
+          title: `Review coord ${id}`,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: process.cwd(),
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${parentThreadId}:message`),
+          threadId: parentThreadId,
+          messageId: MessageId.make(`${parentThreadId}:message`),
+          text: "Do work",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "start_immediately" },
+        });
+        const parentBefore = yield* orchestrator.getThreadProjection(parentThreadId);
+        const parentRun = parentBefore.runs[0]!;
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`${parentThreadId}:parent:completed`),
+              type: "run.updated",
+              threadId: parentThreadId,
+              runId: parentRun.id,
+              occurredAt: now,
+              payload: {
+                ...parentRun,
+                status: "completed",
+                startedAt: now,
+                completedAt: now,
+              },
+            },
+            ...(options?.agentReview !== undefined ||
+            options?.settled === true ||
+            options?.snoozedUntil !== undefined
+              ? [
+                  {
+                    id: EventId.make(`${parentThreadId}:parent:meta`),
+                    type: "thread.metadata-updated" as const,
+                    threadId: parentThreadId,
+                    occurredAt: now,
+                    payload: {
+                      ...parentBefore.thread,
+                      ...(options.agentReview === undefined
+                        ? {}
+                        : { agentReview: options.agentReview }),
+                      ...(options.settled === true
+                        ? { settledOverride: "settled" as const, settledAt: now }
+                        : {}),
+                      ...(options.snoozedUntil === undefined
+                        ? {}
+                        : { snoozedUntil: options.snoozedUntil }),
+                      updatedAt: now,
+                    },
+                  },
+                ]
+              : []),
+          ],
+        });
+        return { parentThreadId, parentRun, now };
+      });
+      const makeReviewedParent = Effect.fnUntraced(function* (
+        id: string,
+        outcome: {
+          readonly status: "completed" | "cancelled";
+          readonly verdict?: "approved" | "changes_requested";
+          readonly cancelled?: true;
+          readonly settled?: true;
+          readonly snoozedUntil?: DateTime.Utc;
+          readonly superseded?: true;
+        },
+      ) {
+        const { parentThreadId, parentRun, now } = yield* makeParent(id, {
+          ...(outcome.settled === true ? { settled: true } : {}),
+          ...(outcome.snoozedUntil === undefined ? {} : { snoozedUntil: outcome.snoozedUntil }),
+        });
+        const roundId = `${parentThreadId}:round-1`;
+        yield* orchestrator.dispatch({
+          type: "agent-review.request",
+          commandId: CommandId.make(`${parentThreadId}:review`),
+          parentThreadId,
+          parentRunId: parentRun.id,
+          parentNodeId: parentRun.rootNodeId!,
+          task: "Review the diff",
+          title: "Review 1",
+          modelSelection,
+          review: {
+            roundId,
+            reviewerId: "reviewer-1",
+            fromRunId: parentRun.id,
+            runId: parentRun.id,
+            round: 1,
+            maxRounds: null,
+          },
+          outputSchema: REVIEW_OUTPUT_SCHEMA,
+          createdBy: "agent",
+          creationSource: "server",
+        });
+        const task = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents[0]!;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`${parentThreadId}:review:end`),
+              type: "subagent.updated",
+              threadId: parentThreadId,
+              runId: parentRun.id,
+              nodeId: task.id,
+              occurredAt: now,
+              payload: {
+                ...task,
+                status: outcome.status,
+                completedAt: now,
+                updatedAt: now,
+                ...(outcome.cancelled === true ? { cancelledRunId: parentRun.id } : {}),
+                review: {
+                  ...task.review!,
+                  ...(outcome.verdict === undefined ? {} : { verdict: outcome.verdict }),
+                },
+              },
+            },
+          ],
+        });
+        if (outcome.superseded === true) {
+          yield* TestClock.adjust("2 seconds");
+          const later = yield* DateTime.now;
+          yield* orchestrator.dispatch({
+            type: "agent-review.request",
+            commandId: CommandId.make(`${parentThreadId}:review:2`),
+            parentThreadId,
+            parentRunId: parentRun.id,
+            parentNodeId: parentRun.rootNodeId!,
+            task: "Review round 2",
+            title: "Review 2",
+            modelSelection,
+            review: {
+              roundId: `${parentThreadId}:round-2`,
+              reviewerId: "reviewer-1",
+              fromRunId: parentRun.id,
+              runId: parentRun.id,
+              round: 2,
+              maxRounds: null,
+            },
+            outputSchema: REVIEW_OUTPUT_SCHEMA,
+            createdBy: "agent",
+            creationSource: "server",
+          });
+          const task2 = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(
+            (row) => row.review?.round === 2,
+          )!;
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(`${parentThreadId}:review:2:end`),
+                type: "subagent.updated",
+                threadId: parentThreadId,
+                runId: parentRun.id,
+                nodeId: task2.id,
+                occurredAt: later,
+                payload: {
+                  ...task2,
+                  status: "completed",
+                  startedAt: later,
+                  completedAt: later,
+                  updatedAt: later,
+                  review: { ...task2.review!, verdict: "approved" },
+                },
+              },
+            ],
+          });
+        }
+        return { parentThreadId, roundId };
+      });
+      const now = yield* DateTime.now;
+      const snoozedLater = DateTime.add(now, { hours: 1 });
+      const pending = yield* makeReviewedParent("pending", {
+        status: "completed",
+        verdict: "changes_requested",
+      });
+      const approved = yield* makeReviewedParent("approved", {
+        status: "completed",
+        verdict: "approved",
+      });
+      const cancelled = yield* makeReviewedParent("cancelled", {
+        status: "cancelled",
+        cancelled: true,
+      });
+      const stopped = yield* makeReviewedParent("stopped", { status: "cancelled" });
+      const settled = yield* makeReviewedParent("settled", {
+        status: "completed",
+        verdict: "changes_requested",
+        settled: true,
+      });
+      const snoozed = yield* makeReviewedParent("snoozed", {
+        status: "completed",
+        verdict: "changes_requested",
+        snoozedUntil: snoozedLater,
+      });
+      const superseded = yield* makeReviewedParent("superseded", {
+        status: "completed",
+        verdict: "changes_requested",
+        superseded: true,
+      });
+      const handedOn = yield* makeReviewedParent("handed-on", {
+        status: "completed",
+        verdict: "changes_requested",
+      });
+      const autoPending = yield* makeParent("auto-pending", { agentReview: { mode: "on" } });
+      yield* orchestrator.dispatch({
+        type: "thread.attention.notify",
+        commandId: CommandId.make(`server:agent-review:hand-on:${handedOn.roundId}`),
+        threadId: handedOn.parentThreadId,
+        messageId: MessageId.make(`msg_notify_${handedOn.roundId}`),
+        turnItemId: TurnItemId.make(`item_notify_${handedOn.roundId}`),
+        text: "Review handed on.",
+        preview: "Review handed on.",
+      });
+      const { threadIds: listed, snapshotSequence } =
+        yield* projections.listPendingReviewCoordinationThreadIds(yield* DateTime.now);
+      assert.isAtLeast(snapshotSequence, 1);
+      assert.isTrue(listed.includes(pending.parentThreadId));
+      assert.isTrue(listed.includes(autoPending.parentThreadId));
+      assert.isFalse(listed.includes(approved.parentThreadId));
+      assert.isFalse(listed.includes(cancelled.parentThreadId));
+      assert.isFalse(listed.includes(stopped.parentThreadId));
+      assert.isFalse(listed.includes(settled.parentThreadId));
+      assert.isFalse(listed.includes(snoozed.parentThreadId));
+      assert.isFalse(listed.includes(superseded.parentThreadId));
+      assert.isFalse(listed.includes(handedOn.parentThreadId));
+    }),
+  );
+
+  it.effect.each([
+    "enabled",
+    "disabled",
+    "stopped",
+    "approved",
+    "majority-approved",
+    "superseded",
+    "wrong-notification",
+    "newer-run",
+  ] as const)("handles an unstarted review hand-on fix turn on restart when %s", (mode) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const serverSettings = yield* ServerSettings.ServerSettingsService;
+      const parentThreadId = ThreadId.make(`review-hand-on-${mode}`);
+      const projectId = ProjectId.make(`${parentThreadId}:project`);
+      if (mode === "disabled" || mode === "majority-approved") {
+        const existing = yield* serverSettings.getSettings;
+        yield* serverSettings.updateSettings({
+          projectSettingsOverrides: {
+            ...existing.projectSettingsOverrides,
+            [projectId]:
+              mode === "disabled"
+                ? { continueThreadsAfterServerUpdate: false }
+                : { agentReview: { approval: "majority" } },
+          },
+        });
+      }
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${parentThreadId}:create`),
+        threadId: parentThreadId,
+        projectId,
+        title: "Review hand-on parent",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: process.cwd(),
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${parentThreadId}:message`),
+        threadId: parentThreadId,
+        messageId: MessageId.make(`${parentThreadId}:message`),
+        text: "Do work",
+        attachments: [],
+        modelSelection,
+        dispatchMode: { type: "start_immediately" },
+      });
+      const parentRun = (yield* orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
+      const now = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make(`${parentThreadId}:parent:completed`),
+            type: "run.updated",
+            threadId: parentThreadId,
+            runId: parentRun.id,
+            occurredAt: now,
+            payload: { ...parentRun, status: "completed", startedAt: now, completedAt: now },
+          },
+        ],
+      });
+      const roundId = `${parentThreadId}:round-1`;
+      const reviewers =
+        mode === "majority-approved"
+          ? [
+              { id: "r1", verdict: "approved" as const },
+              { id: "r2", verdict: "approved" as const },
+              { id: "r3", verdict: "changes_requested" as const },
+            ]
+          : [
+              {
+                id: "r1",
+                verdict:
+                  mode === "approved" ? ("approved" as const) : ("changes_requested" as const),
+              },
+            ];
+      for (const reviewer of reviewers) {
+        yield* orchestrator.dispatch({
+          type: "agent-review.request",
+          commandId: CommandId.make(`${parentThreadId}:review:${reviewer.id}`),
+          parentThreadId,
+          parentRunId: parentRun.id,
+          parentNodeId: parentRun.rootNodeId!,
+          task: "Review the diff",
+          title: `Review ${reviewer.id}`,
+          modelSelection,
+          review: {
+            roundId,
+            reviewerId: reviewer.id,
+            fromRunId: parentRun.id,
+            runId: parentRun.id,
+            round: 1,
+            maxRounds: null,
+          },
+          outputSchema: REVIEW_OUTPUT_SCHEMA,
+          createdBy: "agent",
+          creationSource: "server",
+        });
+      }
+      const seededTasks = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents;
+      yield* eventSink.write({
+        events: seededTasks.map((task) => {
+          const verdict = reviewers.find((entry) => entry.id === task.review?.reviewerId)!.verdict;
+          return {
+            id: EventId.make(`${parentThreadId}:review:${task.id}:done`),
+            type: "subagent.updated" as const,
+            threadId: parentThreadId,
+            runId: parentRun.id,
+            nodeId: task.id,
+            occurredAt: now,
+            payload: {
+              ...task,
+              status: "completed" as const,
+              result: verdict,
+              completedAt: now,
+              updatedAt: now,
+              review: { ...task.review!, verdict },
+            },
+          };
+        }),
+      });
+      if (mode === "superseded") {
+        yield* TestClock.adjust("2 seconds");
+        const later = yield* DateTime.now;
+        yield* orchestrator.dispatch({
+          type: "agent-review.request",
+          commandId: CommandId.make(`${parentThreadId}:review:2`),
+          parentThreadId,
+          parentRunId: parentRun.id,
+          parentNodeId: parentRun.rootNodeId!,
+          task: "Review round 2",
+          title: "Review 2",
+          modelSelection,
+          review: {
+            roundId: `${parentThreadId}:round-2`,
+            reviewerId: "r1",
+            fromRunId: parentRun.id,
+            runId: parentRun.id,
+            round: 2,
+            maxRounds: null,
+          },
+          outputSchema: REVIEW_OUTPUT_SCHEMA,
+          createdBy: "agent",
+          creationSource: "server",
+        });
+        const task2 = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(
+          (row) => row.review?.round === 2,
+        )!;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`${parentThreadId}:review:2:done`),
+              type: "subagent.updated",
+              threadId: parentThreadId,
+              runId: parentRun.id,
+              nodeId: task2.id,
+              occurredAt: later,
+              payload: {
+                ...task2,
+                status: "completed",
+                startedAt: later,
+                completedAt: later,
+                updatedAt: later,
+                review: { ...task2.review!, verdict: "approved" },
+              },
+            },
+          ],
+        });
+      }
+      const fixMessageId =
+        mode === "wrong-notification"
+          ? MessageId.make(`${parentThreadId}:other-notification`)
+          : reviewFindingsMessageId(roundId);
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`server:agent-review:hand-on:${roundId}`),
+        threadId: parentThreadId,
+        messageId: fixMessageId,
+        text: "Fix review findings.",
+        notification: {
+          source: { kind: "subagent" },
+          outcome: "completed",
+          summary: "Review 1 asked for changes",
+        },
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "server",
+      });
+      const before = yield* orchestrator.getThreadProjection(parentThreadId);
+      const fixRun = before.runs.find((row) => row.userMessageId === fixMessageId)!;
+      const attempt = before.attempts.find((row) => row.id === fixRun.activeAttemptId)!;
+      const rootNode = before.nodes.find((row) => row.id === fixRun.rootNodeId)!;
+      const startedAt = yield* DateTime.now;
+      const newerRunId = RunId.make(`${parentThreadId}:newer-run`);
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make(`${parentThreadId}:fix:running`),
+            type: "run.updated",
+            threadId: parentThreadId,
+            runId: fixRun.id,
+            occurredAt: startedAt,
+            payload: { ...fixRun, status: "running", startedAt },
+          },
+          {
+            id: EventId.make(`${parentThreadId}:fix:attempt`),
+            type: "run-attempt.updated",
+            threadId: parentThreadId,
+            runId: fixRun.id,
+            nodeId: rootNode.id,
+            occurredAt: startedAt,
+            payload: { ...attempt, status: "running", startedAt },
+          },
+          {
+            id: EventId.make(`${parentThreadId}:fix:node`),
+            type: "node.updated",
+            threadId: parentThreadId,
+            runId: fixRun.id,
+            nodeId: rootNode.id,
+            occurredAt: startedAt,
+            payload: { ...rootNode, status: "running", startedAt },
+          },
+          ...(mode === "stopped"
+            ? [
+                {
+                  id: EventId.make(`${parentThreadId}:fix:stop`),
+                  type: "turn-item.updated" as const,
+                  threadId: parentThreadId,
+                  runId: fixRun.id,
+                  nodeId: rootNode.id,
+                  occurredAt: startedAt,
+                  payload: {
+                    id: TurnItemId.make(`${parentThreadId}:fix:stop`),
+                    threadId: parentThreadId,
+                    runId: fixRun.id,
+                    nodeId: rootNode.id,
+                    providerThreadId: fixRun.providerThreadId,
+                    providerTurnId: null,
+                    nativeItemRef: null,
+                    parentItemId: null,
+                    ordinal: 99,
+                    status: "completed" as const,
+                    title: "Stop requested",
+                    startedAt,
+                    completedAt: startedAt,
+                    updatedAt: startedAt,
+                    type: "run_interrupt_request" as const,
+                    message: "Stop requested.",
+                  },
+                },
+              ]
+            : []),
+          ...(mode === "newer-run"
+            ? [
+                {
+                  id: EventId.make(`${parentThreadId}:newer:run`),
+                  type: "run.updated" as const,
+                  threadId: parentThreadId,
+                  runId: newerRunId,
+                  occurredAt: startedAt,
+                  payload: {
+                    ...fixRun,
+                    id: newerRunId,
+                    ordinal: fixRun.ordinal + 1,
+                    status: "completed" as const,
+                    startedAt,
+                    completedAt: startedAt,
+                  },
+                },
+              ]
+            : []),
+        ],
+      });
+      yield* recovery.reconcile("startup");
+      if (mode === "enabled") {
+        yield* TestClock.adjust("1 second");
+        yield* recovery.reconcile("startup");
+      }
+      const actual = (yield* orchestrator.getThreadProjection(parentThreadId)).runs.find(
+        (row) => row.id === fixRun.id,
+      )!;
+      const pendingStarts = (yield* outbox.listByCommandId(
+        CommandId.make(`command:restart-resend:${fixRun.id}`),
+      ))
+        .filter((effect) => effect.status === "pending")
+        .map((effect) => effect.request);
+      if (mode === "enabled") {
+        assert.deepEqual(
+          [actual.id, actual.status, actual.startedAt],
+          [fixRun.id, "starting", null],
+        );
+        assert.deepEqual(pendingStarts, [{ type: "provider-turn.start", runId: fixRun.id }]);
+      } else {
+        assert.deepEqual([actual.id, actual.status], [fixRun.id, "cancelled"]);
+        assert.deepEqual(pendingStarts, []);
+      }
+    }),
+  );
+});
+
+const layerAgentReviewTest = Layer.mergeAll(
+  layerTest,
+  layerCheckpointStoreTest,
+  ProviderRegistry.layerEmpty,
+).pipe(Layer.provideMerge(NodeCrypto.layer));
+
+it.layer(layerAgentReviewTest)("AgentReviewService restart recovery", (it) => {
+  // Mirrors Orchestrator completion batches so getThreadShell clears pending background work.
+  const completeReviewTask = Effect.fnUntraced(function* (input: {
+    readonly orchestrator: Orchestrator.OrchestratorV2Shape;
+    readonly eventSink: EventSink.EventSinkV2Shape;
+    readonly threadId: ThreadId;
+    readonly parentRunId: RunId;
+    readonly verdict: "changes_requested" | "approved";
+    readonly result: string;
+    readonly occurredAt: DateTime.Utc;
+    readonly eventPrefix: string;
+  }) {
+    const projection = yield* input.orchestrator.getThreadProjection(input.threadId);
+    const task = projection.subagents[0]!;
+    const node = projection.nodes.find((candidate) => candidate.id === task.id);
+    const item = projection.turnItems.find(
+      (candidate): candidate is Extract<OrchestrationV2TurnItem, { readonly type: "subagent" }> =>
+        candidate.type === "subagent" && candidate.subagentId === task.id,
+    );
+    if (node === undefined || item === undefined) {
+      return yield* Effect.die(`Missing node or turn item for review task ${task.id}`);
+    }
+    yield* input.eventSink.write({
+      events: [
+        {
+          id: EventId.make(`${input.eventPrefix}:subagent`),
+          type: "subagent.updated",
+          threadId: input.threadId,
+          runId: input.parentRunId,
+          nodeId: task.id,
+          occurredAt: input.occurredAt,
+          payload: {
+            ...task,
+            status: "completed",
+            result: input.result,
+            completedAt: input.occurredAt,
+            updatedAt: input.occurredAt,
+            review: { ...task.review!, verdict: input.verdict },
+          },
+        },
+        {
+          id: EventId.make(`${input.eventPrefix}:node`),
+          type: "node.updated",
+          threadId: input.threadId,
+          runId: input.parentRunId,
+          nodeId: node.id,
+          occurredAt: input.occurredAt,
+          payload: {
+            ...node,
+            status: "completed",
+            completedAt: input.occurredAt,
+          },
+        },
+        {
+          id: EventId.make(`${input.eventPrefix}:item`),
+          type: "turn-item.updated",
+          threadId: input.threadId,
+          runId: input.parentRunId,
+          nodeId: task.id,
+          occurredAt: input.occurredAt,
+          payload: {
+            ...item,
+            status: "completed",
+            result: input.result,
+            completedAt: input.occurredAt,
+            updatedAt: input.occurredAt,
+          },
+        },
+      ],
+    });
+  });
+
+  const seedReviewed = Effect.fnUntraced(function* (
+    id: string,
+    options?: {
+      readonly status?: "completed" | "running";
+      readonly verdict?: "changes_requested" | "approved";
+      readonly settled?: true;
+      readonly snoozedUntil?: DateTime.Utc;
+      readonly agentReview?: { readonly mode: "on" | "off" };
+      readonly disableContinue?: true;
+      readonly autoReviewer?: true;
+    },
+  ) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const threadId = ThreadId.make(`agent-review-svc-${id}`);
+    const projectId = ProjectId.make(`${threadId}:project`);
+    if (options?.disableContinue === true || options?.autoReviewer === true) {
+      const existing = yield* serverSettings.getSettings;
+      yield* serverSettings.updateSettings({
+        projectSettingsOverrides: {
+          ...existing.projectSettingsOverrides,
+          [projectId]: {
+            ...(options.disableContinue === true
+              ? { continueThreadsAfterServerUpdate: false }
+              : {}),
+            ...(options.autoReviewer === true
+              ? {
+                  agentReview: {
+                    trigger: "every-turn",
+                    reviewers: [{ id: "reviewer-1", modelSelection, focus: "" }],
+                  },
+                }
+              : {}),
+          },
+        },
+      });
+    }
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make(`${threadId}:create`),
+      threadId,
+      projectId,
+      title: `Review svc ${id}`,
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: process.cwd(),
+    });
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make(`${threadId}:message`),
+      threadId,
+      messageId: MessageId.make(`${threadId}:message`),
+      text: "Do work",
+      attachments: [],
+      modelSelection,
+      dispatchMode: { type: "start_immediately" },
+    });
+    const before = yield* orchestrator.getThreadProjection(threadId);
+    const parentRun = before.runs[0]!;
+    const now = yield* DateTime.now;
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make(`${threadId}:parent:completed`),
+          type: "run.updated",
+          threadId,
+          runId: parentRun.id,
+          occurredAt: now,
+          payload: { ...parentRun, status: "completed", startedAt: now, completedAt: now },
+        },
+        ...(options?.settled === true ||
+        options?.snoozedUntil !== undefined ||
+        options?.agentReview !== undefined
+          ? [
+              {
+                id: EventId.make(`${threadId}:parent:meta`),
+                type: "thread.metadata-updated" as const,
+                threadId,
+                occurredAt: now,
+                payload: {
+                  ...before.thread,
+                  ...(options.settled === true
+                    ? { settledOverride: "settled" as const, settledAt: now }
+                    : {}),
+                  ...(options.snoozedUntil === undefined
+                    ? {}
+                    : { snoozedUntil: options.snoozedUntil }),
+                  ...(options.agentReview === undefined
+                    ? {}
+                    : { agentReview: options.agentReview }),
+                  updatedAt: now,
+                },
+              },
+            ]
+          : []),
+      ],
+    });
+    const roundId = `${threadId}:round-1`;
+    if (options?.verdict !== undefined || options?.status === "running") {
+      yield* orchestrator.dispatch({
+        type: "agent-review.request",
+        commandId: CommandId.make(`${threadId}:review`),
+        parentThreadId: threadId,
+        parentRunId: parentRun.id,
+        parentNodeId: parentRun.rootNodeId!,
+        task: "Review the diff",
+        title: "Review 1",
+        modelSelection,
+        review: {
+          roundId,
+          reviewerId: "reviewer-1",
+          fromRunId: parentRun.id,
+          runId: parentRun.id,
+          round: 1,
+          maxRounds: null,
+          requested: true,
+        },
+        outputSchema: REVIEW_OUTPUT_SCHEMA,
+        createdBy: "agent",
+        creationSource: "server",
+      });
+      if (options.status !== "running") {
+        yield* completeReviewTask({
+          orchestrator,
+          eventSink,
+          threadId,
+          parentRunId: parentRun.id,
+          verdict: options.verdict!,
+          result: "Changes needed.",
+          occurredAt: now,
+          eventPrefix: `${threadId}:review:done`,
+        });
+      }
+    }
+    return { threadId, parentRun, roundId, now };
+  });
+
+  it.effect("resumes pending review coordination without duplicating completed work", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const realThreads = yield* ThreadManagementService.ThreadManagementService;
+      const now = yield* DateTime.now;
+      const eligible = yield* seedReviewed("eligible", { verdict: "changes_requested" });
+      const autoOn = yield* seedReviewed("auto-on", {
+        agentReview: { mode: "on" },
+        autoReviewer: true,
+      });
+      const disabled = yield* seedReviewed("disabled", {
+        verdict: "changes_requested",
+        disableContinue: true,
+      });
+      const restartPending = yield* seedReviewed("restart-pending", {
+        verdict: "changes_requested",
+      });
+      yield* eventSink.writeWithEffects({
+        events: [],
+        effects: [
+          {
+            id: `effect:restart-continuation:${restartPending.parentRun.id}`,
+            commandId: CommandId.make(`${restartPending.threadId}:restart-effect`),
+            threadId: restartPending.threadId,
+            request: {
+              type: "provider-runtime.continue",
+              sourceRunId: restartPending.parentRun.id,
+            },
+          },
+        ],
+      });
+      const settled = yield* seedReviewed("settled", {
+        verdict: "changes_requested",
+        settled: true,
+      });
+      const snoozed = yield* seedReviewed("snoozed", {
+        verdict: "changes_requested",
+        snoozedUntil: DateTime.add(now, { hours: 1 }),
+      });
+      const pendingRequest = yield* seedReviewed("pending-request", {
+        verdict: "changes_requested",
+      });
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make(`${pendingRequest.threadId}:req`),
+            type: "runtime-request.updated",
+            threadId: pendingRequest.threadId,
+            runId: pendingRequest.parentRun.id,
+            nodeId: pendingRequest.parentRun.rootNodeId!,
+            occurredAt: now,
+            payload: {
+              id: RuntimeRequestId.make(`${pendingRequest.threadId}:req`),
+              nodeId: pendingRequest.parentRun.rootNodeId!,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "user_input",
+              status: "pending",
+              responseCapability: {
+                type: "live",
+                providerSessionId: ProviderSessionId.make(`${pendingRequest.threadId}:session`),
+              },
+              createdAt: now,
+              resolvedAt: null,
+            },
+          },
+        ],
+      });
+      const secretRequest = yield* seedReviewed("secret-request", {
+        verdict: "changes_requested",
+      });
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make(`${secretRequest.threadId}:secret`),
+            type: "turn-item.updated",
+            threadId: secretRequest.threadId,
+            runId: secretRequest.parentRun.id,
+            nodeId: secretRequest.parentRun.rootNodeId!,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make(`${secretRequest.threadId}:secret`),
+              threadId: secretRequest.threadId,
+              runId: secretRequest.parentRun.id,
+              nodeId: secretRequest.parentRun.rootNodeId,
+              providerThreadId: secretRequest.parentRun.providerThreadId,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 99,
+              status: "pending",
+              title: "API key",
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+              type: "secret_request",
+              label: "API key",
+              reason: "Needed for review",
+              secretStatus: "pending",
+            },
+          },
+        ],
+      });
+      const skipped = [disabled, restartPending, settled, snoozed, pendingRequest, secretRequest];
+      const { threadIds: initialListed } =
+        yield* projections.listPendingReviewCoordinationThreadIds(yield* DateTime.now);
+      assert.isTrue(initialListed.includes(eligible.threadId));
+      assert.isTrue(initialListed.includes(autoOn.threadId));
+      assert.isTrue(initialListed.includes(disabled.threadId));
+      assert.isTrue(initialListed.includes(restartPending.threadId));
+      assert.isTrue(initialListed.includes(pendingRequest.threadId));
+      assert.isTrue(initialListed.includes(secretRequest.threadId));
+      assert.isFalse(initialListed.includes(settled.threadId));
+      assert.isFalse(initialListed.includes(snoozed.threadId));
+      const runStart = Effect.fnUntraced(function* (
+        orderedIds: ReadonlyArray<ThreadId>,
+        doneThreadId: ThreadId,
+      ) {
+        const done = yield* Deferred.make<void>();
+        const wrappedProjections: ProjectionStore.ProjectionStoreV2Shape = {
+          ...projections,
+          listPendingReviewCoordinationThreadIds: (at) =>
+            projections
+              .listPendingReviewCoordinationThreadIds(at)
+              .pipe(
+                Effect.map(({ snapshotSequence }) => ({ threadIds: orderedIds, snapshotSequence })),
+              ),
+        };
+        const wrappedThreads = ThreadManagementService.ThreadManagementService.of({
+          ...realThreads,
+          dispatch: (command) =>
+            realThreads.dispatch(command).pipe(
+              Effect.tap(() =>
+                command.type === "message.dispatch" && command.threadId === doneThreadId
+                  ? Deferred.succeed(done, undefined)
+                  : Effect.void,
+              ),
+            ),
+        });
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const reviews = yield* AgentReviewService.AgentReviewService;
+            yield* reviews.start();
+            yield* Deferred.await(done);
+          }).pipe(
+            Effect.provide(AgentReviewService.layer),
+            Effect.provideService(ProjectionStore.ProjectionStoreV2, wrappedProjections),
+            Effect.provideService(ThreadManagementService.ThreadManagementService, wrappedThreads),
+          ),
+        );
+      });
+      yield* runStart(
+        [...skipped.map((entry) => entry.threadId), autoOn.threadId, eligible.threadId],
+        eligible.threadId,
+      );
+      const eligibleAfterFirst = yield* orchestrator.getThreadProjection(eligible.threadId);
+      assert.lengthOf(
+        eligibleAfterFirst.messages.filter(
+          (msg) => msg.id === reviewFindingsMessageId(eligible.roundId),
+        ),
+        1,
+      );
+      assert.isTrue(
+        yield* realThreads.hasReceipt(
+          CommandId.make(`server:agent-review:hand-on:${eligible.roundId}`),
+        ),
+      );
+      assert.isFalse(
+        (yield* projections.listPendingReviewCoordinationThreadIds(yield* DateTime.now))
+          .threadIds.includes(eligible.threadId),
+      );
+      const autoAfterFirst = yield* orchestrator.getThreadProjection(autoOn.threadId);
+      assert.lengthOf(autoAfterFirst.subagents, 1);
+      assert.equal(autoAfterFirst.subagents[0]?.review?.runId, autoOn.parentRun.id);
+      for (const entry of skipped) {
+        const projection = yield* orchestrator.getThreadProjection(entry.threadId);
+        assert.isFalse(
+          projection.messages.some((msg) => msg.id === reviewFindingsMessageId(entry.roundId)),
+        );
+        assert.isFalse(
+          yield* realThreads.hasReceipt(
+            CommandId.make(`server:agent-review:hand-on:${entry.roundId}`),
+          ),
+        );
+      }
+      const sentinel = yield* seedReviewed("sentinel", { verdict: "changes_requested" });
+      yield* runStart([eligible.threadId, autoOn.threadId, sentinel.threadId], sentinel.threadId);
+      const eligibleAfterSecond = yield* orchestrator.getThreadProjection(eligible.threadId);
+      assert.lengthOf(
+        eligibleAfterSecond.messages.filter(
+          (msg) => msg.id === reviewFindingsMessageId(eligible.roundId),
+        ),
+        1,
+      );
+      assert.lengthOf((yield* orchestrator.getThreadProjection(autoOn.threadId)).subagents, 1);
+    }),
+  );
+
+  it.effect("replays review lifecycle events committed between snapshot and subscription", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const realThreads = yield* ThreadManagementService.ThreadManagementService;
+      const replayed = yield* seedReviewed("replayed", { status: "running" });
+      const done = yield* Deferred.make<void>();
+      let injected = false;
+      const wrappedProjections: ProjectionStore.ProjectionStoreV2Shape = {
+        ...projections,
+        listPendingReviewCoordinationThreadIds: (at) =>
+          projections.listPendingReviewCoordinationThreadIds(at).pipe(
+            Effect.tap(() =>
+              injected
+                ? Effect.void
+                : Effect.suspend(() => {
+                    injected = true;
+                    return completeReviewTask({
+                      orchestrator,
+                      eventSink,
+                      threadId: replayed.threadId,
+                      parentRunId: replayed.parentRun.id,
+                      verdict: "changes_requested",
+                      result: "Changes needed after snapshot.",
+                      occurredAt: replayed.now,
+                      eventPrefix: `${replayed.threadId}:review:gap-done`,
+                    });
+                  }).pipe(Effect.orDie),
+            ),
+          ),
+      };
+      const wrappedThreads = ThreadManagementService.ThreadManagementService.of({
+        ...realThreads,
+        dispatch: (command) =>
+          realThreads.dispatch(command).pipe(
+            Effect.tap(() =>
+              command.type === "message.dispatch" && command.threadId === replayed.threadId
+                ? Deferred.succeed(done, undefined)
+                : Effect.void,
+            ),
+          ),
+      });
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const reviews = yield* AgentReviewService.AgentReviewService;
+          yield* reviews.start();
+          yield* Deferred.await(done);
+        }).pipe(
+          Effect.provide(AgentReviewService.layer),
+          Effect.provideService(ProjectionStore.ProjectionStoreV2, wrappedProjections),
+          Effect.provideService(ThreadManagementService.ThreadManagementService, wrappedThreads),
+        ),
+      );
+      const after = yield* orchestrator.getThreadProjection(replayed.threadId);
+      assert.lengthOf(
+        after.messages.filter((msg) => msg.id === reviewFindingsMessageId(replayed.roundId)),
+        1,
+      );
+      assert.isTrue(
+        yield* realThreads.hasReceipt(
+          CommandId.make(`server:agent-review:hand-on:${replayed.roundId}`),
+        ),
+      );
+    }),
   );
 });
 

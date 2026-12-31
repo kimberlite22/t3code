@@ -908,6 +908,12 @@ export interface ProjectionStoreV2Shape {
     ReadonlyArray<ThreadId>,
     ProjectionStoreV2Error
   >;
+  readonly listPendingReviewCoordinationThreadIds: (
+    now: DateTime.Utc,
+  ) => Effect.Effect<
+    { readonly threadIds: ReadonlyArray<ThreadId>; readonly snapshotSequence: number },
+    ProjectionStoreV2Error
+  >;
   /** Threads that are not deleted, archived ones included. */
   readonly countThreads: () => Effect.Effect<number, ProjectionStoreV2Error>;
   readonly findWelcomeThreadId: (
@@ -13929,6 +13935,97 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       Effect.mapError(shellSnapshotReadError),
     );
 
+    const listPendingReviewCoordinationThreadIds = Effect.fn(
+      "ProjectionStore.listPendingReviewCoordinationThreadIds",
+    )(
+      function* (now: DateTime.Utc) {
+        const nowIso = DateTime.formatIso(now);
+        const rows = yield* sql<{ readonly thread_id: string }>`
+          SELECT DISTINCT s.thread_id
+          FROM orchestration_v2_projection_subagents AS s
+          JOIN orchestration_v2_projection_threads AS t ON t.thread_id = s.thread_id
+          WHERE t.deleted_at IS NULL
+            AND t.archived_at IS NULL
+            AND json_valid(t.payload_json)
+            AND COALESCE(json_extract(t.payload_json, '$.settledOverride'), '') <> 'settled'
+            AND (
+              json_extract(t.payload_json, '$.snoozedUntil') IS NULL
+              OR julianday(json_extract(t.payload_json, '$.snoozedUntil'))
+                <= julianday(${nowIso})
+            )
+            AND json_valid(s.payload_json)
+            AND json_extract(s.payload_json, '$.review') IS NOT NULL
+            AND s.status NOT IN ('pending', 'running', 'waiting', 'idle')
+            AND json_extract(s.payload_json, '$.cancelledRunId') IS NULL
+            AND (
+              json_extract(s.payload_json, '$.review.verdict') = 'changes_requested'
+              OR (
+                json_extract(s.payload_json, '$.review.verdict') IS NULL
+                AND s.status NOT IN ('cancelled', 'interrupted')
+              )
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_subagents AS newer
+              WHERE newer.thread_id = s.thread_id
+                AND json_valid(newer.payload_json)
+                AND json_extract(newer.payload_json, '$.review') IS NOT NULL
+                AND json_extract(newer.payload_json, '$.review.roundId')
+                  <> json_extract(s.payload_json, '$.review.roundId')
+                AND COALESCE(newer.started_at, newer.updated_at)
+                  > COALESCE(s.started_at, s.updated_at)
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM orchestration_command_receipts AS r
+              WHERE r.command_id = 'server:agent-review:hand-on:'
+                || json_extract(s.payload_json, '$.review.roundId')
+                AND r.aggregate_kind = 'thread'
+                AND r.aggregate_id = s.thread_id
+            )
+          UNION
+          SELECT t.thread_id
+          FROM orchestration_v2_projection_threads AS t
+          WHERE t.deleted_at IS NULL
+            AND t.archived_at IS NULL
+            AND json_valid(t.payload_json)
+            AND COALESCE(json_extract(t.payload_json, '$.settledOverride'), '') <> 'settled'
+            AND (
+              json_extract(t.payload_json, '$.snoozedUntil') IS NULL
+              OR julianday(json_extract(t.payload_json, '$.snoozedUntil'))
+                <= julianday(${nowIso})
+            )
+            AND json_extract(t.payload_json, '$.agentReview.mode') = 'on'
+            AND (
+              SELECT r.status FROM orchestration_v2_projection_runs AS r
+              WHERE r.thread_id = t.thread_id
+                AND r.status NOT IN ('queued', 'rolled_back')
+              ORDER BY r.ordinal DESC LIMIT 1
+            ) = 'completed'
+            AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_subagents AS s
+              WHERE s.thread_id = t.thread_id
+                AND json_valid(s.payload_json)
+                AND json_extract(s.payload_json, '$.review.runId') = (
+                  SELECT r.run_id FROM orchestration_v2_projection_runs AS r
+                  WHERE r.thread_id = t.thread_id
+                    AND r.status NOT IN ('queued', 'rolled_back')
+                  ORDER BY r.ordinal DESC LIMIT 1
+                )
+            )
+        `;
+        const [latest] = yield* sql<{ readonly sequence: number | null }>`
+          SELECT MAX(sequence) AS sequence FROM orchestration_events
+            INDEXED BY idx_orchestration_events_application_sequence
+          WHERE application_event_version = 2 AND aggregate_kind = 'thread'
+        `;
+        return {
+          threadIds: rows.map((row) => ThreadId.make(row.thread_id)),
+          snapshotSequence: latest?.sequence ?? 0,
+        };
+      },
+      sql.withTransaction,
+      Effect.mapError(shellSnapshotReadError),
+    );
+
     const findAppOwnedTaskThreadId: ProjectionStoreV2Shape["findAppOwnedTaskThreadId"] = (taskId) =>
       sql<{ readonly thread_id: string }>`SELECT thread_id
         FROM orchestration_v2_projection_subagents
@@ -14268,6 +14365,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getPullRequestSnapshot: readOnReader(getPullRequestSnapshot),
       getPendingHandoffSnapshot: readOnReader(getPendingHandoffSnapshot),
       listActiveSubagentThreadIds: readOnReader(listActiveSubagentThreadIds),
+      listPendingReviewCoordinationThreadIds: readOnReader(listPendingReviewCoordinationThreadIds),
       countThreads: readOnReader(countThreads),
       findWelcomeThreadId: readOnReader(findWelcomeThreadId),
       listActiveShellIndex: readOnReader(listActiveShellIndex),

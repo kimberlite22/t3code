@@ -13,6 +13,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { runOutcome } from "./RestartBackgroundNote.ts";
 
 export type ReviewerTask = OrchestrationV2Subagent & {
   readonly review: NonNullable<OrchestrationV2Subagent["review"]>;
@@ -23,8 +24,10 @@ const isReviewerTask = (task: OrchestrationV2Subagent): task is ReviewerTask =>
 
 export type ReviewOutcome = "running" | "approved" | "changes-requested" | "stopped" | "failed";
 
+export const REVIEW_FINDINGS_MESSAGE_PREFIX = "message:agent-review:";
+
 export const reviewFindingsMessageId = (roundId: string) =>
-  MessageId.make(`message:agent-review:${roundId}`);
+  MessageId.make(`${REVIEW_FINDINGS_MESSAGE_PREFIX}${roundId}`);
 
 /** The reviewers of the round that started last. */
 export function latestRound(tasks: ReadonlyArray<OrchestrationV2Subagent>): Array<ReviewerTask> {
@@ -136,7 +139,7 @@ export function nextReviewSpan(input: {
   };
   if (input.requested) return again();
   // A stopped or failed turn is the user's to pick up.
-  if (latest.status !== "completed") return null;
+  if (runOutcome(latest) !== "completed") return null;
   return dueRound() ?? (input.newSetup ? again() : null);
 }
 
