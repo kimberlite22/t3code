@@ -1228,6 +1228,8 @@ it.effect(
         }),
       });
       const calls: Array<{ readonly tool: string; readonly args: unknown }> = [];
+      const expectedMessageId = `message:mcp:${encodeURIComponent(`cli:thread-send:${threadId}`)}:thread-send:retry-1`;
+      let responseMessageId = expectedMessageId;
       const withSession = provideToolSession((tool, args) => {
         calls.push({ tool, args });
         if (tool === "t3_pending_request") {
@@ -1245,7 +1247,7 @@ it.effect(
           return Effect.succeed({
             structuredContent: {
               threadId,
-              messageId: "msg-1",
+              messageId: responseMessageId,
               runId,
               status: "queued",
               delivery: "queued",
@@ -1266,6 +1268,7 @@ it.effect(
 
       yield* send(["--key", "retry-1"]);
       yield* send(["--key", "  retry-1  "]);
+      assert.deepStrictEqual(yield* TestConsole.errorLines, []);
       assert.deepStrictEqual(calls, [
         {
           tool: "t3_thread_send",
@@ -1288,9 +1291,24 @@ it.effect(
       }
       assert.strictEqual(calls.length, 2);
 
+      // An older server drops the signed namespace claim, so messageId reveals duplicate risk.
+      responseMessageId = `message:mcp:${encodeURIComponent("client:older-session")}:thread-send:retry-1`;
+      yield* send(["--key", "retry-1", "--json"]);
+      assert.deepStrictEqual(JSON.parse(String((yield* TestConsole.logLines).at(-1))), {
+        threadId,
+        messageId: responseMessageId,
+        runId,
+        status: "queued",
+        delivery: "queued",
+      });
+      assert.include(
+        yield* TestConsole.errorLines,
+        "Warning: This server did not apply --key for this send, so retrying with --key may send a duplicate. Update T3 Code on the server, then restart it.",
+      );
+
       // Unkeyed sends still answer a pending question instead of queuing behind it.
       yield* send([]);
-      assert.deepStrictEqual(calls.slice(2), [
+      assert.deepStrictEqual(calls.slice(3), [
         { tool: "t3_pending_request", args: { action: "list", threadId } },
         {
           tool: "t3_pending_request",

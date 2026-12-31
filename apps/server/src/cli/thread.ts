@@ -1436,6 +1436,11 @@ const readKeyFlag = Effect.fn("cli.thread.readKeyFlag")(function* (key: Option.O
   );
 });
 
+const cliSendMessageId = (requestNamespace: string, requestKey: string) =>
+  `message:mcp:${encodeURIComponent(requestNamespace)}:thread-send:${encodeURIComponent(requestKey)}`;
+const UNAPPLIED_KEY_WARNING =
+  "Warning: This server did not apply --key for this send, so retrying with --key may send a duplicate. Update T3 Code on the server, then restart it.";
+
 const threadSendCommand = Command.make("send", {
   ...projectLocationFlags,
   thread: threadArgument,
@@ -1454,10 +1459,10 @@ const threadSendCommand = Command.make("send", {
       const message = yield* readMessageArgument(flags.message);
       const output = yield* readOutputSchema(flags.outputSchema);
       const clientRequestId = yield* readKeyFlag(flags.key);
+      const requestNamespace =
+        clientRequestId === undefined ? undefined : `cli:thread-send:${threadId}`;
       yield* withThreadTools(
-        clientRequestId === undefined
-          ? flags
-          : { ...flags, requestNamespace: `cli:thread-send:${threadId}` },
+        requestNamespace === undefined ? flags : { ...flags, requestNamespace },
         Effect.fn("cli.thread.send")(function* (tools) {
           // Work already running when this is sent is not this message's to wait for.
           const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;
@@ -1493,6 +1498,13 @@ const threadSendCommand = Command.make("send", {
             },
             OrchestratorMcpThreadSendResult,
           );
+          if (
+            clientRequestId !== undefined &&
+            requestNamespace !== undefined &&
+            sent.messageId !== cliSendMessageId(requestNamespace, clientRequestId)
+          ) {
+            yield* Console.error(UNAPPLIED_KEY_WARNING);
+          }
           if (flags.wait) {
             return yield* finishRun(tools, {
               threadId,
