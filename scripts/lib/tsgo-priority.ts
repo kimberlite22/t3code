@@ -1,4 +1,3 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Standalone launcher for the check commands, which run outside any Effect runtime.
 import * as NodeURL from "node:url";
 
 /** Set to 1 (or true) to run the tsgo checks at normal priority. */
