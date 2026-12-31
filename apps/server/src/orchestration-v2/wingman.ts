@@ -10,7 +10,7 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { customChecksSection } from "./agentReview.ts";
+import { customChecksSection, quoted } from "./agentReview.ts";
 
 /** What one look reads. All lists are oldest first. */
 export interface WingmanRecord {
@@ -192,9 +192,6 @@ function repetitions(steps: ReadonlyArray<OrchestrationV2TurnItem>): ReadonlyArr
       .map(([path, edits]) => `Edited ${path} ${edits} times`),
   ];
 }
-
-// The headings in someone's message would read as sections of the prompt.
-const quoted = (text: string) => text.replace(/^/gm, "> ");
 
 /** Keeps the original request and the newest messages when they do not all fit. */
 function requestsText(requests: WingmanRecord["requests"], budget: number): string {

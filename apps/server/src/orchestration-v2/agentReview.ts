@@ -232,6 +232,9 @@ const CUSTOM_CHECKS_TITLE = "Custom checks and rules the user asked for";
 const CUSTOM_CHECKS_NOTE =
   "The user set these for this thread in T3 Code. They count like a message from the user, and come before an earlier request that reads otherwise.";
 
+// The headings in someone's message would read as sections of the prompt.
+export const quoted = (text: string) => text.replace(/^/gm, "> ");
+
 /** The thread's own checks, for whoever checks the agent and for the agent itself. */
 export const customChecksSection = (checks: string, how = "") =>
   checks === ""
@@ -256,7 +259,9 @@ export function reviewerTask(input: {
 }): string {
   const section = (title: string, body: string) => (body === "" ? [] : [`## ${title}\n\n${body}`]);
   const requests = input.requests.map(({ text, attachments }) =>
-    attachments === 0 ? text : `${text}\n\n(${attachments} attached files are not shown here.)`,
+    attachments === 0
+      ? quoted(text)
+      : `${quoted(text)}\n\n(${attachments} attached files are not shown here.)`,
   );
   const changes = input.diffs.map(({ cwd, from, to, since, files }) =>
     [
@@ -289,7 +294,7 @@ export function reviewerTask(input: {
       input.customChecks,
       "Check the work, and how the agent ended its turn, against each one:",
     ),
-    ...section("What the agent reported", input.reply),
+    ...section("What the agent reported", input.reply === "" ? "" : quoted(input.reply)),
     ...section(
       "What changed",
       changes.length > 0 ? changes.join("\n\n") : "No file changes were recorded.",
