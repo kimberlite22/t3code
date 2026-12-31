@@ -3593,9 +3593,7 @@ const make = Effect.gen(function* () {
             (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
             isFavorite(model),
         });
-        const lastUsageLimitFailureAt = lastUsageLimitFailureByProvider.get(
-          String(provider.instanceId),
-        );
+        const lastUsageLimitFailureAt = lastUsageLimitFailureByProvider.get(provider.instanceId);
         return readCapabilityUsageLimits(provider, nowMs).pipe(
           Effect.map((usageLimits) => ({
             providerInstanceId: provider.instanceId,

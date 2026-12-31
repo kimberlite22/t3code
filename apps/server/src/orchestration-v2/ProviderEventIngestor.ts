@@ -1019,10 +1019,12 @@ export const layer: Layer.Layer<
                         : undefined;
                   if (terminal?.status !== "failed" || terminal.failure.class !== "usage_limit")
                     return;
-                  yield* instances.recordUsageLimitFailure?.(
-                    input.providerInstanceId,
-                    DateTime.formatIso(yield* DateTime.now),
-                  );
+                  if (instances.recordUsageLimitFailure !== undefined) {
+                    yield* instances.recordUsageLimitFailure(
+                      input.providerInstanceId,
+                      DateTime.formatIso(yield* DateTime.now),
+                    );
+                  }
                   const instance = yield* instances.getInstance(input.providerInstanceId);
                   if (!instance?.snapshot.refreshUsage) return;
                   yield* instance.snapshot
