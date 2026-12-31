@@ -1415,7 +1415,7 @@ const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(func
 
 const keyFlag = Flag.String("key").pipe(
   Flag.withDescription(
-    "Names this message: sending again with the same key on this thread is the same send, not a second one.",
+    "Names this queued message: repeating the same key on this thread reuses the same send instead of queuing a second one, and never answers a pending question or approval.",
   ),
   Flag.optional,
 );
@@ -1446,7 +1446,7 @@ const threadSendCommand = Command.make("send", {
   json: jsonFlag,
 }).pipe(
   Command.withDescription(
-    "Send a message to a thread. A busy thread gets it as its next turn; nothing is interrupted. A thread waiting on a question gets it as the answer.",
+    "Send a message to a thread. A busy thread gets it as its next turn; nothing is interrupted. Without --key, a thread waiting on a question gets the message as the answer.",
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
@@ -1461,7 +1461,11 @@ const threadSendCommand = Command.make("send", {
         Effect.fn("cli.thread.send")(function* (tools) {
           // Work already running when this is sent is not this message's to wait for.
           const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;
-          const requestId = yield* answerPendingQuestion(tools, threadId, message);
+          // Keyed sends are idempotent queued messages and must never answer a pending question.
+          const requestId =
+            clientRequestId === undefined
+              ? yield* answerPendingQuestion(tools, threadId, message)
+              : null;
           if (requestId !== null) {
             if (flags.wait) {
               const { thread } = yield* tools.call(
