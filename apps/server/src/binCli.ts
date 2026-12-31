@@ -46,7 +46,7 @@ import { isServerRunning } from "./cli/serverStop.ts";
 import { hasCloudPublicConfig } from "./cloud/hasCloudPublicConfig.ts";
 import { extendConnectionAttemptTimeout, keepOutboundFetchOnHttp1 } from "./outboundHttp.ts";
 
-const layerCliRuntime = Layer.mergeAll(
+export const layerCliRuntime = Layer.mergeAll(
   NodeServices.layer,
   NodeCrypto.layer,
   NetService.layer,
