@@ -1832,6 +1832,8 @@ const make = Effect.gen(function* () {
             ...ref,
             tailLines: input.tailLines ?? 200,
             ...(input.check === undefined ? {} : { check: input.check }),
+            ...(input.startLine === undefined ? {} : { startLine: input.startLine }),
+            ...(input.lineCount === undefined ? {} : { lineCount: input.lineCount }),
           })
           .pipe(Effect.mapError(forgeFailure));
         return { ...identityOf(target), checks };

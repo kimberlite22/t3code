@@ -324,7 +324,12 @@ export class PullRequestService extends Context.Service<
     ) => Effect.Effect<PullRequestSummary | undefined, PullRequestError>;
     /** Tails of the failing checks' logs, or only the named check's. */
     readonly checkLogs: (
-      input: PullRequestRef & { readonly check?: string; readonly tailLines: number },
+      input: PullRequestRef & {
+        readonly check?: string;
+        readonly tailLines: number;
+        readonly startLine?: number;
+        readonly lineCount?: number;
+      },
     ) => Effect.Effect<ReadonlyArray<ProviderCheckLog>, PullRequestError>;
     /** Re-runs the failing checks, or only the named check. */
     readonly rerunChecks: (
@@ -4943,6 +4948,8 @@ const make = Effect.gen(function* () {
       host: project.host,
       checks: shown,
       tailLines: input.tailLines,
+      ...(input.startLine === undefined ? {} : { startLine: input.startLine }),
+      ...(input.lineCount === undefined ? {} : { lineCount: input.lineCount }),
     }).pipe(Effect.mapError(toPullRequestError("checkLogs")));
     return [
       ...logs,

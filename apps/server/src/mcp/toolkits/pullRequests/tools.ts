@@ -980,6 +980,29 @@ export const CheckLogsResult = Schema.Struct({
       url: Schema.NullOr(Schema.String),
       log: Schema.NullOr(Schema.String),
       truncated: Schema.Boolean,
+      truncationReason: Schema.optional(
+        Schema.NullOr(Schema.Literals(["tail_lines", "max_chars", "max_bytes"])),
+      ),
+      totalLines: Schema.optional(Schema.NullOr(Schema.Int)),
+      lineRange: Schema.optional(
+        Schema.NullOr(
+          Schema.Struct({
+            start: Schema.Int,
+            end: Schema.Int,
+          }),
+        ),
+      ),
+      failedSteps: Schema.optional(
+        Schema.Array(
+          Schema.Struct({
+            name: Schema.String,
+            number: Schema.Int,
+            conclusion: Schema.String,
+            log: Schema.NullOr(Schema.String),
+            truncated: Schema.Boolean,
+          }),
+        ),
+      ),
       detail: Schema.NullOr(Schema.String),
     }),
   ),
@@ -999,13 +1022,24 @@ export const RerunChecksResult = Schema.Struct({
 export type RerunChecksResult = typeof RerunChecksResult.Type;
 
 const CheckLogsTool = Tool.make("ci_logs", {
-  description: "Read the tail of a PR's failing check logs, or one named check's.",
+  description:
+    "Read logs for a PR's failing checks, or one named check. Returns failed-step output when available, plus the requested tail or line range. Accepted tailLines: 1 to 2000 (default 200).",
   parameters: Schema.Struct({
     ...ThreadPullRequestInput.fields,
     check: Schema.optional(TrimmedNonEmptyString),
     tailLines: Schema.optional(
       Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2000 })).annotate({
-        description: "Default: 200.",
+        description: "Lines from the end (1 to 2000). Default: 200.",
+      }),
+    ),
+    startLine: Schema.optional(
+      Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+        description: "Optional 1-indexed first line to read instead of the tail.",
+      }),
+    ),
+    lineCount: Schema.optional(
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2000 })).annotate({
+        description: "Lines to read from startLine (1 to 2000). Default: 200.",
       }),
     ),
   }),

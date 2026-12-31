@@ -7,7 +7,7 @@ import {
 import { normalizeHost } from "@t3tools/source-control-core/server/pullRequestUtils";
 import {
   PullRequestProviderError,
-  tailLogLines,
+  sliceLogLines,
   type ProviderChangeRequestDetail,
   type ProviderCheckLog,
   type ProviderCheckRerun,
@@ -754,16 +754,54 @@ export const make = Effect.gen(function* () {
             const steps = decodeLogSteps(head.headers["x-log-steps"] ?? "");
             const total =
               steps._tag === "Some" ? steps.value.reduce((sum, step) => sum + step.lines, 0) : 0;
-            const from = Math.max(1, total - input.tailLines + 1);
+            const requestedLines =
+              input.startLine !== undefined
+                ? (input.lineCount ?? input.tailLines)
+                : input.tailLines;
+            const from =
+              input.startLine !== undefined
+                ? input.startLine
+                : Math.max(1, total - input.tailLines + 1);
+            const to =
+              input.startLine !== undefined ? Math.min(total, from + requestedLines - 1) : total;
+            if (input.startLine !== undefined && total > 0 && from > total) {
+              return {
+                ...check,
+                log: "",
+                truncated: false,
+                truncationReason: null,
+                totalLines: total,
+                lineRange: null,
+                detail: null,
+              };
+            }
             const text =
               total <= 1
                 ? head.text
                 : yield* send("getCheckLogs", input, {
-                    path: `${logs}?from=${from}&to=${total}`,
+                    path: `${logs}?from=${from}&to=${to}`,
                     accept: "text/plain",
                   });
-            const tail = tailLogLines(text.replace(ANSI, ""), input.tailLines);
-            return { ...check, log: tail.log, truncated: tail.truncated || from > 1, detail: null };
+            const sliced = sliceLogLines(text.replace(ANSI, ""), { tailLines: requestedLines });
+            const outerTruncated = from > 1 || to < total;
+            const lineRange =
+              sliced.lineRange === null
+                ? null
+                : total > 0
+                  ? {
+                      start: from - 1 + sliced.lineRange.start,
+                      end: from - 1 + sliced.lineRange.end,
+                    }
+                  : sliced.lineRange;
+            return {
+              ...check,
+              log: sliced.log,
+              truncated: sliced.truncated || outerTruncated,
+              truncationReason: sliced.truncationReason ?? (outerTruncated ? "tail_lines" : null),
+              totalLines: total > 0 ? total : sliced.totalLines,
+              lineRange,
+              detail: null,
+            };
           }).pipe(
             // Sign-in and rate-limit failures fail the call; the rest are this check's.
             Effect.catchIf(

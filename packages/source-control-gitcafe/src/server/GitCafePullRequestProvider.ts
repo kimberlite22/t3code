@@ -14,8 +14,9 @@ import {
 } from "@t3tools/contracts";
 import {
   gitHubActionsJobId,
+  logReadFields,
   PullRequestProviderError,
-  tailLogLines,
+  sliceLogLines,
   type ProviderCheckLog,
   type ProviderCheckRerun,
   type ProviderRepositoryRef,
@@ -1198,11 +1199,10 @@ export const make = Effect.gen(function* () {
             CheckLog,
           ).pipe(
             Effect.map((log) => {
-              const tail = tailLogLines(log.content, input.tailLines);
+              const sliced = sliceLogLines(log.content, input);
               return {
                 ...check,
-                log: tail.log,
-                truncated: tail.truncated || log.truncated,
+                ...logReadFields(sliced, log.truncated),
                 detail: null,
               };
             }),

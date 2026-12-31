@@ -47,8 +47,10 @@ import {
   type BitbucketRawComment,
 } from "./bitbucketPullRequestJson.ts";
 import {
-  tailLogLines,
+  logReadFields,
+  sliceLogLines,
   type ProviderCheck,
+  type ProviderCheckFailedStep,
   type ProviderCheckLog,
   type ProviderCheckReference,
   type ProviderCheckRerun,
@@ -245,6 +247,8 @@ export class BitbucketPullRequestApi extends Context.Service<
       readonly repository: string;
       readonly checks: ReadonlyArray<ProviderCheckReference>;
       readonly tailLines: number;
+      readonly startLine?: number;
+      readonly lineCount?: number;
     }) => Effect.Effect<ReadonlyArray<ProviderCheckLog>, BitbucketPullRequestApiError>;
 
     /** Starts each check's pipeline again whole: Bitbucket documents no re-run of failed steps. */
@@ -710,7 +714,11 @@ export const make = Effect.gen(function* () {
   const pipelineLog = Effect.fn("BitbucketPullRequestApi.pipelineLog")(function* (
     path: string,
     run: PipelineRun | null,
-    tailLines: number,
+    options: {
+      readonly tailLines: number;
+      readonly startLine?: number;
+      readonly lineCount?: number;
+    },
   ) {
     if (run === null) return noLog(NOT_A_PIPELINE);
     const pipeline = yield* pipelineOf(path, run);
@@ -728,17 +736,26 @@ export const make = Effect.gen(function* () {
     );
     if (!Result.isSuccess(listed)) return noLog(listed.failure);
     const failed = listed.success.filter((step) => step.failed);
+    const budgetLines =
+      options.startLine === undefined
+        ? options.tailLines
+        : (options.lineCount ?? options.tailLines);
     // A check that is not failing has no failed step, so its last step stands for it. A failed
     // step is shown only while the tail has a line for it.
     const shown =
       failed.length > 0
-        ? failed.slice(0, Math.min(MAX_STEP_LOGS, tailLines))
+        ? failed.slice(0, Math.min(MAX_STEP_LOGS, budgetLines))
         : listed.success.filter((step) => step.ran).slice(-1);
     if (shown.length === 0) return noLog("No step of this pipeline has run.");
-    const lines = Math.floor(tailLines / shown.length);
+    const lines = Math.floor(options.tailLines / shown.length);
     const logs: Array<string> = [];
     const notes: Array<string> = [];
+    const failedSteps: Array<ProviderCheckFailedStep> = [];
     let truncated = false;
+    let byteTruncated = false;
+    let charTruncated = false;
+    let lineTruncated = false;
+    let totalLines = 0;
     for (const step of shown) {
       // A finished step's log is a redirect to storage; fetch drops the credential when it
       // leaves Bitbucket.
@@ -754,22 +771,69 @@ export const make = Effect.gen(function* () {
       );
       if (!Result.isSuccess(read) || read.success.body === "") {
         notes.push(`${step.name}: ${Result.isSuccess(read) ? NO_STEP_LOG : read.failure}`);
+        if (step.failed) {
+          failedSteps.push({
+            name: step.name,
+            number: listed.success.indexOf(step) + 1,
+            conclusion: "failure",
+            log: null,
+            truncated: false,
+          });
+        }
         continue;
       }
       // Bitbucket ends a finished step's log with a blank line, which would take a line of the tail.
-      const tail = tailLogLines(read.success.body.trimEnd(), lines);
-      logs.push(`Step: ${step.name}\n${tail.log}`);
+      const body = read.success.body.trimEnd();
+      const tail = sliceLogLines(body, { tailLines: lines });
+      logs.push(
+        options.startLine === undefined
+          ? `Step: ${step.name}\n${tail.log}`
+          : `Step: ${step.name}\n${body}`,
+      );
+      if (step.failed) {
+        failedSteps.push({
+          name: step.name,
+          number: listed.success.indexOf(step) + 1,
+          conclusion: "failure",
+          log: tail.log,
+          truncated: tail.truncated || read.success.truncated,
+        });
+      }
+      totalLines += tail.totalLines + 1;
       truncated ||= tail.truncated || read.success.truncated;
+      byteTruncated ||= read.success.truncated;
+      charTruncated ||= tail.truncationReason === "max_chars";
+      lineTruncated ||= tail.truncationReason === "tail_lines";
       if (read.success.truncated) {
         notes.push(`${step.name}: The log is too large; this is from its start.`);
       }
     }
     const unshown = failed.slice(shown.length).map((step) => step.name);
     if (unshown.length > 0) notes.push(`Failed steps not shown: ${unshown.join(", ")}.`);
+    const detail = notes.length === 0 ? null : notes.join(" ");
+    const failedField = failedSteps.length > 0 ? { failedSteps } : {};
+    if (logs.length === 0) {
+      return { log: null, truncated: false, ...failedField, detail };
+    }
+    const combined = logs.join("\n\n");
+    if (options.startLine !== undefined) {
+      const sliced = sliceLogLines(combined, options);
+      return { ...logReadFields(sliced, byteTruncated), ...failedField, detail };
+    }
     return {
-      log: logs.length === 0 ? null : logs.join("\n\n"),
+      log: combined,
       truncated,
-      detail: notes.length === 0 ? null : notes.join(" "),
+      truncationReason: byteTruncated
+        ? "max_bytes"
+        : charTruncated
+          ? "max_chars"
+          : lineTruncated
+            ? "tail_lines"
+            : null,
+      totalLines: byteTruncated ? null : totalLines,
+      lineRange: null,
+      ...failedField,
+      detail,
     };
   });
 
@@ -932,7 +996,7 @@ export const make = Effect.gen(function* () {
         Effect.forEach(
           input.checks,
           (check) =>
-            pipelineLog(path, pipelineRunOf(check, workspace, slug), input.tailLines).pipe(
+            pipelineLog(path, pipelineRunOf(check, workspace, slug), input).pipe(
               Effect.map((log) => ({ name: check.name, url: check.url, ...log })),
             ),
           { concurrency: 4 },
