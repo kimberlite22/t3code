@@ -5407,8 +5407,7 @@ const layerAgentReviewTest = Layer.mergeAll(
   layerTest,
   layerCheckpointStoreTest,
   ProviderRegistry.layerEmpty,
-  NodeCrypto.layer,
-);
+).pipe(Layer.provideMerge(NodeCrypto.layer));
 
 it.layer(layerAgentReviewTest)("AgentReviewService restart recovery", (it) => {
   const seedReviewed = Effect.fnUntraced(function* (
@@ -5806,7 +5805,7 @@ it.layer(layerAgentReviewTest)("AgentReviewService restart recovery", (it) => {
                         },
                       ],
                     });
-                  }),
+                  }).pipe(Effect.orDie),
             ),
           ),
       };
