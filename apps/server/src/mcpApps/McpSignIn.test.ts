@@ -30,6 +30,7 @@ import * as Stream from "effect/Stream";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
+import * as McpServerIconsTestkit from "../mcp/McpServerIcons.testkit.ts";
 import * as McpSignInNotices from "../mcp/McpSignInNotices.ts";
 import { agentTools } from "../mcp/resolveAgentTools.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
@@ -334,6 +335,7 @@ const withHarness = <A, E>(
     ),
   );
   const layerSignIn = Layer.fresh(McpSignIn.layer).pipe(
+    Layer.provide(McpServerIconsTestkit.layer),
     Layer.provide(
       Layer.mergeAll(
         McpProviderSessions.layer,
@@ -649,6 +651,7 @@ const withToolsHarness = <A, E, R = never>(
   );
   const layerSessions = McpProviderSessions.layer;
   const layerSignIn = Layer.fresh(McpSignIn.layer).pipe(
+    Layer.provide(McpServerIconsTestkit.layer),
     Layer.provide(
       Layer.mergeAll(
         layerSessions,

@@ -423,7 +423,7 @@ const readConfigFile = Effect.fn("AgentMcpServers.readConfigFile")(function* <
 const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const icons = yield* Effect.serviceOption(McpServerIcons.McpServerIcons);
+  const icons = yield* McpServerIcons.McpServerIcons;
   const serverSettings = yield* ServerSettingsService.ServerSettingsService;
   // The instances the registry runs, project-enabled ones included. Unreadable settings name
   // no Claude or Codex instance, so no file of theirs is offered.
@@ -459,7 +459,7 @@ export const layer = Layer.effect(AgentMcpServers, make);
 
 const listFrom = Effect.fn("AgentMcpServers.listFrom")(function* (
   fs: FileSystem.FileSystem,
-  icons: Option.Option<McpServerIcons.McpServerIcons["Service"]>,
+  icons: McpServerIcons.McpServerIcons["Service"],
   providerInstances: ProviderInstanceConfigMap,
 ) {
   const home = yield* HostProcess.HomeDirectory;
@@ -503,14 +503,13 @@ const listFrom = Effect.fn("AgentMcpServers.listFrom")(function* (
     }
   }
   const servers = [...merged.values()].map(({ server }) => server);
-  if (Option.isNone(icons)) return { servers };
   return {
     servers: yield* Effect.forEach(
       servers,
       (server) =>
         server.transport?.type !== "http"
           ? Effect.succeed(server)
-          : icons.value
+          : icons
               .iconFor(server.transport.url)
               .pipe(Effect.map((icon) => (icon === undefined ? server : { ...server, icon }))),
       { concurrency: 4 },

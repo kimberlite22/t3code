@@ -27,6 +27,7 @@ import * as NativeTelemetryClient from "../../../resourceTelemetry/NativeTelemet
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as Settings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as McpServerIconsTestkit from "../../McpServerIcons.testkit.ts";
 import * as McpSignInNotices from "../../McpSignInNotices.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { idleThreadProjection, liveThreadShell } from "../../McpToolAccess.testkit.ts";
@@ -135,6 +136,7 @@ const layerEnvironment = (
   const layerSignIn = Layer.merge(
     layerSecrets,
     Layer.fresh(McpSignIn.layer).pipe(
+      Layer.provide(McpServerIconsTestkit.layer),
       Layer.provide(McpSignInNotices.layer),
       Layer.provide(McpProviderSessions.layer),
       Layer.provide(layerSecrets),
