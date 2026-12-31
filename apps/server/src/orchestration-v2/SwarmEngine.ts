@@ -1155,11 +1155,7 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
           }),
         );
     }
-    const removedWorktrees: Array<{
-      readonly peer: string;
-      readonly worktreePath: string;
-      readonly sharedThreadIds: ReadonlyArray<ThreadId>;
-    }> = [];
+    const removalNotes: Array<string> = [];
     for (const { peer: p, row } of yield* members(id)) {
       if (p.workspaceMode !== "worktree" || row.worktree_removed) continue;
       const removed =
@@ -1170,7 +1166,16 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
               Effect.ignore({ log: "Debug", message: "Swarm branch cleanup skipped." }),
               Effect.as(undefined),
             );
-      if (removed) removedWorktrees.push({ peer: p.name, ...removed });
+      if (removed) {
+        const shared =
+          removed.sharedThreadIds.length > 0
+            ? `; also used by thread(s) ${removed.sharedThreadIds.join(", ")}`
+            : "";
+        const note = `Removed worktree ${removed.worktreePath} (peer ${p.name}${shared}).`;
+        removalNotes.push(note);
+        // Record each deletion immediately so a later failure never hides folders already gone.
+        yield* lock(id)(append(s, { author: who, kind: "system", text: note }));
+      }
       if (p.worktreePath)
         yield* update(p.name, (p) =>
           lock(id)(
@@ -1182,16 +1187,7 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
           ),
         );
     }
-    const removalNote =
-      removedWorktrees.length === 0
-        ? undefined
-        : removedWorktrees
-            .map((entry) =>
-              entry.sharedThreadIds.length > 0
-                ? `Removed worktree ${entry.worktreePath} (peer ${entry.peer}; also used by thread(s) ${entry.sharedThreadIds.join(", ")}).`
-                : `Removed worktree ${entry.worktreePath} (peer ${entry.peer}).`,
-            )
-            .join(" ");
+    const removalNote = removalNotes.length === 0 ? undefined : removalNotes.join(" ");
     // Before the swarm is marked settled, so a restart in between archives the rest on retry.
     for (const p of summary.peers)
       yield* host
@@ -1207,9 +1203,7 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
             yield* append(s, {
               author: who,
               kind: "system",
-              text:
-                `Settled. Tokens ${encode(summary.tokens)}\n${summary.peers.map((p) => p.name + " " + p.providerInstanceId + " " + encode({ tokens: p.tokens, accountQuota: p.quota })).join("\n")}` +
-                (removalNote ? `\n${removalNote}` : ""),
+              text: `Settled. Tokens ${encode(summary.tokens)}\n${summary.peers.map((p) => p.name + " " + p.providerInstanceId + " " + encode({ tokens: p.tokens, accountQuota: p.quota })).join("\n")}`,
             });
           }),
         )

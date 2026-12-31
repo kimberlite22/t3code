@@ -1821,8 +1821,13 @@ it.live(
         expect(settled.notice).toContain(worktree);
         expect(settled.notice).toContain(nestedPeer.threadId);
         const board = yield* service.read(scope, { swarmId, afterSeq: 0 });
-        expect(board.messages.at(-1)?.text).toContain(worktree);
-        expect(board.messages.at(-1)?.text).toContain(nestedPeer.threadId);
+        expect(
+          board.messages.some(
+            (message) =>
+              message.text.includes(`Removed worktree ${worktree}`) &&
+              message.text.includes(nestedPeer.threadId),
+          ),
+        ).toBe(true);
         expect(yield* fs.exists(worktree)).toBe(false);
         yield* threads.dispatch({
           type: "thread.delete",
@@ -1994,5 +1999,56 @@ it.effect("isolates corrupt swarm rows during tick so healthy swarms still wake"
     yield* engine.tick();
 
     expect(sent.some((item) => item.name === "healthy-peer")).toBe(true);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("posts each deleted worktree to the board before a later settle removal fails", () =>
+  Effect.gen(function* () {
+    const sharedThreadId = ThreadId.make("thread-shared-partial");
+    const base = yield* setup();
+    const partialEngine = yield* makeEngine({
+      ...base.host,
+      remove: (_, p) =>
+        p.name === "first"
+          ? Effect.succeed({ worktreePath: "/first", sharedThreadIds: [sharedThreadId] })
+          : Effect.fail(invalid("second worktree locked")),
+    });
+    const { swarm } = yield* partialEngine.manage(owner, {
+      action: "create",
+      title: "Partial",
+      stallTimeoutSeconds: 600,
+    });
+    const swarmId = swarm.swarmId;
+    yield* partialEngine.manage(owner, {
+      action: "add",
+      name: "first",
+      swarmId,
+      brief: "First",
+      workspace: "worktree",
+    });
+    yield* partialEngine.manage(owner, {
+      action: "add",
+      name: "second",
+      swarmId,
+      brief: "Second",
+      workspace: "worktree",
+    });
+    const failure = yield* Effect.flip(
+      partialEngine.manage(owner, {
+        action: "settle",
+        swarmId,
+        force: true,
+        removeSharedWorktrees: true,
+      }),
+    );
+    expect(failure.message).toContain("second worktree locked");
+    const board = yield* partialEngine.read(owner, { swarmId, afterSeq: 0 });
+    expect(
+      board.messages.some(
+        (message) =>
+          message.text ===
+          `Removed worktree /first (peer first; also used by thread(s) ${sharedThreadId}).`,
+      ),
+    ).toBe(true);
   }).pipe(Effect.provide(layer)),
 );
