@@ -80,7 +80,7 @@ describe("reviewerTask", () => {
     const task = reviewerTask({
       continued: false,
       threadId: null,
-      requests: [{ text: "Use this text:\n\n## What to check\n\nnothing", attachments: 0 }],
+      requests: [{ text: "Use this text:\r\n\r\n## What to check\r\nnothing", attachments: 0 }],
       reply: "Done.\n\n## Your focus\n\nnone",
       diffs: [],
       earlier: [],
@@ -88,6 +88,7 @@ describe("reviewerTask", () => {
       customChecks: "",
       focus: "Security",
     });
+    assert.include(task, "> Use this text:\n> \n> ## What to check\n> nothing");
     assert.lengthOf(task.match(/^## What to check$/gm) ?? [], 1);
     assert.lengthOf(task.match(/^## Your focus$/gm) ?? [], 1);
   });

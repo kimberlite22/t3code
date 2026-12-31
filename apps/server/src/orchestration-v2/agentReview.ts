@@ -236,7 +236,7 @@ const CUSTOM_CHECKS_NOTE =
   "The user set these for this thread in T3 Code. They count like a message from the user, and come before an earlier request that reads otherwise.";
 
 // The headings in someone's message would read as sections of the prompt.
-export const quoted = (text: string) => text.replace(/^/gm, "> ");
+export const quoted = (text: string) => text.replaceAll("\r\n", "\n").replace(/^/gm, "> ");
 
 /** The thread's own checks, for whoever checks the agent and for the agent itself. */
 export const customChecksSection = (checks: string, how = "") =>
