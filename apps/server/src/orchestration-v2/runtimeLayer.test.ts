@@ -89,6 +89,7 @@ import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { REVIEW_OUTPUT_SCHEMA, reviewFindingsMessageId } from "./agentReview.ts";
 import * as AgentReviewService from "./AgentReviewService.ts";
+import { projectDomainEventForWire, projectThreadProjectionForWire } from "./WireProjection.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { ROLLBACK_FAILED_MESSAGE } from "./CheckpointRollbackService.ts";
@@ -5417,13 +5418,17 @@ it.layer(layerAgentReviewTest)("AgentReviewService restart recovery", (it) => {
     readonly eventSink: EventSink.EventSinkV2Shape;
     readonly threadId: ThreadId;
     readonly parentRunId: RunId;
-    readonly verdict: "changes_requested" | "approved";
+    readonly subagentId?: NodeId;
+    readonly verdict?: "changes_requested" | "approved";
     readonly result: string;
     readonly occurredAt: DateTime.Utc;
     readonly eventPrefix: string;
   }) {
     const projection = yield* input.orchestrator.getThreadProjection(input.threadId);
-    const task = projection.subagents[0]!;
+    const task =
+      input.subagentId === undefined
+        ? projection.subagents[0]!
+        : projection.subagents.find((candidate) => candidate.id === input.subagentId)!;
     const node = projection.nodes.find((candidate) => candidate.id === task.id);
     const item = projection.turnItems.find(
       (candidate): candidate is Extract<OrchestrationV2TurnItem, { readonly type: "subagent" }> =>
@@ -5447,7 +5452,9 @@ it.layer(layerAgentReviewTest)("AgentReviewService restart recovery", (it) => {
             result: input.result,
             completedAt: input.occurredAt,
             updatedAt: input.occurredAt,
-            review: { ...task.review!, verdict: input.verdict },
+            ...(input.verdict === undefined
+              ? {}
+              : { review: { ...task.review!, verdict: input.verdict } }),
           },
         },
         {
@@ -5933,6 +5940,21 @@ it.layer(layerAgentReviewTest)("AgentReviewService restart recovery", (it) => {
         const requestId = afterFirstReq.agentReviewRequestId;
         assert.isString(requestId);
         assert.isUndefined(afterFirstReq.agentReview);
+        const wireProjection = projectThreadProjectionForWire(
+          yield* orchestrator.getThreadProjection(requested.threadId),
+        );
+        assert.isFalse("agentReviewRequestId" in wireProjection.thread);
+        const wireEvent = projectDomainEventForWire({
+          id: EventId.make(`${requested.threadId}:wire-tags`),
+          type: "thread.tags-updated",
+          threadId: requested.threadId,
+          occurredAt: yield* DateTime.now,
+          payload: afterFirstReq,
+        });
+        assert.equal(wireEvent.type, "thread.tags-updated");
+        assert.isFalse(
+          wireEvent.type === "thread.tags-updated" && "agentReviewRequestId" in wireEvent.payload,
+        );
         const secondResult = yield* AgentReviewService.AgentReviewService.pipe(
           Effect.flatMap((reviews) => reviews.request({ threadId: requested.threadId })),
           Effect.provide(AgentReviewService.layer),
@@ -5945,13 +5967,17 @@ it.layer(layerAgentReviewTest)("AgentReviewService restart recovery", (it) => {
         const disabledRequestId = "one-off-disabled-req-1";
         yield* orchestrator.dispatch({
           type: "thread.agent-review.request.set",
-          commandId: CommandId.make(`server:agent-review:request:set:${disabledRequestId}`),
+          commandId: CommandId.make(
+            `server:agent-review:request:set:${disabled.threadId}:${disabledRequestId}`,
+          ),
           threadId: disabled.threadId,
           requestId: disabledRequestId,
         });
         yield* orchestrator.dispatch({
           type: "thread.agent-review.request.set",
-          commandId: CommandId.make(`server:agent-review:request:set:${crashCleared.roundId}`),
+          commandId: CommandId.make(
+            `server:agent-review:request:set:${crashCleared.threadId}:${crashCleared.roundId}`,
+          ),
           threadId: crashCleared.threadId,
           requestId: crashCleared.roundId,
         });
@@ -6044,6 +6070,315 @@ it.layer(layerAgentReviewTest)("AgentReviewService restart recovery", (it) => {
         assert.isFalse(listedAfter.includes(crashCleared.threadId));
         assert.isFalse(listedAfter.includes(unrequested.threadId));
         assert.isTrue(listedAfter.includes(disabled.threadId));
+        assert.isTrue(
+          yield* realThreads.hasReceipt(
+            CommandId.make(`server:agent-review:request:set:${requested.threadId}:${requestId}`),
+          ),
+        );
+        assert.isTrue(
+          yield* realThreads.hasReceipt(
+            CommandId.make(`server:agent-review:request:clear:${requested.threadId}:${requestId}`),
+          ),
+        );
+        assert.isTrue(
+          yield* realThreads.hasReceipt(
+            CommandId.make(`server:agent-review:${requested.threadId}:${requestId}:reviewer-1`),
+          ),
+        );
+      }),
+  );
+
+  it.effect(
+    "isolates pending review requests from forks, children, and reviewers, and clears spent ids",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const realThreads = yield* ThreadManagementService.ThreadManagementService;
+        const completeRun = Effect.fnUntraced(function* (
+          threadId: ThreadId,
+          run: OrchestrationV2Run,
+          eventId: string,
+        ) {
+          const at = yield* DateTime.now;
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(eventId),
+                type: "run.updated",
+                threadId,
+                runId: run.id,
+                occurredAt: at,
+                payload: { ...run, status: "completed", startedAt: at, completedAt: at },
+              },
+            ],
+          });
+        });
+        const runWith = Effect.fnUntraced(function* (
+          orderedIds: ReadonlyArray<ThreadId>,
+          isDone: (
+            command: Parameters<
+              ThreadManagementService.ThreadManagementServiceShape["dispatch"]
+            >[0],
+          ) => boolean,
+        ) {
+          const done = yield* Deferred.make<void>();
+          const wrappedProjections: ProjectionStore.ProjectionStoreV2Shape = {
+            ...projections,
+            listPendingReviewCoordinationThreadIds: (at) =>
+              projections.listPendingReviewCoordinationThreadIds(at).pipe(
+                Effect.map(({ snapshotSequence }) => ({
+                  threadIds: orderedIds,
+                  snapshotSequence,
+                })),
+              ),
+          };
+          const wrappedThreads = ThreadManagementService.ThreadManagementService.of({
+            ...realThreads,
+            dispatch: (command) =>
+              realThreads.dispatch(command).pipe(
+                Effect.tap(() =>
+                  isDone(command) ? Deferred.succeed(done, undefined) : Effect.void,
+                ),
+              ),
+          });
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const reviews = yield* AgentReviewService.AgentReviewService;
+              yield* reviews.start();
+              yield* Deferred.await(done);
+            }).pipe(
+              Effect.provide(AgentReviewService.layer),
+              Effect.provideService(ProjectionStore.ProjectionStoreV2, wrappedProjections),
+              Effect.provideService(
+                ThreadManagementService.ThreadManagementService,
+                wrappedThreads,
+              ),
+            ),
+          );
+        });
+
+        const parent = yield* seedReviewed("iso-parent", { autoReviewer: true });
+        const secondMsgId = MessageId.make(`${parent.threadId}:message:2`);
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${parent.threadId}:message:2`),
+          threadId: parent.threadId,
+          messageId: secondMsgId,
+          text: "Do follow-up work",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "queue_after_active" },
+        });
+        const queued = yield* AgentReviewService.AgentReviewService.pipe(
+          Effect.flatMap((reviews) => reviews.request({ threadId: parent.threadId })),
+          Effect.provide(AgentReviewService.layer),
+        );
+        assert.deepEqual(queued, { reviewers: 1, startsWhenIdle: true });
+        const requestId = (yield* projections.getThread(parent.threadId)).agentReviewRequestId!;
+        assert.isString(requestId);
+
+        const forkThreadId = ThreadId.make(`${parent.threadId}:fork`);
+        yield* orchestrator.dispatch({
+          type: "thread.fork",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${parent.threadId}:fork`),
+          sourceThreadId: parent.threadId,
+          targetThreadId: forkThreadId,
+          sourcePoint: { type: "run", runId: parent.parentRun.id },
+        });
+        assert.isUndefined((yield* projections.getThread(forkThreadId)).agentReviewRequestId);
+        const forkMsgId = MessageId.make(`${forkThreadId}:message:1`);
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${forkThreadId}:message:1`),
+          threadId: forkThreadId,
+          messageId: forkMsgId,
+          text: "Fork work",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "start_immediately" },
+        });
+        const forkRun = (yield* orchestrator.getThreadProjection(forkThreadId)).runs.find(
+          (run) => run.userMessageId === forkMsgId,
+        )!;
+        yield* completeRun(forkThreadId, forkRun, `${forkThreadId}:run:completed`);
+
+        const secondRun = (yield* orchestrator.getThreadProjection(parent.threadId)).runs.find(
+          (run) => run.userMessageId === secondMsgId,
+        )!;
+        yield* orchestrator.dispatch({
+          type: "delegated_task.request",
+          createdBy: "agent",
+          creationSource: "mcp",
+          commandId: CommandId.make(`${parent.threadId}:child-task`),
+          parentThreadId: parent.threadId,
+          parentRunId: secondRun.id,
+          parentNodeId: secondRun.rootNodeId!,
+          task: "Do child work",
+          title: "Child task",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+        const delegatedTask = (yield* orchestrator.getThreadProjection(parent.threadId))
+          .subagents[0]!;
+        const childThreadId = delegatedTask.childThreadId!;
+        assert.isUndefined((yield* projections.getThread(childThreadId)).agentReviewRequestId);
+        const childRun = (yield* orchestrator.getThreadProjection(childThreadId)).runs[0]!;
+        yield* completeRun(childThreadId, childRun, `${childThreadId}:run:completed`);
+        yield* completeReviewTask({
+          orchestrator,
+          eventSink,
+          threadId: parent.threadId,
+          parentRunId: secondRun.id,
+          subagentId: delegatedTask.id,
+          result: "Child finished.",
+          occurredAt: yield* DateTime.now,
+          eventPrefix: `${parent.threadId}:child-task:done`,
+        });
+        const listedBefore = (
+          yield* projections.listPendingReviewCoordinationThreadIds(yield* DateTime.now)
+        ).threadIds;
+        assert.isFalse(listedBefore.includes(forkThreadId));
+        assert.isFalse(listedBefore.includes(childThreadId));
+
+        yield* completeRun(parent.threadId, secondRun, `${parent.threadId}:run2:completed`);
+        yield* runWith(
+          [forkThreadId, childThreadId, parent.threadId],
+          (command) =>
+            command.type === "thread.agent-review.request.set" &&
+            command.threadId === parent.threadId &&
+            command.requestId === null,
+        );
+        assert.lengthOf((yield* orchestrator.getThreadProjection(forkThreadId)).subagents, 0);
+        assert.lengthOf((yield* orchestrator.getThreadProjection(childThreadId)).subagents, 0);
+        const parentAfterStart = yield* orchestrator.getThreadProjection(parent.threadId);
+        assert.isUndefined(parentAfterStart.thread.agentReviewRequestId);
+        const reviewTask = parentAfterStart.subagents.find((task) => task.review !== undefined)!;
+        assert.equal(reviewTask.review?.roundId, requestId);
+        const reviewerThreadId = reviewTask.childThreadId!;
+        assert.isUndefined((yield* projections.getThread(reviewerThreadId)).agentReviewRequestId);
+
+        const reviewerRun = (yield* orchestrator.getThreadProjection(reviewerThreadId)).runs[0]!;
+        yield* completeRun(reviewerThreadId, reviewerRun, `${reviewerThreadId}:run:completed`);
+        yield* completeReviewTask({
+          orchestrator,
+          eventSink,
+          threadId: parent.threadId,
+          parentRunId: secondRun.id,
+          subagentId: reviewTask.id,
+          verdict: "changes_requested",
+          result: "Reviewer found an issue.",
+          occurredAt: yield* DateTime.now,
+          eventPrefix: `${parent.threadId}:review:done`,
+        });
+        yield* runWith(
+          [reviewerThreadId, parent.threadId],
+          (command) =>
+            command.type === "message.dispatch" && command.threadId === parent.threadId,
+        );
+        const parentAfterHandOn = yield* orchestrator.getThreadProjection(parent.threadId);
+        assert.lengthOf(
+          parentAfterHandOn.messages.filter((msg) => msg.id === reviewFindingsMessageId(requestId)),
+          1,
+        );
+        assert.isUndefined(parentAfterHandOn.thread.agentReviewRequestId);
+        assert.isUndefined((yield* projections.getThread(reviewerThreadId)).agentReviewRequestId);
+
+        const spentIdle = yield* seedReviewed("iso-spent-idle", { autoReviewer: true });
+        yield* orchestrator.dispatch({
+          type: "agent-review.request",
+          commandId: CommandId.make(
+            `server:agent-review:${spentIdle.threadId}:${spentIdle.roundId}:reviewer-1`,
+          ),
+          parentThreadId: spentIdle.threadId,
+          parentRunId: spentIdle.parentRun.id,
+          parentNodeId: spentIdle.parentRun.rootNodeId!,
+          task: "Review the diff",
+          title: "Review 1",
+          modelSelection,
+          review: {
+            roundId: spentIdle.roundId,
+            reviewerId: "reviewer-1",
+            fromRunId: spentIdle.parentRun.id,
+            runId: spentIdle.parentRun.id,
+            round: 1,
+            maxRounds: null,
+            requested: true,
+          },
+          outputSchema: REVIEW_OUTPUT_SCHEMA,
+          createdBy: "agent",
+          creationSource: "server",
+        });
+        yield* completeReviewTask({
+          orchestrator,
+          eventSink,
+          threadId: spentIdle.threadId,
+          parentRunId: spentIdle.parentRun.id,
+          verdict: "approved",
+          result: "Looks good.",
+          occurredAt: yield* DateTime.now,
+          eventPrefix: `${spentIdle.threadId}:review:done`,
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.agent-review.request.set",
+          commandId: CommandId.make(
+            `server:agent-review:request:set:${spentIdle.threadId}:${spentIdle.roundId}`,
+          ),
+          threadId: spentIdle.threadId,
+          requestId: spentIdle.roundId,
+        });
+        const rerun = yield* AgentReviewService.AgentReviewService.pipe(
+          Effect.flatMap((reviews) => reviews.request({ threadId: spentIdle.threadId })),
+          Effect.provide(AgentReviewService.layer),
+        );
+        assert.deepEqual(rerun, { reviewers: 1, startsWhenIdle: false });
+        const spentIdleAfter = yield* orchestrator.getThreadProjection(spentIdle.threadId);
+        assert.lengthOf(spentIdleAfter.subagents, 2);
+        assert.isTrue(
+          spentIdleAfter.subagents.some((task) => task.review?.roundId !== spentIdle.roundId),
+        );
+        assert.isUndefined(spentIdleAfter.thread.agentReviewRequestId);
+
+        const spentBusy = yield* seedReviewed("iso-spent-busy", {
+          autoReviewer: true,
+          verdict: "approved",
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.agent-review.request.set",
+          commandId: CommandId.make(
+            `server:agent-review:request:set:${spentBusy.threadId}:${spentBusy.roundId}`,
+          ),
+          threadId: spentBusy.threadId,
+          requestId: spentBusy.roundId,
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${spentBusy.threadId}:message:2`),
+          threadId: spentBusy.threadId,
+          messageId: MessageId.make(`${spentBusy.threadId}:message:2`),
+          text: "Keep working",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "queue_after_active" },
+        });
+        const requeued = yield* AgentReviewService.AgentReviewService.pipe(
+          Effect.flatMap((reviews) => reviews.request({ threadId: spentBusy.threadId })),
+          Effect.provide(AgentReviewService.layer),
+        );
+        assert.deepEqual(requeued, { reviewers: 1, startsWhenIdle: true });
+        const spentBusyId = (yield* projections.getThread(spentBusy.threadId)).agentReviewRequestId;
+        assert.isString(spentBusyId);
+        assert.notEqual(spentBusyId, spentBusy.roundId);
       }),
   );
 });

@@ -115,12 +115,25 @@ const make = Effect.gen(function* () {
       type: "thread.agent-review.request.set",
       commandId: CommandId.make(
         requestId === null
-          ? `server:agent-review:request:clear:${clearedId ?? threadId}`
-          : `server:agent-review:request:set:${requestId}`,
+          ? `server:agent-review:request:clear:${threadId}:${clearedId ?? "none"}`
+          : `server:agent-review:request:set:${threadId}:${requestId}`,
       ),
       threadId,
       requestId,
     });
+
+  const pendingRequestId = Effect.fnUntraced(function* (
+    thread: OrchestrationV2AppThread,
+    previous: ReadonlyArray<ReviewerTask>,
+  ) {
+    const requestId = thread.agentReviewRequestId;
+    if (requestId === undefined) return undefined;
+    if (previous.some((task) => task.review.roundId === requestId)) {
+      yield* setPendingRequest(thread.id, null, requestId);
+      return undefined;
+    }
+    return requestId;
+  });
 
   const configuration = Effect.fn("AgentReviewService.configuration")(function* (
     thread: OrchestrationV2AppThread,
@@ -385,7 +398,10 @@ const make = Effect.gen(function* () {
           },
           outputSchema: REVIEW_OUTPUT_SCHEMA,
         });
-        const commandId = `server:agent-review:${roundId}:${reviewer.id}`;
+        const roundKey = roundId.startsWith(`${thread.id}:`)
+          ? roundId
+          : `${thread.id}:${roundId}`;
+        const commandId = `server:agent-review:${roundKey}:${reviewer.id}`;
         const continued =
           own?.childThreadId == null
             ? false
@@ -474,21 +490,16 @@ const make = Effect.gen(function* () {
   /** Runs under the thread's lock. The reviewers it asked, or null when no round was due. */
   const advance = Effect.fn("AgentReviewService.advance")(function* (threadId: ThreadId) {
     const thread = yield* projections.getThread(threadId);
-    let requestedId = thread.agentReviewRequestId;
     if (!reviewable(thread)) {
-      if (requestedId !== undefined) yield* setPendingRequest(threadId, null, requestedId);
+      if (thread.agentReviewRequestId !== undefined) {
+        yield* setPendingRequest(threadId, null, thread.agentReviewRequestId);
+      }
       held.delete(threadId);
       return null;
     }
     const { review, automatic, usable } = yield* configuration(thread);
     const previous = yield* reviewers(threadId);
-    if (
-      requestedId !== undefined &&
-      previous.some((task) => task.review.roundId === requestedId)
-    ) {
-      yield* setPendingRequest(threadId, null, requestedId);
-      requestedId = undefined;
-    }
+    const requestedId = yield* pendingRequestId(thread, previous);
     if (!automatic && previous.length === 0 && requestedId === undefined) return null;
     const outcome = reviewOutcome(previous, review.approval);
     if (previous.length > 0 && outcome === "running") return null;
@@ -715,12 +726,13 @@ const make = Effect.gen(function* () {
       const { review, usable } = yield* configuration(thread);
       if (usable.length === 0) return yield* refuse("no-reviewers");
       const previous = yield* reviewers(threadId);
+      const pendingId = yield* pendingRequestId(thread, previous);
       if (previous.length > 0 && reviewOutcome(previous, review.approval) === "running") {
         return yield* refuse("already-running");
       }
       const { busy, runs } = yield* startedRuns(threadId);
       if (busy || (yield* awaitsBackgroundWork(threadId))) {
-        if (thread.agentReviewRequestId === undefined) {
+        if (pendingId === undefined) {
           yield* setPendingRequest(threadId, yield* random.uuidV4());
         }
         if (!busy) held.add(threadId);
@@ -737,7 +749,6 @@ const make = Effect.gen(function* () {
         settings: review,
       });
       if (span === null) return yield* refuse("nothing-to-review");
-      const pendingId = thread.agentReviewRequestId;
       const results = yield* startRound({
         thread,
         span,

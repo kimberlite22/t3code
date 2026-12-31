@@ -220,6 +220,7 @@ it.effect("does not carry the source's rollback, limit recovery, move or title j
     const sourceThread: OrchestrationV2AppThread = {
       ...makeSourceThread(),
       rollbackRequestId: CommandId.make("command:source-rollback"),
+      agentReviewRequestId: "source-review-request",
       rollbackFailure: {
         requestId: CommandId.make("command:source-rollback-failed"),
         message: "Rollback failed",
@@ -248,6 +249,7 @@ it.effect("does not carry the source's rollback, limit recovery, move or title j
 
     const sourceOnlyFields = [
       "rollbackRequestId",
+      "agentReviewRequestId",
       "rollbackFailure",
       "rollbackUnrestored",
       "limitRecovery",

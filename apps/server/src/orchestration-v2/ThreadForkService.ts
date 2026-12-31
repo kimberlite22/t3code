@@ -112,8 +112,9 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         startedByAgent: _startedByAgent,
         handoff: _handoff,
         movedSubagentBranches: _movedSubagentBranches,
-        // The source's rewind is not the fork's to wait on.
+        // The source's rewind and queued one-off review request stay with the source thread.
         rollbackRequestId: _rollbackRequestId,
+        agentReviewRequestId: _agentReviewRequestId,
         // Attention alerts stay with the source thread.
         attention: _attention,
         // A side chat or a hidden fork joins no group, and no fork does while Thread groups is off.
