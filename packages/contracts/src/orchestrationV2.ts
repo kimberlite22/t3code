@@ -701,7 +701,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   agentReviewRequestOnce: Schema.optional(AgentReviewSetup),
   /**
    * An agent in a hidden thread started this one, though it reads as the user's own. Project
-   * commands keep an agent's limits. Clients and agents are never shown it.
+   * commands keep an agent's limits. No client displays it, and agents' tools leave it out.
    */
   startedByAgent: Schema.optional(Schema.Literal(true)),
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
