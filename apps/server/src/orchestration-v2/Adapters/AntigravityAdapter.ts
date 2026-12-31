@@ -197,6 +197,11 @@ export function makeAntigravityAcpAdapterFlavor(
     ...extraRoots,
     options.host.paths.attachmentsDir,
   ];
+  // agy writes "stopped due to server restart" whenever a new agy process resumes a conversation.
+  const ANTIGRAVITY_RESTART_NOTICE_NOTE =
+    'A "[Notice] ... stopped due to server restart" message means the Antigravity helper ' +
+    "process (agy) started fresh; it does not by itself mean the T3 Code server restarted.";
+
   const makeRuntime = Effect.fn("AntigravityAdapter.makeRuntime")(
     function* (input: AcpAdapterRuntimeInput) {
       const scope = yield* Scope.fork(yield* Effect.scope);
@@ -218,7 +223,10 @@ export function makeAntigravityAcpAdapterFlavor(
             ...input,
             ...(profileMcpLogFile === undefined ? {} : { profileMcpLogFile }),
             clientFileReads: true,
-            sessionSystemPromptAppend: PULL_REQUEST_LINKING_INSTRUCTIONS,
+            sessionSystemPromptAppend: [
+              PULL_REQUEST_LINKING_INSTRUCTIONS,
+              ANTIGRAVITY_RESTART_NOTICE_NOTE,
+            ].join("\n\n"),
             eagerMcpServers: ["t3-code"],
           }),
         )
