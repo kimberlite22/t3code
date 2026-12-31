@@ -207,6 +207,7 @@ const make = Effect.gen(function* () {
     return (pick(current) - pick(baseline)) / hours;
   };
   const publishStatus = Effect.gen(function* () {
+    if (!doctorTargetsThisDatabase) return;
     const { databaseBytes, reclaimableBytes, incrementalVacuum } = yield* readPages;
     const nowMs = yield* Clock.currentTimeMillis;
     if (
