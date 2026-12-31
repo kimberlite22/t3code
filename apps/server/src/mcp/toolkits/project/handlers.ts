@@ -909,6 +909,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             runtimeMode: offeredMode,
             interactionMode,
             linkOrigin,
+            ...(scope.client?.sourceHidden === true ? { hiddenFromAgents: true } : {}),
             ...(workspace === undefined ? {} : { workspace }),
           })
           .pipe(
