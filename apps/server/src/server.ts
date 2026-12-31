@@ -729,7 +729,7 @@ const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
   ),
 );
 
-const layerOrchestrationApplication = Layer.mergeAll(
+export const layerOrchestrationApplication = Layer.mergeAll(
   CheckpointDiffQuery.layer,
   NativeChildWorkQuery.layer,
   AgentReviewService.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
