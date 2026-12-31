@@ -41,8 +41,8 @@ const reclaimPermissionsAtom = environmentAtomList(
 
 const formatGiB = (bytes: number) => `${formatFixed(bytes / 1024 ** 3, 1)} GiB`;
 
-/** Shows how much space the database and provider transcripts use and how fast they grow. */
-export function StorageUsageNotice({
+/** Shows how much space the database and provider transcripts use, and offers to reclaim freed database space. */
+export function DatabaseStorageNotice({
   environments,
 }: {
   environments: ReadonlyArray<{ readonly environmentId: EnvironmentId; readonly label: string }>;
@@ -52,8 +52,23 @@ export function StorageUsageNotice({
   const statuses = useAtomValue(
     serverEnvironment.databaseStorageStatuses(JSON.stringify(environmentIds)),
   );
-  if (statuses.length === 0) return null;
-  const labels = new Map(
+  const recommendations = useAtomValue(
+    serverEnvironment.databaseCompactionRecommendations(JSON.stringify(environmentIds)),
+  );
+  const permissions = useAtomValue(reclaimPermissionsAtom(environmentIdsKey(environmentIds)));
+  const [dismissed, setDismissed] = useLocalStorage(
+    "database-storage-notice-dismissed",
+    [],
+    DismissedEnvironmentIds,
+  );
+  const { copyToClipboard } = useCopyToClipboard({
+    target: {
+      target: "command",
+      unavailableMessage: msg("Clipboard API is unavailable while copying command."),
+      failureMessage: msg("Failed to copy command to the clipboard."),
+    },
+  });
+  const environmentLabels = new Map(
     environments.map((environment) => [environment.environmentId, environment.label]),
   );
   const growth = (bytesPerHour: number | null | undefined) => {
@@ -65,8 +80,8 @@ export function StorageUsageNotice({
         ? gt`Shrinking by ${{ amount }} per hour`
         : gt`Not growing`;
   };
-  const rows = statuses.flatMap(({ environmentId, status }) => {
-    const label = labels.get(environmentId) ?? environmentId;
+  const sizeRows = statuses.flatMap(({ environmentId, status }) => {
+    const label = environmentLabels.get(environmentId) ?? environmentId;
     return [
       ...(status.stateDatabaseFileBytes === undefined
         ? []
@@ -88,99 +103,69 @@ export function StorageUsageNotice({
           ]),
     ];
   });
-  if (rows.length === 0) return null;
-  return (
-    <SettingsSection id="storage-usage" title={gt`Storage usage`}>
-      {rows}
-    </SettingsSection>
-  );
-}
-
-/** Offers to reclaim the space on every machine whose database still holds at least 1 GiB of freed pages. */
-export function DatabaseStorageNotice({
-  environments,
-}: {
-  environments: ReadonlyArray<{ readonly environmentId: EnvironmentId; readonly label: string }>;
-}) {
-  const gt = useGT();
-  const environmentIds = environments.map((environment) => environment.environmentId);
-  const recommendations = useAtomValue(
-    serverEnvironment.databaseCompactionRecommendations(JSON.stringify(environmentIds)),
-  );
-  const permissions = useAtomValue(reclaimPermissionsAtom(environmentIdsKey(environmentIds)));
-  const [dismissed, setDismissed] = useLocalStorage(
-    "database-storage-notice-dismissed",
-    [],
-    DismissedEnvironmentIds,
-  );
-  const { copyToClipboard } = useCopyToClipboard({
-    target: {
-      target: "command",
-      unavailableMessage: msg("Clipboard API is unavailable while copying command."),
-      failureMessage: msg("Failed to copy command to the clipboard."),
-    },
-  });
   const visible = recommendations
     .filter((recommendation) => !dismissed.includes(recommendation.environmentId))
     .map((recommendation) => ({
       ...recommendation,
-      label:
-        environments.find(
-          (environment) => environment.environmentId === recommendation.environmentId,
-        )?.label ?? recommendation.environmentId,
+      label: environmentLabels.get(recommendation.environmentId) ?? recommendation.environmentId,
       reclaimable:
         recommendation.status.canReclaim === true &&
         permissions[environmentIds.indexOf(recommendation.environmentId)] === true,
     }));
-  if (visible.length === 0) return null;
+  if (sizeRows.length === 0 && visible.length === 0) return null;
   return (
     <SettingsSection id="storage-database" title={gt`Database`}>
-      <SettingsRow
-        title={gt`Reclaim freed database space`}
-        description={
-          visible.every((recommendation) => recommendation.reclaimable)
-            ? gt`These databases still hold space freed by history cleanup.`
-            : gt`These databases still hold space freed by history cleanup. Run the command on each machine to reclaim it. It restarts the background service. Quit the desktop app first if it hosts the environment.`
-        }
-      />
-      {visible.map(({ environmentId, status, label, reclaimable }) => {
-        const dismiss = (
-          <Button
-            variant="ghost"
-            size="xs"
-            onClick={() => setDismissed((current) => [...current, environmentId])}
-          >
-            <T>Dismiss</T>
-          </Button>
-        );
-        return reclaimable ? (
-          <ReclaimRow
-            key={environmentId}
-            environmentId={environmentId}
-            label={label}
-            status={status}
-            dismiss={dismiss}
-          />
-        ) : (
+      {sizeRows}
+      {visible.length === 0 ? null : (
+        <>
           <SettingsRow
-            key={environmentId}
-            title={gt`${{ amount: formatGiB(status.reclaimableBytes) }} on ${{ environment: label }}`}
-            description={<code className="select-text break-all">{status.compactCommand}</code>}
-            control={
-              <div className="flex flex-wrap items-center gap-1.5">
-                <Button
-                  variant="outline"
-                  size="xs"
-                  onClick={() => copyToClipboard(status.compactCommand, undefined)}
-                >
-                  <T>Copy command</T>
-                </Button>
-                {dismiss}
-              </div>
+            title={gt`Reclaim freed database space`}
+            description={
+              visible.every((recommendation) => recommendation.reclaimable)
+                ? gt`These databases still hold space freed by history cleanup.`
+                : gt`These databases still hold space freed by history cleanup. Run the command on each machine to reclaim it. It restarts the background service. Quit the desktop app first if it hosts the environment.`
             }
           />
-        );
-      })}
+          {visible.map(({ environmentId, status, label, reclaimable }) => {
+            const dismiss = (
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => setDismissed((current) => [...current, environmentId])}
+              >
+                <T>Dismiss</T>
+              </Button>
+            );
+            return reclaimable ? (
+              <ReclaimRow
+                key={environmentId}
+                environmentId={environmentId}
+                label={label}
+                status={status}
+                dismiss={dismiss}
+              />
+            ) : (
+              <SettingsRow
+                key={environmentId}
+                title={gt`${{ amount: formatGiB(status.reclaimableBytes) }} on ${{ environment: label }}`}
+                description={<code className="select-text break-all">{status.compactCommand}</code>}
+                control={
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      onClick={() => copyToClipboard(status.compactCommand, undefined)}
+                    >
+                      <T>Copy command</T>
+                    </Button>
+                    {dismiss}
+                  </div>
+                }
+              />
+            );
+          })}
+        </>
+      )}
     </SettingsSection>
   );
 }

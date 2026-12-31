@@ -36,7 +36,7 @@ import {
   NumberFieldInput,
 } from "../ui/number-field";
 import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
-import { DatabaseStorageNotice, StorageUsageNotice } from "./DatabaseStorageNotice";
+import { DatabaseStorageNotice } from "./DatabaseStorageNotice";
 import { AdvancedSettings } from "./AdvancedSettings";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { SettingsScopeNotice } from "./SettingsScopeNotice";
@@ -927,14 +927,13 @@ export function StorageCleanupSections() {
   if (scope.kind === "project" || scope.kind === "checkout") return null;
   const update = (patch: Partial<StorageCleanupSettings>, options: SaveOptions) =>
     updateSettings({ storageCleanup: patch }, options);
-  const databaseEnvironments = connectedEnvironments.filter(
-    (environment) => environment.serverConfig?.environment.capabilities.databaseStorage === true,
-  );
   const databaseStorageNotice = (
-    <>
-      <StorageUsageNotice environments={databaseEnvironments} />
-      <DatabaseStorageNotice environments={databaseEnvironments} />
-    </>
+    <DatabaseStorageNotice
+      environments={connectedEnvironments.filter(
+        (environment) =>
+          environment.serverConfig?.environment.capabilities.databaseStorage === true,
+      )}
+    />
   );
   if (!supportsStorageCleanup(connectedEnvironments)) {
     return (

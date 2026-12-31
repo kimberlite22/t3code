@@ -16016,7 +16016,6 @@
   "91b24346594e492d": ["State database on ", ["environment"]],
   "bf232deb73944b2e": [["size"], ". ", ["growth"], "."],
   "02ec24f50aeb6579": ["Providers folder on ", ["environment"]],
-  "340483ff47bb523c": "Storage usage",
   "eb7bc66b7b9b37bf": "데이터베이스",
   "42753134eeeb6c33": "확보된 데이터베이스 공간 회수",
   "28a7fc63df8afd24": "이 데이터베이스에는 기록 정리로 확보된 공간이 아직 남아 있습니다.",
