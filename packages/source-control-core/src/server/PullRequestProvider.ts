@@ -336,12 +336,15 @@ export function sliceLogLines(text: string, options: LogSliceOptions): LogSliceR
       const splitsPair = /[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(
         slice.slice(LOG_TAIL_MAX_CHARS - 1, LOG_TAIL_MAX_CHARS + 1),
       );
+      const log = slice.slice(0, splitsPair ? LOG_TAIL_MAX_CHARS - 1 : LOG_TAIL_MAX_CHARS);
+      const counted = log.endsWith("\n") ? log.slice(0, -1) : log;
       return {
-        log: slice.slice(0, splitsPair ? LOG_TAIL_MAX_CHARS - 1 : LOG_TAIL_MAX_CHARS),
+        log,
         truncated: true,
         truncationReason: "max_chars",
         totalLines,
-        lineRange: { start: startLine, end: endLine },
+        lineRange:
+          log === "" ? null : { start: startLine, end: startLine + countLogLines(counted) - 1 },
       };
     }
     const truncated = startLine > 1 || endLine < totalLines;
@@ -370,12 +373,17 @@ export function sliceLogLines(text: string, options: LogSliceOptions): LogSliceR
   const splitsPair = /[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(
     body.slice(clipStart - 1, clipStart + 1),
   );
+  const log = body.slice(splitsPair ? clipStart + 1 : clipStart);
+  const counted = log.startsWith("\n") ? log.slice(1) : log;
   return {
-    log: body.slice(splitsPair ? clipStart + 1 : clipStart),
+    log,
     truncated: true,
     truncationReason: "max_chars",
     totalLines,
-    lineRange: { start: startLine, end: totalLines },
+    lineRange:
+      counted === "" && log.startsWith("\n")
+        ? null
+        : { start: totalLines - countLogLines(counted) + 1, end: totalLines },
   };
 }
 

@@ -960,6 +960,13 @@ layer("GitHubPullRequestApi.layer", (it) => {
         if (call.path.endsWith("actions/jobs/73/logs")) {
           return Effect.succeed(output("x".repeat(40_000)));
         }
+        if (call.path.endsWith("actions/jobs/74/logs")) {
+          const lines = Array.from(
+            { length: 1000 },
+            (_, index) => `line-${String(index + 1).padStart(4, "0")} ${"a".repeat(95)}`,
+          );
+          return Effect.succeed(output(`${lines.join("\n")}\n`));
+        }
         return Effect.succeed(output("{}"));
       });
       const api = yield* GitHubPullRequestApi.GitHubPullRequestApi;
@@ -1020,6 +1027,40 @@ layer("GitHubPullRequestApi.layer", (it) => {
         truncationReason: "max_chars",
         totalLines: 1,
       });
+      const [rangeCut] = yield* api.readCheckLogs({
+        host: "github.com",
+        repository: "octo/repo",
+        checks: [job(74)],
+        tailLines: 1000,
+        startLine: 1,
+        lineCount: 1000,
+      });
+      const rangeReturnedLines = (
+        rangeCut!.log!.endsWith("\n") ? rangeCut!.log!.slice(0, -1) : rangeCut!.log!
+      ).split("\n").length;
+      expect(rangeCut).toMatchObject({
+        truncated: true,
+        truncationReason: "max_chars",
+        totalLines: 1000,
+        lineRange: { start: 1, end: rangeReturnedLines },
+      });
+      expect(rangeCut!.lineRange!.end).toBeLessThan(1000);
+      const [tailCut] = yield* api.readCheckLogs({
+        host: "github.com",
+        repository: "octo/repo",
+        checks: [job(74)],
+        tailLines: 1000,
+      });
+      const tailReturnedLines = (
+        tailCut!.log!.startsWith("\n") ? tailCut!.log!.slice(1) : tailCut!.log!
+      ).split("\n").length;
+      expect(tailCut).toMatchObject({
+        truncated: true,
+        truncationReason: "max_chars",
+        totalLines: 1000,
+        lineRange: { start: 1000 - tailReturnedLines + 1, end: 1000 },
+      });
+      expect(tailCut!.lineRange!.start).toBeGreaterThan(1);
     }),
   );
 
