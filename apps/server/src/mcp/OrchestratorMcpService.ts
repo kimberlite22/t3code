@@ -18,6 +18,7 @@ import {
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   type OrchestrationV2TurnItem,
+  type OrchestrationV2UsageLimits,
   OrchestratorMcpFailure,
   type OrchestratorMcpCapabilitiesInput,
   type OrchestratorMcpCapabilitiesResult,
@@ -3494,48 +3495,49 @@ const make = Effect.gen(function* () {
       const inherited = parent?.thread.modelSelection;
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
-      return {
-        parentThreadId: parent?.thread.id ?? null,
-        inheritedProviderInstanceId: inherited?.instanceId ?? null,
-        inheritedModel: inherited?.model ?? null,
-        inheritedOptions:
-          knownOptions(
-            inherited?.options,
-            providers
-              .find((provider) => provider.instanceId === inherited?.instanceId)
-              ?.models.find((model) => model.slug === inherited?.model)?.capabilities
-              ?.optionDescriptors,
-          ) ?? [],
-        runtimeMode: limits.runtimeMode,
-        interactionMode: limits.interactionMode,
-        providers: providers.map((provider) => {
-          // Snapshots list instances any project enables; delegate_task checks the caller's project.
-          const constraints = providerConstraints(
-            enabledForCaller(provider) ? provider : { ...provider, enabled: false },
-            orchestrationCapableInstanceIds.has(provider.instanceId),
+      const readCapabilityUsageLimits = (
+        provider: ServerProvider,
+        atMs: number,
+      ): Effect.Effect<OrchestrationV2UsageLimits | undefined> => {
+        const limits = provider.usageLimits;
+        if (limits === undefined) return Effect.undefined;
+        return Effect.sync(() => accountUsageLimits(limits, atMs)).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("orchestrator-mcp.capabilities.usage-limits-failed", {
+              providerInstanceId: provider.instanceId,
+              driverKind: provider.driver,
+              cause,
+            }).pipe(Effect.andThen(Effect.undefined)),
+          ),
+        );
+      };
+      const providerCapabilities = yield* Effect.forEach(providers, (provider) => {
+        // Snapshots list instances any project enables; delegate_task checks the caller's project.
+        const constraints = providerConstraints(
+          enabledForCaller(provider) ? provider : { ...provider, enabled: false },
+          orchestrationCapableInstanceIds.has(provider.instanceId),
+        );
+        const isFavorite = (model: ServerProviderModel) =>
+          (settings.favorites ?? []).some(
+            (favorite) =>
+              favorite.provider === provider.instanceId &&
+              resolveModelFavoriteSlug([provider], favorite) === model.slug,
           );
-          const isFavorite = (model: ServerProviderModel) =>
-            (settings.favorites ?? []).some(
-              (favorite) =>
-                favorite.provider === provider.instanceId &&
-                resolveModelFavoriteSlug([provider], favorite) === model.slug,
-            );
-          const { listed, omitted } = listCapabilityModels({
-            provider,
-            preferences: settings.providerModelPreferences?.[provider.instanceId],
-            searchTerms,
-            isPinned: (model) =>
-              model.isCustom ||
-              (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
-              isFavorite(model),
-          });
-          return {
+        const { listed, omitted } = listCapabilityModels({
+          provider,
+          preferences: settings.providerModelPreferences?.[provider.instanceId],
+          searchTerms,
+          isPinned: (model) =>
+            model.isCustom ||
+            (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
+            isFavorite(model),
+        });
+        return readCapabilityUsageLimits(provider, nowMs).pipe(
+          Effect.map((usageLimits) => ({
             providerInstanceId: provider.instanceId,
             driverKind: provider.driver,
             displayName: provider.displayName ?? null,
-            ...(provider.usageLimits === undefined
-              ? {}
-              : { usageLimits: accountUsageLimits(provider.usageLimits, nowMs) }),
+            ...(usageLimits === undefined ? {} : { usageLimits }),
             models: listed.map((model) => {
               const options = model.capabilities?.optionDescriptors ?? [];
               return {
@@ -3555,8 +3557,24 @@ const make = Effect.gen(function* () {
             canRunChildTask: constraints.length === 0,
             canRunCrossProviderChildTask: constraints.length === 0,
             constraints: [...constraints],
-          };
-        }),
+          })),
+        );
+      });
+      return {
+        parentThreadId: parent?.thread.id ?? null,
+        inheritedProviderInstanceId: inherited?.instanceId ?? null,
+        inheritedModel: inherited?.model ?? null,
+        inheritedOptions:
+          knownOptions(
+            inherited?.options,
+            providers
+              .find((provider) => provider.instanceId === inherited?.instanceId)
+              ?.models.find((model) => model.slug === inherited?.model)?.capabilities
+              ?.optionDescriptors,
+          ) ?? [],
+        runtimeMode: limits.runtimeMode,
+        interactionMode: limits.interactionMode,
+        providers: providerCapabilities,
         features: {
           appOwnedSubagents: true,
           asyncPolling: true,
