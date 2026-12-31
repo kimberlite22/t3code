@@ -19,6 +19,7 @@ import * as DateTime from "effect/DateTime";
 
 import {
   delegatedTaskProgress,
+  earlierSubagentMessages,
   subagentResultForRun,
   makeSubagentChildThread,
   makeSubagentConversationArtifacts,
@@ -484,4 +485,150 @@ it("adds no model note when Antigravity reports the requested model with its thi
     ).text,
     "PONG",
   );
+});
+
+it("returns earlier run reports in order and omits summary, blank, and unrelated runs", () => {
+  const { projection, run } = taskFixture();
+  const makeRun = (
+    id: string,
+    ordinal: number,
+    minute: string,
+    overrides?: Partial<OrchestrationV2Run>,
+  ): OrchestrationV2Run => ({
+    ...run,
+    id: RunId.make(id),
+    ordinal,
+    userMessageId: MessageId.make(`user-${id}`),
+    startedAt: DateTime.makeUnsafe(`2026-07-24T10:${minute}:00.000Z`),
+    completedAt: DateTime.makeUnsafe(`2026-07-24T10:${minute}:30.000Z`),
+    ...overrides,
+  });
+  const assistant = (id: string, runId: RunId, text: string, ordinal: number) => {
+    const artifacts = makeSubagentConversationArtifacts({
+      messageId: MessageId.make(id),
+      turnItemId: TurnItemId.make(id),
+      threadId: parentThreadId,
+      rootNodeId: NodeId.make("root"),
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      role: "assistant",
+      text,
+      ordinal,
+      now: DateTime.makeUnsafe(`2026-07-24T10:0${ordinal}:00.000Z`),
+    });
+    return {
+      message: { ...artifacts.message, runId },
+      turnItem: { ...artifacts.turnItem, runId },
+    };
+  };
+
+  // Single-run single-message task has no earlier messages.
+  const solo = makeRun("solo", 1, "01");
+  const soloMsg = assistant("solo-msg", solo.id, "ONLY", 1);
+  assert.deepEqual(
+    earlierSubagentMessages(
+      { ...projection, runs: [solo], messages: [soloMsg.message], turnItems: [soloMsg.turnItem] },
+      solo,
+    ),
+    [],
+  );
+
+  // Multi-run task with one message per earlier run returns each in chronological order.
+  const unrelated = makeRun("other", 1, "01", { delegatedTaskId: NodeId.make("other-task") });
+  const interrupted = makeRun("interrupted", 2, "02", { status: "interrupted" });
+  const first = makeRun("first", 3, "03");
+  const second = makeRun("second", 4, "04");
+  const final = makeRun("final", 5, "05");
+  const otherMsg = assistant("other-msg", unrelated.id, "Other task report.", 1);
+  const interruptedMsg = assistant("interrupted-msg", interrupted.id, "Interrupted report.", 1);
+  const blankMsg = assistant("blank-msg", first.id, "   ", 1);
+  const firstMsg = assistant("first-msg", first.id, "First run report.", 2);
+  const secondMsg = assistant("second-msg", second.id, "Second run report.", 1);
+  const finalMsg = assistant("final-msg", final.id, "Final summary.", 1);
+  assert.deepEqual(
+    earlierSubagentMessages(
+      {
+        ...projection,
+        runs: [unrelated, interrupted, first, second, final],
+        messages: [
+          otherMsg.message,
+          interruptedMsg.message,
+          blankMsg.message,
+          firstMsg.message,
+          secondMsg.message,
+          finalMsg.message,
+        ],
+        turnItems: [
+          otherMsg.turnItem,
+          interruptedMsg.turnItem,
+          blankMsg.turnItem,
+          firstMsg.turnItem,
+          secondMsg.turnItem,
+          finalMsg.turnItem,
+        ],
+      },
+      final,
+    ),
+    ["First run report.", "Second run report."],
+  );
+});
+
+it("keeps an earlier run's last message before summary regardless of mid-run retention", () => {
+  const { projection, run } = taskFixture();
+  const r1: OrchestrationV2Run = {
+    ...run,
+    id: RunId.make("r1"),
+    ordinal: 1,
+    userMessageId: MessageId.make("u1"),
+    startedAt: DateTime.makeUnsafe("2026-07-24T10:01:00.000Z"),
+    completedAt: DateTime.makeUnsafe("2026-07-24T10:01:30.000Z"),
+  };
+  const r2: OrchestrationV2Run = {
+    ...run,
+    id: RunId.make("r2"),
+    ordinal: 2,
+    userMessageId: MessageId.make("u2"),
+    startedAt: DateTime.makeUnsafe("2026-07-24T10:02:00.000Z"),
+    completedAt: DateTime.makeUnsafe("2026-07-24T10:02:30.000Z"),
+  };
+  const makeMsg = (id: string, runId: RunId, text: string, ordinal: number) => {
+    const artifacts = makeSubagentConversationArtifacts({
+      messageId: MessageId.make(id),
+      turnItemId: TurnItemId.make(id),
+      threadId: parentThreadId,
+      rootNodeId: NodeId.make("root"),
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      role: "assistant",
+      text,
+      ordinal,
+      now: DateTime.makeUnsafe(`2026-07-24T10:0${ordinal}:00.000Z`),
+    });
+    return {
+      message: { ...artifacts.message, runId },
+      turnItem: { ...artifacts.turnItem, runId },
+    };
+  };
+  const progress = makeMsg("r1-progress", r1.id, "R1 progress.", 1);
+  const report = makeMsg("r1-final", r1.id, "R1 final.", 2);
+  const summary = makeMsg("r2-final", r2.id, "R2 final.", 1);
+
+  const earlier = earlierSubagentMessages(
+    {
+      ...projection,
+      runs: [r1, r2],
+      messages: [progress.message, report.message, summary.message],
+      turnItems: [progress.turnItem, report.turnItem, summary.turnItem],
+    },
+    r2,
+  );
+  assert.include(earlier, "R1 final.");
+  assert.notInclude(earlier, "R2 final.");
+  assert.equal(earlier.at(-1), "R1 final.");
+  const progressIndex = earlier.indexOf("R1 progress.");
+  if (progressIndex !== -1) {
+    assert.isBelow(progressIndex, earlier.indexOf("R1 final."));
+  }
 });
