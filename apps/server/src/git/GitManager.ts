@@ -4047,14 +4047,15 @@ export const make = Effect.gen(function* () {
     if (requestedHead !== undefined) {
       const resolved = yield* worktreeOfBranch(request.cwd, requestedHead).pipe(
         Effect.map((cwd) => ({ kind: "worktree" as const, cwd })),
-        Effect.catch((error) =>
-          request.private === true ||
-          error._tag !== "GitManagerError" ||
-          (error.reason !== "branch-missing" && error.reason !== "branch-not-checked-out")
-            ? Effect.fail(error)
-            : remoteHeadOfBranch(request.cwd, requestedHead).pipe(
-                Effect.map((found) => ({ kind: "remote" as const, found, error })),
-              ),
+        Effect.catchIf(
+          (error) =>
+            request.private !== true &&
+            error._tag === "GitManagerError" &&
+            (error.reason === "branch-missing" || error.reason === "branch-not-checked-out"),
+          (error) =>
+            remoteHeadOfBranch(request.cwd, requestedHead).pipe(
+              Effect.map((found) => ({ kind: "remote" as const, found, error })),
+            ),
         ),
       );
       if (resolved.kind === "worktree") {
