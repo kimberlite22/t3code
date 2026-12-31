@@ -648,6 +648,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
           ),
         );
       const runsById = new Map(input.runs?.map((run) => [run.id, run]));
+      const humanMessageIds = new Set<string>();
       const coverage = handoffCoverage({
         ...input,
         threadId: input.sourceThreadId ?? input.threadId,
@@ -655,6 +656,15 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
       const selected = selectHistory({
         messages: input.items.flatMap((item) => {
           if ("skipped" in item) return [];
+          if (
+            item.type === "user_message" &&
+            item.createdBy === "user" &&
+            item.scheduledTaskId === undefined &&
+            item.senderThreadId === undefined &&
+            item.linkedSender === undefined
+          ) {
+            humanMessageIds.add(item.id);
+          }
           const message = historicalMessage(limitCommandOutput(withContextSources(item)));
           if (message === null) return [];
           const run = item.runId === null ? undefined : runsById.get(item.runId);
@@ -671,6 +681,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
             },
           ];
         }),
+        humanMessageIds,
         coverage,
         budget: historyBudget,
       });
@@ -692,6 +703,9 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
           coverage,
           omittedItems: selected.omittedItems,
           omittedItemIds: selected.omittedItemIds,
+          ...(selected.recoveredItemIds.length > 0
+            ? { recoveredItemIds: selected.recoveredItemIds }
+            : {}),
         },
         createdByProviderInstanceId: null,
         createdAt: input.createdAt,

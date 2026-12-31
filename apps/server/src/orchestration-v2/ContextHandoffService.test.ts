@@ -6,18 +6,31 @@ import {
   EnvironmentId,
   MessageId,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
   type OrchestrationV2AppThread,
+  type OrchestrationV2ContextHandoff,
+  type OrchestrationV2ProviderThread,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
+import {
+  DEFAULT_HANDOFF_TOKEN_CAP,
+  handoffByteCap,
+  handoffCoverage,
+  historicalMessage,
+  historyCost,
+  selectHistory,
+} from "@t3tools/provider-core/server/handoffBudget";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import { deliverContextHandoffs } from "./ContextHandoffDelivery.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
@@ -132,6 +145,232 @@ it.layer(layerTest)("ContextHandoffService legacy import", (it) => {
 });
 
 it.layer(layerTest)("ContextHandoffService token cap", (it) => {
+  it.effect(
+    "only recovers human instructions from space saved by consecutive progress updates",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+        const request = (id: string, ordinal: number) => {
+          const entry = importedItem({ role: "user", id, text: id.padEnd(1500, "x"), ordinal });
+          if (entry.type !== "user_message") throw new Error("Expected user message");
+          return entry;
+        };
+        const correction = request("Hold publication", 2);
+        const review = {
+          ...request("Review", 3),
+          createdBy: "agent" as const,
+          creationSource: "mcp" as const,
+        };
+        const automation = { ...request("Task", 4), scheduledTaskId: ScheduledTaskId.make("task") };
+        const fromOtherThread = {
+          ...request("Other thread", 5),
+          senderThreadId: ThreadId.make("thread:other"),
+        };
+        const fromLinkedThread = {
+          ...request("Linked thread", 6),
+          linkedSender: {
+            environmentId: EnvironmentId.make("env-remote"),
+            threadId: ThreadId.make("thread:remote"),
+            title: "Remote thread",
+          },
+        };
+        const progress = Array.from({ length: 200 }, (_, i) => ({
+          ...importedItem({
+            role: "assistant",
+            id: `update-${i}`,
+            text: "x".repeat(400),
+            ordinal: i + 7,
+          }),
+          runId: RunId.make("run:progress"),
+        }));
+        const handoff = yield* service.prepareProviderHandoff({
+          threadId: correction.threadId,
+          targetRunId: RunId.make("run:handoff"),
+          transferId: null,
+          fromProviderThreadIds: [ProviderThreadId.make("provider-thread:source")],
+          toProviderThreadId: ProviderThreadId.make("provider-thread:target"),
+          fromProviderInstanceId: ProviderInstanceId.make("codex"),
+          toProviderInstanceId: ProviderInstanceId.make("claude"),
+          coveredRunOrdinals: { from: 1, to: 5 },
+          createdAt: DateTime.makeUnsafe("2026-01-02T00:00:00.000Z"),
+          strategy: "full_thread_summary",
+          items: [
+            request("Prepare a release", 1),
+            correction,
+            review,
+            automation,
+            fromOtherThread,
+            fromLinkedThread,
+            ...progress,
+            request("Continue", 207),
+          ],
+        });
+        assert.include(handoff.summaryText, correction.text);
+        assert.deepEqual(handoff.history?.recoveredItemIds, [correction.id]);
+        assert.include(handoff.history?.omittedItemIds ?? [], review.id);
+        assert.include(handoff.history?.omittedItemIds ?? [], automation.id);
+        assert.include(handoff.history?.omittedItemIds ?? [], fromOtherThread.id);
+        assert.include(handoff.history?.omittedItemIds ?? [], fromLinkedThread.id);
+      }),
+  );
+
+  it.effect(
+    "delivers a recovered human instruction end to end and rolls back cleanly on delivery overhead",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+        const budget = handoffByteCap(DEFAULT_HANDOFF_TOKEN_CAP);
+        const now = DateTime.makeUnsafe("2026-01-02T00:00:00.000Z");
+        const targetProviderThread: OrchestrationV2ProviderThread = {
+          id: ProviderThreadId.make("provider-thread:target"),
+          driver: ProviderDriverKind.make("claude"),
+          providerInstanceId: ProviderInstanceId.make("claude"),
+          providerSessionId: null,
+          appThreadId: ThreadId.make("thread:legacy-context"),
+          ownerNodeId: null,
+          nativeThreadRef: {
+            driver: ProviderDriverKind.make("claude"),
+            strength: "strong",
+            nativeId: "native:target",
+          },
+          nativeConversationHeadRef: null,
+          status: "idle",
+          firstRunOrdinal: null,
+          lastRunOrdinal: null,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        const request = (id: string, text: string, ordinal: number) => {
+          const entry = importedItem({ role: "user", id, text, ordinal });
+          if (entry.type !== "user_message") throw new Error("Expected user message");
+          return entry;
+        };
+        const goal = request("goal", "Prepare a release", 1);
+        const latest = request("latest", "Continue", 203);
+        const progress = Array.from({ length: 200 }, (_, i) => ({
+          ...importedItem({
+            role: "assistant",
+            id: `update-${i}`,
+            text: "x".repeat(400),
+            ordinal: i + 3,
+          }),
+          runId: RunId.make("run:progress"),
+        }));
+        const deliver = (handoff: OrchestrationV2ContextHandoff) =>
+          Effect.gen(function* () {
+            let durable = handoff;
+            let deliveredIds: ReadonlyArray<string> = [];
+            let deliveredTexts: ReadonlyArray<string> = [];
+            yield* deliverContextHandoffs({
+              handoffs: [handoff],
+              providerThread: targetProviderThread,
+              budget,
+              alreadyDeliveredItemIds: new Set(),
+              inject: (value) =>
+                Effect.sync(() => {
+                  deliveredIds = value.messages.map((message) => message.itemId);
+                  deliveredTexts = value.messages.map((message) => message.text);
+                  assert.isAtMost(historyCost(value.messages, value.context), budget);
+                  return true;
+                }),
+              persist: (value) =>
+                Effect.sync(() => {
+                  durable = value;
+                }),
+            });
+            return { durable, deliveredIds, deliveredTexts };
+          });
+        const prepare = (correction: OrchestrationV2TurnItem) =>
+          service.prepareProviderHandoff({
+            threadId: goal.threadId,
+            targetRunId: RunId.make("run:handoff"),
+            transferId: null,
+            fromProviderThreadIds: [ProviderThreadId.make("provider-thread:source")],
+            toProviderThreadId: targetProviderThread.id,
+            fromProviderInstanceId: ProviderInstanceId.make("codex"),
+            toProviderInstanceId: targetProviderThread.providerInstanceId,
+            coveredRunOrdinals: { from: 1, to: 5 },
+            createdAt: now,
+            strategy: "full_thread_summary",
+            items: [goal, correction, ...progress, latest],
+          });
+
+        const slackCorrection = request(
+          "correction",
+          "Avoid /goal until approved ".padEnd(1_500, "x"),
+          2,
+        );
+        const slackHandoff = yield* prepare(slackCorrection);
+        assert.deepEqual(slackHandoff.history?.recoveredItemIds, [slackCorrection.id]);
+        const slackDelivery = yield* deliver(slackHandoff);
+        assert.include(slackDelivery.deliveredIds, slackCorrection.id);
+        assert.include(slackDelivery.deliveredTexts.join("\n"), "/\u2060goal");
+        assert.notInclude(slackDelivery.durable.delivery?.omittedItemIds ?? [], slackCorrection.id);
+
+        const coverage = handoffCoverage({
+          threadId: goal.threadId,
+          coveredRunOrdinals: { from: 1, to: 5 },
+          items: [goal, slackCorrection, ...progress, latest],
+        });
+        const makeTight = (len: number) =>
+          request("correction", "Avoid /goal Hold ".padEnd(len, "x"), 2);
+        let low = 1_500;
+        let high = 12_000;
+        let tightLen = low;
+        while (low <= high) {
+          const mid = Math.floor((low + high) / 2);
+          const candidate = makeTight(mid);
+          const messages = [goal, candidate, ...progress, latest].flatMap((entry) => {
+            const msg = historicalMessage(entry);
+            return msg === null ? [] : [msg];
+          });
+          const prep = selectHistory({
+            messages,
+            humanMessageIds: new Set([goal.id, candidate.id, latest.id]),
+            coverage,
+            budget,
+          });
+          if (prep.recoveredItemIds.includes(candidate.id)) {
+            tightLen = mid;
+            low = mid + 1;
+          } else {
+            high = mid - 1;
+          }
+        }
+        const tightCorrection = makeTight(tightLen);
+        const tightHandoff = yield* prepare(tightCorrection);
+        assert.include(tightHandoff.summaryText, tightCorrection.text);
+        assert.deepEqual(tightHandoff.history?.recoveredItemIds, [tightCorrection.id]);
+        const baselinePrep = selectHistory({
+          messages: [goal, tightCorrection, ...progress, latest].flatMap((entry) => {
+            const msg = historicalMessage(entry);
+            return msg === null ? [] : [msg];
+          }),
+          coverage,
+          budget,
+        });
+        assert.notInclude(
+          baselinePrep.messages.map((message) => message.itemId),
+          tightCorrection.id,
+        );
+        const baselineDelivery = yield* deliver({
+          ...tightHandoff,
+          history: {
+            messages: baselinePrep.messages,
+            coverage,
+            omittedItems: baselinePrep.omittedItems,
+            omittedItemIds: baselinePrep.omittedItemIds,
+          },
+        });
+        const tightDelivery = yield* deliver(tightHandoff);
+        assert.deepEqual(tightDelivery.deliveredIds, baselineDelivery.deliveredIds);
+        assert.notInclude(tightDelivery.deliveredIds, tightCorrection.id);
+        assert.include(tightDelivery.durable.delivery?.omittedItemIds ?? [], tightCorrection.id);
+      }),
+  );
+
   it.effect("keeps a long answer and its Reply link within the token cap", () =>
     Effect.gen(function* () {
       const service = yield* ContextHandoffService.ContextHandoffServiceV2;

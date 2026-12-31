@@ -291,6 +291,112 @@ describe("handoff budget", () => {
       assert.isAtMost(historyCost(selected.messages, selected.context), budget);
     });
 
+    it("keeps a correction when it and the proposal it revokes cannot both fit", () => {
+      const goal = user(1, "Prepare a release");
+      const plan: OrchestrationV2HistoricalMessage = {
+        ...assistant(1, "Publish the packages".padEnd(36_000, "x")),
+        kind: "proposed_plan",
+      };
+      const correction = user(2, "Do not publish".padEnd(33_000, "y"));
+      const answer = assistant(2, "Understood");
+      const latest = user(3, "Continue");
+      const selected = selectHistory({
+        messages: [goal, plan, correction, answer, latest],
+        humanMessageIds: new Set([goal.itemId, correction.itemId, latest.itemId]),
+        coverage: "runs 1-3",
+        budget,
+      });
+      assert.deepEqual(selected.messages, [goal, correction, answer, latest]);
+      assert.deepEqual(selected.omittedItemIds, [plan.itemId]);
+      assert.isAtMost(historyCost(selected.messages, selected.context), budget);
+    });
+
+    it("keeps recent failure evidence and results ahead of automated review traffic", () => {
+      const goal = user(1, "Review the release");
+      const reviews = Array.from({ length: 100 }, (_, i) =>
+        historicalMessage({
+          ...item(`review-${i}`, i + 2),
+          type: "user_message",
+          createdBy: "agent",
+          creationSource: "mcp",
+          messageId: MessageId.make(`review-${i}`),
+          inputIntent: "turn_start",
+          text: "Recheck the change".padEnd(1000, "x"),
+          attachments: [],
+        })!,
+      );
+      const result = assistant(102, "Signing succeeded".padEnd(4000, "r"));
+      const status = assistant(103, "Checking the upload");
+      const error = { ...assistant(104, "Upload rejected".padEnd(4000, "e")), kind: "error" };
+      const retry = user(105, "Retry");
+      const selected = selectHistory({
+        messages: [goal, ...reviews, result, status, error, retry],
+        humanMessageIds: new Set([goal.itemId, retry.itemId]),
+        coverage: "review",
+        budget,
+      });
+      assert.deepEqual(selected.messages.slice(-4), [result, status, error, retry]);
+      assert.isAbove(selected.omittedItems, 0);
+      assert.isAtMost(historyCost(selected.messages, selected.context), budget);
+    });
+
+    it("fits an intervening correction in shared run headers without dropping recent history", () => {
+      const goal = user(1, "Check the packages");
+      const correction = user(2, "Keep the build private".padEnd(1500, "x"));
+      const progress = Array.from({ length: 200 }, (_, i) =>
+        turn(`progress-${i}`, 2, "assistant", "x".repeat(400)),
+      );
+      const latest = user(3, "Continue");
+      const input = {
+        messages: [goal, correction, ...progress, latest],
+        coverage: "runs 1-3",
+        budget,
+      };
+      const baseline = selectHistory(input);
+      assert.notInclude(baseline.messages, correction);
+      const prepared = selectHistory({
+        ...input,
+        humanMessageIds: new Set([goal.itemId, correction.itemId, latest.itemId]),
+      });
+      assert.deepEqual(prepared.messages, [goal, correction, ...baseline.messages.slice(1)]);
+      assert.deepEqual(prepared.recoveredItemIds, [correction.itemId]);
+      assert.isAtMost(historyCost(prepared.messages, prepared.context), budget);
+      const replay = selectHistory({
+        ...input,
+        messages: prepared.messages,
+        omittedItems: prepared.omittedItems,
+        omittedItemIds: prepared.omittedItemIds,
+        replayPreparedHistory: true,
+      });
+      assert.deepEqual(replay.messages, prepared.messages);
+      assert.isAtMost(historyCost(replay.messages, replay.context), budget);
+      const smaller = { ...input, messages: prepared.messages, budget: 16_000 };
+      assert.deepEqual(
+        selectHistory({ ...smaller, replayPreparedHistory: true }),
+        selectHistory(smaller),
+      );
+    });
+
+    it("does not recover an older smaller human instruction past a newer omitted one", () => {
+      const goal = user(1, "Check the packages");
+      const olderSmall = user(2, "Keep the older note".padEnd(400, "a"));
+      const newerLarge = user(3, "Keep the newer note".padEnd(10_000, "b"));
+      const progress = Array.from({ length: 200 }, (_, i) =>
+        turn(`progress-${i}`, 3, "assistant", "x".repeat(400)),
+      );
+      const latest = user(4, "Continue");
+      const selected = selectHistory({
+        messages: [goal, olderSmall, newerLarge, ...progress, latest],
+        humanMessageIds: new Set([goal.itemId, olderSmall.itemId, newerLarge.itemId, latest.itemId]),
+        coverage: "runs 1-3",
+        budget,
+      });
+      assert.notInclude(selected.messages, newerLarge);
+      assert.notInclude(selected.messages, olderSmall);
+      assert.deepEqual(selected.recoveredItemIds, []);
+      assert.isAtMost(historyCost(selected.messages, selected.context), budget);
+    });
+
     it("classifies /compact before history drops its attachments", () => {
       const compact = (attachments: ReadonlyArray<ChatAttachment>) =>
         historicalMessage({
@@ -865,5 +971,297 @@ describe("handoff delivery", () => {
       assert.include(result.context, "Agent teams");
       assert.notMatch(result.context, /(?:^|\s)\/(?:goal|swarm|teamwork)\b/u);
     }),
+  );
+
+  const runMessage = (
+    id: string,
+    run: number,
+    role: "user" | "assistant",
+    text: string,
+  ): OrchestrationV2HistoricalMessage => ({
+    itemId: TurnItemId.make(id),
+    role,
+    text,
+    threadId,
+    runId: RunId.make(`run:${run}`),
+    providerThreadId: providerThread.id,
+    status: "completed",
+    kind: role === "user" ? "user_message" : "assistant_message",
+  });
+
+  const deliverSingle = (
+    record: OrchestrationV2ContextHandoff,
+    budget: number,
+    alreadyDeliveredItemIds: ReadonlySet<string> = new Set(),
+  ) =>
+    Effect.gen(function* () {
+      let durable = record;
+      let deliveredIds: ReadonlyArray<TurnItemId> = [];
+      yield* deliverContextHandoffs({
+        handoffs: [record],
+        providerThread,
+        budget,
+        alreadyDeliveredItemIds,
+        inject: (value) =>
+          Effect.sync(() => {
+            deliveredIds = value.messages.map((item) => item.itemId);
+            assert.isAtMost(historyCost(value.messages, value.context), budget);
+            return true;
+          }),
+        persist: (value) =>
+          Effect.sync(() => {
+            durable = value;
+          }),
+      });
+      return { deliveredIds, durable };
+    });
+
+  const preparePair = (
+    candidates: ReadonlyArray<OrchestrationV2HistoricalMessage>,
+    humanMessageIds: ReadonlySet<string>,
+    coverage: string,
+    prepBudget = handoffByteCap(DEFAULT_HANDOFF_TOKEN_CAP),
+  ) => {
+    const baseline = selectHistory({ messages: candidates, coverage, budget: prepBudget });
+    const prepared = selectHistory({
+      messages: candidates,
+      humanMessageIds,
+      coverage,
+      budget: prepBudget,
+    });
+    const baselineHandoff: OrchestrationV2ContextHandoff = {
+      ...handoff,
+      history: {
+        messages: baseline.messages,
+        coverage,
+        omittedItems: baseline.omittedItems,
+        omittedItemIds: baseline.omittedItemIds,
+      },
+    };
+    const preparedHandoff: OrchestrationV2ContextHandoff = {
+      ...handoff,
+      history: {
+        messages: prepared.messages,
+        coverage,
+        omittedItems: prepared.omittedItems,
+        omittedItemIds: prepared.omittedItemIds,
+        ...(prepared.recoveredItemIds.length > 0
+          ? { recoveredItemIds: prepared.recoveredItemIds }
+          : {}),
+      },
+    };
+    return { baseline, prepared, baselineHandoff, preparedHandoff };
+  };
+
+  it.effect(
+    "never evicts main's delivered messages when the first or latest request was already delivered",
+    () =>
+      Effect.gen(function* () {
+        const progress = Array.from({ length: 200 }, (_, i) =>
+          runMessage(`progress-${i}`, 2, "assistant", "x".repeat(400)),
+        );
+        const cases = [
+          {
+            label: "first request already delivered",
+            alreadyDelivered: TurnItemId.make("u1"),
+            candidates: [
+              runMessage("u1", 1, "user", "Check the packages"),
+              runMessage("u2", 2, "user", "Keep the build private".padEnd(1_500, "x")),
+              ...progress,
+              runMessage("u3", 3, "user", "Continue"),
+            ],
+          },
+          {
+            label: "latest request already delivered",
+            alreadyDelivered: TurnItemId.make("u3"),
+            candidates: [
+              runMessage("u1", 1, "user", "Check the packages"),
+              runMessage("a1", 1, "assistant", "Earlier detail".padEnd(1_500, "a")),
+              runMessage("u2", 2, "user", "Keep the build private".padEnd(1_500, "x")),
+              ...progress,
+              runMessage("u3", 3, "user", "Continue"),
+            ],
+          },
+        ];
+        const coverage = "runs 1-3";
+        const wrappedCoverage = `Context handoff (full_thread_summary):\n${coverage}`;
+        for (const testCase of cases) {
+          const { prepared, baselineHandoff, preparedHandoff } = preparePair(
+            testCase.candidates,
+            new Set([TurnItemId.make("u1"), TurnItemId.make("u2"), TurnItemId.make("u3")]),
+            coverage,
+          );
+          assert.deepEqual(prepared.recoveredItemIds, [TurnItemId.make("u2")], testCase.label);
+          const alreadyDelivered = new Set<string>([testCase.alreadyDelivered]);
+          const mainDelivered = yield* deliverSingle(baselineHandoff, 16_000, alreadyDelivered);
+          const oldReplay = selectHistory({
+            messages: prepared.messages.filter((item) => !alreadyDelivered.has(item.itemId)),
+            replayPreparedHistory: true,
+            coverage: wrappedCoverage,
+            omittedItems: prepared.omittedItems,
+            omittedItemIds: prepared.omittedItemIds,
+            budget: 16_000,
+          });
+          const oldReplayIds = new Set(oldReplay.messages.map((item) => item.itemId));
+          assert.isNotEmpty(
+            mainDelivered.deliveredIds.filter((id) => !oldReplayIds.has(id)),
+            testCase.label,
+          );
+          const actual = yield* deliverSingle(preparedHandoff, 16_000, alreadyDelivered);
+          const actualIds = new Set(actual.deliveredIds);
+          for (const id of mainDelivered.deliveredIds) {
+            assert.isTrue(actualIds.has(id), `${testCase.label}: missing ${id}`);
+          }
+          assert.include(actual.durable.delivery?.omittedItemIds ?? [], TurnItemId.make("u2"));
+        }
+      }),
+  );
+
+  it.effect(
+    "never evicts main's delivered messages via gap-filling under a smaller delivery budget",
+    () =>
+      Effect.gen(function* () {
+        const goal = runMessage("u1", 1, "user", "Start");
+        const older = Array.from({ length: 10 }, (_, i) =>
+          runMessage(`old-${i}`, 2, "assistant", "o".repeat(250)),
+        );
+        const recovered = runMessage("uH", 3, "user", "Keep private".padEnd(3_600, "h"));
+        const large = Array.from({ length: 5 }, (_, i) =>
+          runMessage(`p-${i}`, 4, "assistant", "p".repeat(8_200)),
+        );
+        const tail = Array.from({ length: 65 }, (_, i) =>
+          runMessage(`t-${i}`, 4, "assistant", "t".repeat(40)),
+        );
+        const latest = runMessage("uL", 5, "user", "Continue");
+        const coverage = "runs 1-3";
+        const { baseline, prepared, baselineHandoff, preparedHandoff } = preparePair(
+          [goal, ...older, recovered, ...large, ...tail, latest],
+          new Set([goal.itemId, recovered.itemId, latest.itemId]),
+          coverage,
+        );
+        assert.notInclude(baseline.messages, recovered);
+        assert.deepEqual(prepared.recoveredItemIds, [recovered.itemId]);
+        const mainDelivered = yield* deliverSingle(baselineHandoff, 23_000);
+        const oldReplay = selectHistory({
+          messages: prepared.messages,
+          replayPreparedHistory: true,
+          coverage: `Context handoff (full_thread_summary):\n${coverage}`,
+          omittedItems: prepared.omittedItems,
+          omittedItemIds: prepared.omittedItemIds,
+          budget: 23_000,
+        });
+        const oldReplayIds = new Set(oldReplay.messages.map((item) => item.itemId));
+        assert.isNotEmpty(mainDelivered.deliveredIds.filter((id) => !oldReplayIds.has(id)));
+        const actual = yield* deliverSingle(preparedHandoff, 23_000);
+        const actualIds = new Set(actual.deliveredIds);
+        for (const id of mainDelivered.deliveredIds) {
+          assert.isTrue(actualIds.has(id), `missing ${id}`);
+        }
+        assert.include(actual.durable.delivery?.omittedItemIds ?? [], recovered.itemId);
+      }),
+  );
+
+  it.effect(
+    "never drops a boundary item when a recovered message crosses 99 to 100 items at 64,000 bytes",
+    () =>
+      Effect.gen(function* () {
+        const budget = handoffByteCap(DEFAULT_HANDOFF_TOKEN_CAP);
+        const coverage = "runs 1-3";
+        const goal = runMessage("u1", 1, "user", "Start");
+        const progress = Array.from({ length: 97 }, (_, i) =>
+          runMessage(`p-${i}`, 3, "assistant", "p".repeat(i === 0 ? 6_996 : 350)),
+        );
+        const recovered = runMessage("uH", 2, "user", "Hold".padEnd(4_906, "h"));
+        const latest = runMessage("uL", 4, "user", "Continue");
+        const { baseline, prepared, baselineHandoff, preparedHandoff } = preparePair(
+          [goal, recovered, ...progress, latest],
+          new Set([goal.itemId, recovered.itemId, latest.itemId]),
+          coverage,
+          budget,
+        );
+        assert.lengthOf(baseline.messages, 99);
+        assert.lengthOf(prepared.messages, 100);
+        assert.deepEqual(prepared.recoveredItemIds, [recovered.itemId]);
+        const mainDelivered = yield* deliverSingle(baselineHandoff, budget);
+        assert.lengthOf(mainDelivered.deliveredIds, 99);
+        const oldReplay = selectHistory({
+          messages: prepared.messages,
+          replayPreparedHistory: true,
+          coverage: `Context handoff (full_thread_summary):\n${coverage}`,
+          omittedItems: prepared.omittedItems,
+          omittedItemIds: prepared.omittedItemIds,
+          budget,
+        });
+        const oldReplayIds = new Set(oldReplay.messages.map((item) => item.itemId));
+        assert.isNotEmpty(mainDelivered.deliveredIds.filter((id) => !oldReplayIds.has(id)));
+        const actual = yield* deliverSingle(preparedHandoff, budget);
+        const actualIds = new Set(actual.deliveredIds);
+        for (const id of mainDelivered.deliveredIds) {
+          assert.isTrue(actualIds.has(id), `missing ${id}`);
+        }
+        assert.include(actual.durable.delivery?.omittedItemIds ?? [], recovered.itemId);
+      }),
+  );
+
+  it.effect(
+    "keeps a later handoff's baseline copy in place when an earlier handoff only recovered it",
+    () =>
+      Effect.gen(function* () {
+        const shared = runMessage("shared", 2, "user", "Keep this instruction");
+        const firstProgress = Array.from({ length: 40 }, (_, i) =>
+          runMessage(`first-${i}`, 2, "assistant", "a".repeat(200)),
+        );
+        const after = runMessage("after", 3, "assistant", "Latest output");
+        const baselineFirst: OrchestrationV2ContextHandoff = {
+          ...handoff,
+          id: ContextHandoffId.make("handoff:first"),
+          history: {
+            messages: [runMessage("goal", 1, "user", "Start"), ...firstProgress],
+            coverage: "runs 1-2",
+            omittedItems: 1,
+            omittedItemIds: [shared.itemId],
+          },
+        };
+        const recoveredFirst: OrchestrationV2ContextHandoff = {
+          ...handoff,
+          id: ContextHandoffId.make("handoff:first"),
+          history: {
+            messages: [runMessage("goal", 1, "user", "Start"), shared, ...firstProgress],
+            coverage: "runs 1-2",
+            omittedItems: 0,
+            omittedItemIds: [],
+            recoveredItemIds: [shared.itemId],
+          },
+        };
+        const second: OrchestrationV2ContextHandoff = {
+          ...handoff,
+          id: ContextHandoffId.make("handoff:second"),
+          history: {
+            messages: [shared, after],
+            coverage: "runs 2-3",
+            omittedItems: 0,
+            omittedItemIds: [],
+          },
+        };
+        const deliverBoth = (first: OrchestrationV2ContextHandoff) =>
+          Effect.gen(function* () {
+            let deliveredIds: ReadonlyArray<string> = [];
+            yield* deliverContextHandoffs({
+              handoffs: [first, second],
+              providerThread,
+              budget: 4_000,
+              alreadyDeliveredItemIds: new Set(),
+              inject: (value) =>
+                Effect.sync(() => {
+                  deliveredIds = value.messages.map((item) => item.itemId);
+                  assert.isAtMost(historyCost(value.messages, value.context), 4_000);
+                  return true;
+                }),
+              persist: () => Effect.void,
+            });
+            return deliveredIds;
+          });
+        assert.deepEqual(yield* deliverBoth(recoveredFirst), yield* deliverBoth(baselineFirst));
+      }),
   );
 });
