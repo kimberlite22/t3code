@@ -1,3 +1,4 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
   ProviderDriverKind,
@@ -8,10 +9,14 @@ import {
   type ServerProvider,
   type TurnTokenUsage,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Path from "effect/Path";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
 
 import {
@@ -249,6 +254,54 @@ describe("delegated usage", () => {
       ],
     );
   });
+
+  // Vitest setup initializes gt-i18n globally, while the server process does not.
+  it.live("formats future resetsIn windows in a fresh Node process without gt-i18n", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const execPath = yield* HostProcess.ExecutablePath;
+      const serverDir = path.resolve(import.meta.dirname, "../..");
+      const script = [
+        'import { accountUsageLimits } from "./src/orchestration-v2/DelegatedTaskUsage.ts";',
+        'const now = Date.parse("2026-09-10T09:30:00Z");',
+        "const limits = accountUsageLimits(",
+        "  {",
+        '    checkedAt: "2026-09-10T09:00:00Z",',
+        "    windows: [",
+        '      { id: "session", label: "Session", kind: "session", usedPercent: 12.5, resetsAt: "2026-09-10T12:00:00Z" },',
+        '      { id: "weekly", label: "Weekly", kind: "weekly", usedPercent: 10, resetsAt: "2026-09-15T17:30:00Z" },',
+        '      { id: "minute", label: "Minute", kind: "session", usedPercent: 5, resetsAt: "2026-09-10T09:31:00Z" },',
+        '      { id: "soon", label: "Soon", kind: "session", usedPercent: 5, resetsAt: "2026-09-10T09:30:30Z" },',
+        '      { id: "past", label: "Past", kind: "session", usedPercent: 5, resetsAt: "2026-09-10T09:29:00Z" },',
+        '      { id: "none", label: "None", kind: "session", usedPercent: 5 },',
+        "    ],",
+        "  },",
+        "  now,",
+        ");",
+        'process.stdout.write("\\nRESULT:" + JSON.stringify(limits.windows.map((entry) => [entry.id, entry.resetsIn ?? null])) + "\\n");',
+      ].join("\n");
+
+      const stdout = yield* spawner.string(
+        ChildProcess.make(execPath, ["--input-type=module", "-e", script], {
+          cwd: serverDir,
+        }),
+      );
+      const resultLine = stdout.split(/\r?\n/).findLast((line) => line.startsWith("RESULT:"));
+      assert.isDefined(resultLine, `Expected probe result in stdout:\n${stdout}`);
+      const rows = JSON.parse(resultLine.slice("RESULT:".length)) as ReadonlyArray<
+        readonly [string, string | null]
+      >;
+      assert.deepEqual(rows, [
+        ["session", "2h 30m"],
+        ["weekly", "5d 8h"],
+        ["minute", "1m"],
+        ["soon", "<1m"],
+        ["past", "now"],
+        ["none", null],
+      ]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 
   it.effect("keeps the cache when a probe fails or never answers", () =>
     Effect.gen(function* () {

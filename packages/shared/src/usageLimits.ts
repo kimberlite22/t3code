@@ -23,6 +23,8 @@ import * as DateTime from "effect/DateTime";
 import { isLocalLoopbackHost, isWildcardHost } from "./hostClassification.ts";
 
 const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 
 // Seat-based Codex plans spend credits only after their plan windows. An empty
 // credit balance is a hard limit only on plans without those windows.
@@ -1042,6 +1044,29 @@ export function resetCountdown(
   if (resetsAt <= now) return { kind: "now" };
   if (resetsAt - now < MINUTE) return { kind: "momentarily" };
   return { kind: "in", ms: resetsAt - now };
+}
+
+export function usageDurationParts(
+  ms: number,
+):
+  | { readonly unit: "days"; readonly days: number; readonly hours: number }
+  | { readonly unit: "hours"; readonly hours: number; readonly minutes: number }
+  | { readonly unit: "minutes"; readonly minutes: number } {
+  const remaining = Math.max(0, ms);
+  const days = Math.floor(remaining / DAY);
+  const hours = Math.floor((remaining % DAY) / HOUR);
+  const minutes = Math.floor((remaining % HOUR) / MINUTE);
+  if (days > 0) return { unit: "days", days, hours };
+  if (hours > 0) return { unit: "hours", hours, minutes };
+  // Time still left under a minute counts as a minute, so a countdown never reads "0m" early.
+  return { unit: "minutes", minutes: remaining > 0 ? Math.max(1, minutes) : 0 };
+}
+
+export function formatDuration(ms: number): string {
+  const parts = usageDurationParts(ms);
+  if (parts.unit === "days") return `${parts.days}d ${parts.hours}h`;
+  if (parts.unit === "hours") return `${parts.hours}h ${parts.minutes}m`;
+  return `${parts.minutes}m`;
 }
 
 export const USAGE_LIMITS_COMMAND = {

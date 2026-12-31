@@ -6,8 +6,7 @@ import type {
   ProviderInstanceId,
   ServerProviderUsageLimits,
 } from "@t3tools/contracts";
-import { resetCountdown } from "@t3tools/shared/usageLimits";
-import { formatDuration } from "@t3tools/shared/usageLimitsCopy";
+import { formatDuration, resetCountdown } from "@t3tools/shared/usageLimits";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -26,6 +25,7 @@ function formatWindowResetsIn(
   if (countdown === null) return undefined;
   if (countdown.kind === "now") return "now";
   if (countdown.kind === "momentarily") return "<1m";
+  if (!Number.isFinite(countdown.ms)) return undefined;
   return formatDuration(countdown.ms);
 }
 

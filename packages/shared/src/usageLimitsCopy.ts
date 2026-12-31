@@ -16,11 +16,8 @@ import {
   type ResetCreditChoice,
   resetCountdown,
   unshownFailedHubAccounts,
+  usageDurationParts,
 } from "./usageLimits.ts";
-
-const MINUTE = 60_000;
-const HOUR = 60 * MINUTE;
-const DAY = 24 * HOUR;
 
 const CURSOR_USAGE_WINDOW_COPY: Readonly<
   Record<string, { readonly label: string | Msg; readonly description: string }>
@@ -130,14 +127,17 @@ export function collectLimitNotices(
 
 /** @public */
 export function formatDuration(ms: number, resolve: M = mSource): string {
-  const remaining = Math.max(0, ms);
-  const days = Math.floor(remaining / DAY);
-  const hours = Math.floor((remaining % DAY) / HOUR);
-  const minutes = Math.floor((remaining % HOUR) / MINUTE);
-  if (days > 0) return resolve(msg`${{ days }}d ${{ hours }}h`);
-  if (hours > 0) return resolve(msg`${{ hours }}h ${{ minutes }}m`);
-  // Time still left under a minute counts as a minute, so a countdown never reads "0m" early.
-  return resolve(msg`${{ minutes: remaining > 0 ? Math.max(1, minutes) : 0 }}m`);
+  const parts = usageDurationParts(ms);
+  if (parts.unit === "days") {
+    const { days, hours } = parts;
+    return resolve(msg`${{ days }}d ${{ hours }}h`);
+  }
+  if (parts.unit === "hours") {
+    const { hours, minutes } = parts;
+    return resolve(msg`${{ hours }}h ${{ minutes }}m`);
+  }
+  const { minutes } = parts;
+  return resolve(msg`${{ minutes }}m`);
 }
 
 /** @public */
