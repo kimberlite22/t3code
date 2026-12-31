@@ -183,7 +183,7 @@ describe("new-task branch checkout", () => {
     });
     expect(result._tag).toBe("Success");
     if (result._tag !== "Success") throw new Error("Worktree selection failed");
-    expect(result.value.worktreePath).toBe(worktreePath);
+    expect(NodePath.normalize(result.value.worktreePath ?? "")).toBe(worktreePath);
     expect((await git("branch", "--show-current")).stdout.trim()).toBe("main");
     expect(await NodeFSP.readFile(NodePath.join(worktreePath, "file.txt"), "utf8")).toBe(
       "feature\n",
