@@ -89,24 +89,28 @@ describe("visibleAnimation", () => {
       className: "test-skeleton",
       timeout: 4000,
     },
-  ])("keeps stepped $name advancing after its row moves twice", async ({ className, timeout }) => {
-    using fixture = mountFixture();
-    const row = document.createElement("div");
-    row.className = className;
-    row.textContent = "Working";
-    fixture.listA.append(row);
-    fixture.track(observeSteppedAnimation(row));
+  ])(
+    "keeps stepped $name advancing after its row moves twice",
+    { timeout: 15_000 },
+    async ({ className, timeout }) => {
+      using fixture = mountFixture();
+      const row = document.createElement("div");
+      row.className = className;
+      row.textContent = "Working";
+      fixture.listA.append(row);
+      fixture.track(observeSteppedAnimation(row));
 
-    await expect.poll(() => animationTimes(row)[0] ?? 0, { timeout }).toBeGreaterThan(0);
+      await expect.poll(() => animationTimes(row)[0] ?? 0, { timeout }).toBeGreaterThan(0);
 
-    fixture.listB.append(row);
-    await new Promise((resolve) => requestAnimationFrame(resolve));
-    fixture.listC.append(row);
-    await new Promise((resolve) => requestAnimationFrame(resolve));
-    const afterMove = animationTimes(row)[0] ?? 0;
+      fixture.listB.append(row);
+      const afterFirstMove = animationTimes(row)[0] ?? 0;
+      await expect.poll(() => animationTimes(row)[0] ?? 0, { timeout }).not.toBe(afterFirstMove);
 
-    await expect.poll(() => animationTimes(row)[0] ?? 0, { timeout }).not.toBe(afterMove);
-  });
+      fixture.listC.append(row);
+      const afterSecondMove = animationTimes(row)[0] ?? 0;
+      await expect.poll(() => animationTimes(row)[0] ?? 0, { timeout }).not.toBe(afterSecondMove);
+    },
+  );
 
   it("keeps live-activity-focus running after its row moves twice", async () => {
     using fixture = mountFixture();
@@ -130,11 +134,11 @@ describe("visibleAnimation", () => {
       .toEqual(["running", "running"]);
 
     fixture.listB.append(wrap);
-    await new Promise((resolve) => requestAnimationFrame(resolve));
-    fixture.listC.append(wrap);
-    await new Promise((resolve) => requestAnimationFrame(resolve));
-    const afterMove = animationTimes(wrap);
+    const afterFirstMove = animationTimes(wrap);
+    await expect.poll(() => animationTimes(wrap), { timeout: 3000 }).not.toEqual(afterFirstMove);
 
-    await expect.poll(() => animationTimes(wrap), { timeout: 3000 }).not.toEqual(afterMove);
+    fixture.listC.append(wrap);
+    const afterSecondMove = animationTimes(wrap);
+    await expect.poll(() => animationTimes(wrap), { timeout: 3000 }).not.toEqual(afterSecondMove);
   });
 });
