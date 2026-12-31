@@ -5,6 +5,7 @@ import {
   type EnvironmentOrchestrationWorktreeThreadsResponse,
   ModelSelection,
   NonNegativeInt,
+  OrchestratorMcpClientRequestId,
   OrchestratorMcpFailure,
   OrchestratorMcpThreadListResult,
   OrchestratorMcpThreadPullRequest,
@@ -358,6 +359,7 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
     readonly baseDir: Option.Option<string>;
     readonly json: boolean;
     readonly clientLabel?: string;
+    readonly requestNamespace?: string;
   },
   run: (tools: ThreadTools) => Effect.Effect<A, E, R>,
 ) {
@@ -378,6 +380,9 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
         // the project's default mode, never at this ceiling by default.
         access: "full-access",
         peerLink: false,
+        ...(flags.requestNamespace === undefined
+          ? {}
+          : { requestNamespace: flags.requestNamespace }),
         client: { deviceType: "bot" },
       }),
       (session) =>
@@ -1408,10 +1413,34 @@ const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(func
   return requestId;
 });
 
+const keyFlag = Flag.String("key").pipe(
+  Flag.withDescription(
+    "Names this message: sending again with the same key on this thread is the same send, not a second one.",
+  ),
+  Flag.optional,
+);
+const decodeClientRequestId = Schema.decodeUnknownEffect(OrchestratorMcpClientRequestId);
+const readKeyFlag = Effect.fn("cli.thread.readKeyFlag")(function* (key: Option.Option<string>) {
+  if (Option.isNone(key)) return undefined;
+  if (key.value.trim() === "") {
+    return yield* new ThreadUsageError({ detail: "--key cannot be blank." });
+  }
+  return yield* decodeClientRequestId(key.value).pipe(
+    Effect.mapError(
+      (cause) =>
+        new ThreadUsageError({
+          detail: "--key must be 1 to 256 characters with valid Unicode.",
+          cause,
+        }),
+    ),
+  );
+});
+
 const threadSendCommand = Command.make("send", {
   ...projectLocationFlags,
   thread: threadArgument,
   message: messageArgument,
+  key: keyFlag,
   outputSchema: outputSchemaFlag,
   wait: waitFlag,
   json: jsonFlag,
@@ -1424,8 +1453,11 @@ const threadSendCommand = Command.make("send", {
       const threadId = yield* decodeThreadId(flags.thread);
       const message = yield* readMessageArgument(flags.message);
       const output = yield* readOutputSchema(flags.outputSchema);
+      const clientRequestId = yield* readKeyFlag(flags.key);
       yield* withThreadTools(
-        flags,
+        clientRequestId === undefined
+          ? flags
+          : { ...flags, requestNamespace: `cli:thread-send:${threadId}` },
         Effect.fn("cli.thread.send")(function* (tools) {
           // Work already running when this is sent is not this message's to wait for.
           const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;
@@ -1448,7 +1480,13 @@ const threadSendCommand = Command.make("send", {
           }
           const sent = yield* tools.call(
             "t3_thread_send",
-            { threadId, message, mode: "queue", ...output },
+            {
+              threadId,
+              message,
+              mode: "queue",
+              ...output,
+              ...(clientRequestId === undefined ? {} : { clientRequestId }),
+            },
             OrchestratorMcpThreadSendResult,
           );
           if (flags.wait) {

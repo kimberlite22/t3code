@@ -1212,3 +1212,77 @@ it.effect("list --worktree queries owning threads and prints links in JSON and t
     ),
   ),
 );
+
+it.effect("send passes --key as clientRequestId, omits it otherwise, and rejects invalid keys", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-send-key-" });
+    yield* persistServerRuntimeState({
+      path: path.join(baseDir, "userdata", "server-runtime.json"),
+      state: yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: 3_773,
+      }),
+    });
+    const sendCalls: Array<unknown> = [];
+    const withSession = provideToolSession((tool, args) => {
+      if (tool === "t3_pending_request") {
+        return Effect.succeed({ structuredContent: { requestIds: [] } });
+      }
+      if (tool === "t3_thread_send") {
+        sendCalls.push(args);
+        return Effect.succeed({
+          structuredContent: {
+            threadId,
+            messageId: "msg-1",
+            runId,
+            status: "queued",
+            delivery: "queued",
+          },
+        });
+      }
+      return Effect.die(`unexpected ${tool} call`);
+    });
+    const send = (extra: ReadonlyArray<string>) =>
+      Command.runWith(threadCommand, { version: "0.0.0" })([
+        "send",
+        threadId,
+        "hello",
+        ...extra,
+        "--base-dir",
+        baseDir,
+      ]).pipe(withSession);
+
+    yield* send(["--key", "retry-1"]);
+    yield* send(["--key", "  retry-1  "]);
+    yield* send([]);
+
+    assert.deepStrictEqual(sendCalls, [
+      { threadId, message: "hello", mode: "queue", clientRequestId: "retry-1" },
+      { threadId, message: "hello", mode: "queue", clientRequestId: "retry-1" },
+      { threadId, message: "hello", mode: "queue" },
+    ]);
+
+    for (const [value, detail] of [
+      ["", "--key cannot be blank."],
+      ["   ", "--key cannot be blank."],
+      ["a".repeat(257), "--key must be 1 to 256 characters with valid Unicode."],
+      ["\ud800", "--key must be 1 to 256 characters with valid Unicode."],
+    ] as const) {
+      const error = yield* Effect.flip(send(["--key", value]));
+      assert.strictEqual(error.message, detail);
+    }
+    assert.strictEqual(sendCalls.length, 3);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        NetService.layer,
+        ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+      ),
+    ),
+  ),
+);

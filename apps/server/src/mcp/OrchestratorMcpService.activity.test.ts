@@ -1574,4 +1574,84 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
       }).pipe(Effect.provide(layer));
     }),
   );
+
+  it.effect(
+    "repeated clientRequestId under a shared CLI namespace reuses acceptance while ordinary sends stay distinct",
+    () =>
+      Effect.gen(function* () {
+        const targetId = ThreadId.make("thread-mcp-cli-send-key");
+        const targetShell = makeShell({
+          threadId: targetId,
+          title: "CLI send key target",
+          creationSource: "web",
+          status: "completed",
+        });
+        const targetProjection = makeProjection(targetShell, {
+          runs: [makeRun({ id: activeRunId, threadId: targetId, ordinal: 1, status: "completed" })],
+        });
+        const accepted = new Map<string, ThreadManagementService.ThreadManagementSendResult>();
+        const sends: Array<ThreadManagementService.ThreadManagementSendInput> = [];
+        let nextRun = 0;
+        const layer = layerService({
+          getThreadRecords: () => Effect.succeed(targetProjection),
+          getProjectThreadRecords: () => Effect.succeed(targetProjection),
+          getThreadShell: (id) => Effect.succeed(id === targetId ? targetShell : null),
+          hasReceipt: (commandId) => Effect.succeed(accepted.has(commandId)),
+          sendToThread: (input) => {
+            const existing = accepted.get(input.commandId);
+            if (existing !== undefined) return Effect.succeed(existing);
+            sends.push(input);
+            const result = makeSendResult(input, RunId.make(`run-cli-send-${++nextRun}`));
+            accepted.set(input.commandId, result);
+            return Effect.succeed(result);
+          },
+        });
+        const makeCliScope = (
+          sessionId: string,
+          requestNamespace?: string,
+        ): McpInvocationContext.McpInvocationScope => ({
+          environmentId,
+          requestNamespace: requestNamespace ?? `client:${sessionId}`,
+          thread: undefined,
+          client: { sessionId, label: "t3 thread cli", access: "full-access" },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const cliNamespace = `cli:thread-send:${targetId}`;
+          const firstKeyed = yield* service.sendToThread(makeCliScope("cli-1", cliNamespace), {
+            threadId: targetId,
+            message: "hello",
+            mode: "queue",
+            clientRequestId: "retry-1",
+          });
+          const secondKeyed = yield* service.sendToThread(makeCliScope("cli-2", cliNamespace), {
+            threadId: targetId,
+            message: "hello",
+            mode: "queue",
+            clientRequestId: "retry-1",
+          });
+          expect(secondKeyed.messageId).toBe(firstKeyed.messageId);
+          expect(secondKeyed.runId).toBe(firstKeyed.runId);
+          expect(sends).toHaveLength(1);
+
+          const firstPlain = yield* service.sendToThread(makeCliScope("cli-3"), {
+            threadId: targetId,
+            message: "hello",
+            mode: "queue",
+          });
+          const secondPlain = yield* service.sendToThread(makeCliScope("cli-4"), {
+            threadId: targetId,
+            message: "hello",
+            mode: "queue",
+          });
+          expect(firstPlain.messageId).not.toBe(secondPlain.messageId);
+          expect(firstPlain.runId).not.toBe(secondPlain.runId);
+          expect(sends).toHaveLength(3);
+          expect(sends[1]?.commandId).not.toBe(sends[2]?.commandId);
+        }).pipe(Effect.provide(layer));
+      }),
+  );
 });

@@ -483,6 +483,47 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
       }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
     );
 
+    it.effect("preserves a signed requestNamespace across distinct MCP client sessions", () =>
+      Effect.gen(function* () {
+        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const issue = (requestNamespace?: string) =>
+          serverAuth.issueMcpClientSession({
+            label: "t3 thread cli",
+            access: "full-access",
+            peerLink: false,
+            ...(requestNamespace === undefined ? {} : { requestNamespace }),
+            client: requestMetadata,
+          });
+        const first = yield* issue("cli:thread-send:thread-1");
+        const second = yield* issue("cli:thread-send:thread-1");
+        const plain = yield* issue();
+
+        expect(first.sessionId).not.toBe(second.sessionId);
+        expect(
+          (yield* serverAuth.authenticateMcpClient(makeBearerRequest(first.token)))
+            .requestNamespace,
+        ).toBe("cli:thread-send:thread-1");
+        expect(
+          (yield* serverAuth.authenticateMcpClient(makeBearerRequest(second.token)))
+            .requestNamespace,
+        ).toBe("cli:thread-send:thread-1");
+        expect(
+          (yield* serverAuth.authenticateMcpClient(makeBearerRequest(plain.token)))
+            .requestNamespace,
+        ).toBeUndefined();
+
+        expect(yield* serverAuth.revokeSession(first.sessionId)).toBe(true);
+        const revoked = yield* Effect.flip(
+          serverAuth.authenticateMcpClient(makeBearerRequest(first.token)),
+        );
+        expect(revoked._tag).toBe("ServerAuthInvalidCredentialError");
+        expect(
+          (yield* serverAuth.authenticateMcpClient(makeBearerRequest(second.token)))
+            .requestNamespace,
+        ).toBe("cli:thread-send:thread-1");
+      }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
+    );
+
     it.effect("preserves pairing grants after rejecting scopes they do not grant", () =>
       Effect.gen(function* () {
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;

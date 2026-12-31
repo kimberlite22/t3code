@@ -642,7 +642,7 @@ export const layerMcpClientAuthenticator = Layer.effect(
               Clock.currentTimeMillis,
               (client, issuedAt): McpInvocationContext.McpInvocationScope => ({
                 environmentId,
-                requestNamespace: `client:${client.sessionId}`,
+                requestNamespace: client.requestNamespace ?? `client:${client.sessionId}`,
                 thread: undefined,
                 client: {
                   sessionId: client.sessionId,
