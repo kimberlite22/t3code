@@ -9291,7 +9291,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           yield* writeTextFile(
             cwd,
             ".gitignore",
-            ".env\nnode_modules/\nbuild/\nout/\n*.tsbuildinfo\n",
+            ".env\nnode_modules/\nbuild/\nout/\n.vite-hooks/_/\n*.tsbuildinfo\n",
           );
           yield* git(cwd, ["add", ".gitignore"]);
           yield* git(cwd, ["commit", "-m", "ignore local data"]);
@@ -9309,6 +9309,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           });
           yield* writeTextFile(worktreePath, ".env", "SECRET=1\n");
           yield* writeTextFile(worktreePath, "node_modules/pkg/index.js", "x\n");
+          yield* writeTextFile(worktreePath, ".vite-hooks/_/pre-commit", "#!/bin/sh\n");
           yield* writeTextFile(worktreePath, "build/out.txt", "output\n");
           yield* writeTextFile(worktreePath, "out/bundle.js", "bundle\n");
           yield* writeTextFile(worktreePath, "tsconfig.tsbuildinfo", "{}\n");
@@ -9322,6 +9323,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             assert.include(refused.failure.detail, "force: true");
             assert.notInclude(refused.failure.detail, "--force");
             assert.notInclude(refused.failure.detail, "node_modules");
+            assert.notInclude(refused.failure.detail, ".vite-hooks");
             assert.notInclude(refused.failure.detail, "tsbuildinfo");
           }
           assert.isTrue(NodeFS.existsSync(pathService.join(worktreePath, ".env")));

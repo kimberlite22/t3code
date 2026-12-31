@@ -39,7 +39,14 @@ function isKnownBuildOutput(entryPath: string): boolean {
   const trimmed = entryPath.replace(/\/+$/, "");
   const slash = trimmed.lastIndexOf("/");
   const base = slash === -1 ? trimmed : trimmed.slice(slash + 1);
-  return KNOWN_BUILD_OUTPUT_ENTRIES.has(base) || base.endsWith(".tsbuildinfo");
+  return (
+    KNOWN_BUILD_OUTPUT_ENTRIES.has(base) ||
+    base.endsWith(".tsbuildinfo") ||
+    trimmed === ".vite-hooks/_" ||
+    trimmed.endsWith("/.vite-hooks/_") ||
+    trimmed.startsWith(".vite-hooks/_/") ||
+    trimmed.includes("/.vite-hooks/_/")
+  );
 }
 
 export const checkUnexpectedIgnoredFiles = Effect.fn("WorktreeRemoval.checkUnexpectedIgnoredFiles")(
@@ -60,7 +67,7 @@ export const checkUnexpectedIgnoredFiles = Effect.fn("WorktreeRemoval.checkUnexp
         "--untracked-files=normal",
         "--ignore-submodules=none",
       ],
-      maxOutputBytes: STATUS_CHECK_MAX_BYTES,
+      maxOutputBytes: INDEX_LIST_MAX_BYTES,
       appendTruncationMarker: true,
       timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS,
       ...(input.env === undefined ? {} : { env: input.env }),

@@ -652,5 +652,7 @@ export const inspectWorktree = Effect.fn("SwarmHost.inspectWorktree")(function* 
     ...check,
     dirty: Boolean(status.stdout) || ignored.truncated || ignored.files.length > 0,
     unmerged: !!ahead.stdout,
+    ...(ignored.truncated ? { ignoredTruncated: true } : {}),
+    ...(ignored.files.length > 0 ? { ignoredFiles: ignored.files } : {}),
   };
 }, Effect.mapError(asFailure));
