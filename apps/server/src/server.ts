@@ -729,7 +729,7 @@ const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
   ),
 );
 
-export const layerOrchestrationApplication = Layer.mergeAll(
+const layerOrchestrationApplication = Layer.mergeAll(
   CheckpointDiffQuery.layer,
   NativeChildWorkQuery.layer,
   AgentReviewService.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
@@ -1527,9 +1527,10 @@ const layerMakeServer = Layer.unwrap(
   }),
 ).pipe(Layer.provide(ProcessRunner.layer));
 
-export const runServer = Layer.launch(
+/** Everything `runServer` launches. Exported so a test can build the same wiring. */
+export const layerServer = layerMakeServer.pipe(
   // For the layers above whose spawner requirement is not met by one of them.
-  layerMakeServer.pipe(
-    Layer.provide(ProcessLauncher.layerServer.pipe(Layer.provide(layerSpawner))),
-  ),
+  Layer.provide(ProcessLauncher.layerServer.pipe(Layer.provide(layerSpawner))),
 );
+
+export const runServer = Layer.launch(layerServer);
