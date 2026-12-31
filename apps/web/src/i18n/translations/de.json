@@ -3720,6 +3720,8 @@
   "756cd5b9680a8ab3": "Ziel hat ein Nutzungslimit erreicht",
   "f3ab6e5bf749dd05": "Ziel hat sein Token-Budget erreicht",
   "caf3f25b645c4205": "Ziel erreicht",
+  "aaf364805c19323b": ["Goal active, ", ["subtitle"]],
+  "7b68fc2b69a75a88": "Goal active",
   "c2c6dc4b52093b02": [["used"], " Tokens"],
   "7c23536b145592bd": [["used"], " / ", ["budget"], " Tokens"],
   "74af4f04a85b01e1": [

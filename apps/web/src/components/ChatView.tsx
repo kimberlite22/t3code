@@ -131,6 +131,7 @@ import {
   deriveRunlessWorkStartedAt,
   deriveThreadActivityRun,
   deriveLatestThreadRun,
+  activeGoalLabel,
   presentProviderStarting,
   pendingProviderStartup,
   deriveThreadPendingBackgroundTasks,
@@ -4465,6 +4466,7 @@ export default function ChatView(props: ChatViewProps) {
               activeThreadId={activeThread.id}
               isServerThread={isServerThread}
               activeThreadTitle={activeThread.title}
+              activeGoalLabel={activeGoalLabel(activeThreadShell?.goal, messages)}
               activeThreadLinkOrigin={
                 activeThreadShell?.linkOrigin == null
                   ? null

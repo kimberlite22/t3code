@@ -9,6 +9,7 @@ import {
   threadCheckers,
 } from "@t3tools/client-runtime/thread-checkers";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { activeGoalLabel } from "@t3tools/client-runtime/state/thread-execution";
 import {
   threadTitleSnoozes,
   threadTitleActions,
@@ -203,7 +204,7 @@ export function ThreadHeader(props: {
     <AppBar
       title={props.title}
       titleMenu={{ items: titleMenu, paneWidth: panes.contentPaneWidth }}
-      subtitle={props.subtitle}
+      subtitle={activeGoalLabel(props.thread?.goal, m, props.subtitle) ?? props.subtitle}
       subtitleAccent={props.subtitleAccent}
       onBackToList={goBack}
       backInSplitView={
