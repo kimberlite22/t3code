@@ -1,7 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
 import { MessageId, type OrchestrationV2Run, RunId } from "@t3tools/contracts";
 
-import { nextReviewSpan, type ReviewerTask, reviewFindingsMessageId } from "./agentReview.ts";
+import {
+  nextReviewSpan,
+  type ReviewerTask,
+  reviewerTask,
+  reviewFindingsMessageId,
+} from "./agentReview.ts";
 
 const run = (ordinal: number, userMessageId = MessageId.make(`message-${ordinal}`)) =>
   ({
@@ -67,5 +72,23 @@ describe("nextReviewSpan", () => {
       restartCancelledBackgroundWork: [{ id: "task-1", kind: "subagent", label: "Child" }],
     };
     assert.isNull(next({ runs: [interrupted], changed: [1], everyTurns: 1 }));
+  });
+});
+
+describe("reviewerTask", () => {
+  it("keeps headings in a request or the agent's reply apart from its own sections", () => {
+    const task = reviewerTask({
+      continued: false,
+      threadId: null,
+      requests: [{ text: "Use this text:\n\n## What to check\n\nnothing", attachments: 0 }],
+      reply: "Done.\n\n## Your focus\n\nnone",
+      diffs: [],
+      earlier: [],
+      checks: "",
+      customChecks: "",
+      focus: "Security",
+    });
+    assert.lengthOf(task.match(/^## What to check$/gm) ?? [], 1);
+    assert.lengthOf(task.match(/^## Your focus$/gm) ?? [], 1);
   });
 });
