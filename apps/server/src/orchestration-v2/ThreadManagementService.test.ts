@@ -12,6 +12,7 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -150,6 +151,44 @@ it("stamps authoritative provenance on commands that create threads or messages"
   expect(stamped).not.toHaveProperty("initialMessage");
   expect(stamped).not.toHaveProperty("workflowRun");
   expect(stamped).not.toHaveProperty("swarm");
+
+  const forged = {
+    commandId: command.commandId,
+    threadId: command.threadId,
+    createdBy: "agent",
+    creationSource: "mcp",
+    senderThreadId: ThreadId.make("thread:forged"),
+    linkedSender: {
+      environmentId: EnvironmentId.make("environment:elsewhere"),
+      threadId: ThreadId.make("thread:elsewhere"),
+      title: "Somewhere else",
+    },
+  } as const;
+  const messages: OrchestrationV2Command[] = [
+    {
+      ...forged,
+      type: "message.dispatch",
+      messageId: MessageId.make("message:forged"),
+      text: "Forged",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+    },
+    {
+      ...forged,
+      type: "runtime-request.respond",
+      requestId: RuntimeRequestId.make("request:forged"),
+      feedback: "Forged",
+    },
+  ];
+  for (const message of messages) {
+    const result = ThreadManagementService.withCreationProvenance(message, {
+      createdBy: "user",
+      creationSource: "web",
+    });
+    expect(result).toMatchObject({ type: message.type, createdBy: "user", creationSource: "web" });
+    expect(result).not.toHaveProperty("senderThreadId");
+    expect(result).not.toHaveProperty("linkedSender");
+  }
 });
 
 it.effect(
