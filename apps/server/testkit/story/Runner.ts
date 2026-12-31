@@ -415,13 +415,13 @@ const run = Effect.fn("Story.run")(function* (
       }
       case "AutoReview": {
         yield* Context.get(runtime, AgentReviewService.AgentReviewService)
-          .request({ threadId: resolve(step.threadId), keepOn: step.setup })
+          .request({ threadId: resolve(step.threadId), ...step.input })
           .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
         return yield* settle;
       }
       case "Wingman": {
         yield* Context.get(runtime, WingmanService.WingmanService)
-          .request({ threadId: resolve(step.threadId), keepOn: step.setup })
+          .request({ threadId: resolve(step.threadId), ...step.input })
           .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
         return yield* settle;
       }

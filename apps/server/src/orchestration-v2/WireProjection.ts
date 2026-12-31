@@ -969,7 +969,11 @@ export function projectContextHandoffForWire(
 
 function projectThreadForWire(thread: OrchestrationV2AppThread): OrchestrationV2AppThread {
   if (thread.agentReviewRequestId === undefined) return thread;
-  const { agentReviewRequestId: _agentReviewRequestId, ...rest } = thread;
+  const {
+    agentReviewRequestId: _agentReviewRequestId,
+    agentReviewRequestOnce: _agentReviewRequestOnce,
+    ...rest
+  } = thread;
   return rest;
 }
 

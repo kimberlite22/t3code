@@ -2,7 +2,7 @@ import {
   CHECKER_COMMAND_UNAVAILABLE,
   CHECKER_TEXTS,
   type ThreadChecker,
-  type ThreadCheckerSetup,
+  type ThreadCheckerRequest,
 } from "@t3tools/client-runtime/thread-checkers";
 import * as Equal from "effect/Equal";
 import { type M, useMessages, msg } from "gt-react";
@@ -336,7 +336,7 @@ interface ComposerSendInput {
   /** The checkers this thread can have. */
   readonly checkers: ReadonlyArray<ThreadChecker>;
   /** Runs `/autoreview` or `/wingman`. False keeps the draft. */
-  readonly onSetUpChecker: (command: ThreadCheckerSetup) => Promise<boolean>;
+  readonly onSetUpChecker: (command: ThreadCheckerRequest) => Promise<boolean>;
   readonly handleNewThreadInActiveProject: () => void;
   readonly persistThreadSettingsForNextTurn: (input: {
     threadId: ThreadId;

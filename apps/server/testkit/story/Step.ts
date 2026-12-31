@@ -1,4 +1,5 @@
 import type {
+  AgentReviewSetup,
   AgentReviewStartInput,
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
@@ -6,6 +7,7 @@ import type {
   OrchestrationV2ThreadShell,
   ThreadId,
   WingmanLookInput,
+  WingmanSetup,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as Duration from "effect/Duration";
@@ -63,8 +65,16 @@ export type Step =
       readonly expected: ReadonlyArray<RunStatusSpec>;
     }
   | { readonly _tag: "Reviewer"; readonly threadId: ThreadId; readonly as: ThreadId }
-  | { readonly _tag: "AutoReview"; readonly threadId: ThreadId; readonly setup: AgentReviewSetup }
-  | { readonly _tag: "Wingman"; readonly threadId: ThreadId; readonly setup: WingmanSetup }
+  | {
+      readonly _tag: "AutoReview";
+      readonly threadId: ThreadId;
+      readonly input: Omit<AgentReviewStartInput, "threadId">;
+    }
+  | {
+      readonly _tag: "Wingman";
+      readonly threadId: ThreadId;
+      readonly input: Omit<WingmanLookInput, "threadId">;
+    }
   | { readonly _tag: "Absent"; readonly threadId: ThreadId }
   | {
       readonly _tag: "BrowserFocus";
@@ -165,22 +175,32 @@ export const reviewer = (threadId: ThreadId, options: { readonly as: ThreadId })
   as: options.as,
 });
 
-type AgentReviewSetup = NonNullable<AgentReviewStartInput["keepOn"]>;
-
-/** Keeps reviews on for the thread with this setup, like `/autoreview`. */
+/** Keeps reviews on for the thread with this setup, like `/autoreview on`. */
 export const autoReview = (threadId: ThreadId, setup: AgentReviewSetup): Step => ({
   _tag: "AutoReview",
   threadId,
-  setup,
+  input: { keepOn: setup },
 });
 
-type WingmanSetup = NonNullable<WingmanLookInput["keepOn"]>;
+/** Reviews the thread's work once with this setup, like `/autoreview`. */
+export const reviewOnce = (threadId: ThreadId, setup: AgentReviewSetup): Step => ({
+  _tag: "AutoReview",
+  threadId,
+  input: { once: setup },
+});
 
-/** Turns Wingman on for the thread and has it look now, like `/wingman`. */
+/** Turns Wingman on for the thread and has it look now, like `/wingman on`. */
 export const wingman = (threadId: ThreadId, setup: WingmanSetup = {}): Step => ({
   _tag: "Wingman",
   threadId,
-  setup,
+  input: { keepOn: setup },
+});
+
+/** Has Wingman look once with this setup, like `/wingman`. */
+export const wingmanOnce = (threadId: ThreadId, setup: WingmanSetup): Step => ({
+  _tag: "Wingman",
+  threadId,
+  input: { once: setup },
 });
 
 export const absent = (threadId: ThreadId): Step => ({ _tag: "Absent", threadId });

@@ -81,9 +81,11 @@ export function nextReviewSpan(input: {
   readonly requested: boolean;
   /** The thread got checks or a reviewer the last round did not have, so it is due once more. */
   readonly newSetup: boolean;
-  readonly settings: Pick<AgentReviewSettings, "trigger" | "everyTurns" | "maxRounds">;
+  readonly settings: Pick<AgentReviewSettings, "trigger" | "everyTurns">;
+  /** What the last review goes on with, which can have been asked for with its own setup. */
+  readonly continuing: Pick<AgentReviewSettings, "trigger" | "maxRounds">;
 }): ReviewSpan | null {
-  const { settings } = input;
+  const { settings, continuing } = input;
   const latest = input.runs.at(-1);
   if (latest === undefined) return null;
   const previous = input.previous[0]?.review;
@@ -112,15 +114,15 @@ export function nextReviewSpan(input: {
   };
   const dueRound = (): ReviewSpan | null => {
     if (unreviewed.length === 0) return null;
-    const counted =
-      settings.trigger === "every-turn"
+    const countedBy = (trigger: AgentReviewSettings["trigger"]) =>
+      trigger === "every-turn"
         ? unreviewed
         : unreviewed.filter((run) => input.changedRunIds.has(run.id));
     if (previous !== undefined && continues) {
       if (!input.automatic && previous.requested !== true) return null;
-      if (settings.maxRounds !== null && previous.round >= settings.maxRounds) return null;
+      if (continuing.maxRounds !== null && previous.round >= continuing.maxRounds) return null;
       // Counting only turns with changes, an answer without one leaves the decision to the user.
-      if (counted.length === 0) return null;
+      if (countedBy(continuing.trigger).length === 0) return null;
       const from = input.runs.find((run) => run.id === previous.fromRunId)?.ordinal ?? 0;
       return {
         runs: completed.filter((run) => run.ordinal >= from),
@@ -128,6 +130,7 @@ export function nextReviewSpan(input: {
         requested: previous.requested === true,
       };
     }
+    const counted = countedBy(settings.trigger);
     if (!input.automatic || counted.length < settings.everyTurns) return null;
     // A thread's first automatic review leaves out the turns from before reviews were on.
     const first = previous === undefined ? counted.at(-settings.everyTurns) : unreviewed[0];

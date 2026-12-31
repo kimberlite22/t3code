@@ -115,6 +115,7 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         // The source's rewind and queued one-off review request stay with the source thread.
         rollbackRequestId: _rollbackRequestId,
         agentReviewRequestId: _agentReviewRequestId,
+        agentReviewRequestOnce: _agentReviewRequestOnce,
         // Attention alerts stay with the source thread.
         attention: _attention,
         // A side chat or a hidden fork joins no group, and no fork does while Thread groups is off.

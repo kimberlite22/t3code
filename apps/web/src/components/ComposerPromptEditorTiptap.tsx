@@ -51,6 +51,7 @@ import {
   serializeAssistantCitation,
   withAssistantCitationComment,
 } from "@t3tools/shared/assistantCitations";
+import type { ThreadChecker } from "@t3tools/shared/composerTrigger";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
   encodeComposerContextClipboardHtml,
@@ -183,6 +184,7 @@ import {
   type AssistantCitationOccurrence,
 } from "./chat/assistantCitationCommentDismissal";
 import { composerCodeBlockHighlight } from "./composerCodeBlockHighlight";
+import { ComposerCommandFieldsExtension, showCommandFields } from "./composerCommandFields";
 import {
   importPastedComposerText,
   type PastedComposerClipboard,
@@ -232,6 +234,8 @@ export interface ComposerPromptEditorProps {
     | ((fragment: ComposerContextClipboardFragment) => ReadonlyMap<string, string>)
     | undefined;
   skills: ReadonlyArray<ServerProviderSkill>;
+  /** Whose commands show what follows them as named parts. */
+  commandCheckers?: ReadonlyArray<ThreadChecker> | undefined;
   disabled: boolean;
   workspaceUnavailable?: boolean;
   placeholder: string;
@@ -1160,6 +1164,8 @@ function installSteadyIdleCaret(editor: TiptapEditor) {
   };
 }
 
+const NO_CHECKERS: ReadonlyArray<ThreadChecker> = [];
+
 const SILENT_SELECTION_META = "composerSilentSelection";
 
 const questionAnswerKey = (draftKey: string) => `${draftKey}\u0000answer`;
@@ -1273,6 +1279,7 @@ function createComposerExtensions(richText: boolean) {
     ComposerCitationExtension,
     ComposerContextReferenceExtension,
     ComposerChipSelectionExtension,
+    ComposerCommandFieldsExtension,
     ComposerImeSelectAll,
     ...(richText
       ? [
@@ -1373,6 +1380,7 @@ function ComposerPromptEditorTiptapInner(
     buildContextClipboardFragment,
     importContextFragment,
     skills,
+    commandCheckers = NO_CHECKERS,
     disabled,
     workspaceUnavailable = false,
     placeholder,
@@ -2505,6 +2513,11 @@ function ComposerPromptEditorTiptapInner(
     );
     if (replacements.length > 0) replaceSkillChips(editor, replacements);
   }, [editor, literalText, modelKeys, skills]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the ProseMirror plugin which commands this thread has
+  useLayoutEffect(() => {
+    if (editor) showCommandFields(editor, literalText ? NO_CHECKERS : commandCheckers);
+  }, [commandCheckers, editor, literalText]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the mounted editor's visible text anchored while its DOM width changes
   useLayoutEffect(() => {

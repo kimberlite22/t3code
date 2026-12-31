@@ -4,7 +4,7 @@ import {
   type CheckerOutcome,
   runCheckerAction,
   setUpChecker,
-  type ThreadCheckerSetup,
+  type ThreadCheckerRequest,
   threadCheckerActionOf,
 } from "@t3tools/client-runtime/thread-checkers";
 import type { ModelSelection, ScopedThreadRef } from "@t3tools/contracts";
@@ -49,13 +49,13 @@ function report(outcome: CheckerOutcome, m: M): boolean {
   return outcome.changed;
 }
 
-/** Gives a thread its setup for reviews or Wingman. Resolves false when nothing changed. */
+/** Checks a thread once or gives it its setup. Resolves false when nothing changed. */
 export function useSetUpChecker() {
   const m = useMessages();
   const commands = useCheckerCommands();
   return async (
     thread: ScopedThreadRef,
-    setup: ThreadCheckerSetup,
+    request: ThreadCheckerRequest,
     /** The composer's model pick when it is not saved on the thread yet. */
     picked?: ModelSelection,
   ): Promise<boolean> => {
@@ -68,7 +68,7 @@ export function useSetUpChecker() {
       },
       restore: () => useComposerDraftStore.getState().restoreModelSelection(thread, picked),
     };
-    const outcome = await setUpChecker(commands, thread, setup, m, pick);
+    const outcome = await setUpChecker(commands, thread, request, m, pick);
     if (outcome.changed && outcome.agentModel !== undefined) {
       // The pick checks the agent now, so new threads go back to the agent's model.
       useComposerDraftStore.getState().setStickyModelSelection(outcome.agentModel);

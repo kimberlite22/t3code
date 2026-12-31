@@ -370,6 +370,10 @@
       "types": "./src/threadPullRequests.ts",
       "import": "./src/threadPullRequests.ts"
     },
+    "./commandFields": {
+      "types": "./src/commandFields.ts",
+      "import": "./src/commandFields.ts"
+    },
     "./composerTrigger": {
       "types": "./src/composerTrigger.ts",
       "import": "./src/composerTrigger.ts"

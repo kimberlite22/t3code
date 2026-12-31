@@ -2,6 +2,7 @@ import {
   type AgentReviewer,
   type AgentReviewSettings,
   AgentReviewStartError,
+  type AgentReviewSetup,
   type AgentReviewStartInput,
   type AgentReviewStartResult,
   type AgentReviewThread,
@@ -110,7 +111,12 @@ const make = Effect.gen(function* () {
   /** Threads whose next step waits for background work to end. */
   const held = new Set<ThreadId>();
 
-  const setPendingRequest = (threadId: ThreadId, requestId: string | null, clearedId?: string) =>
+  const setPendingRequest = (
+    threadId: ThreadId,
+    requestId: string | null,
+    clearedId?: string,
+    once?: AgentReviewSetup,
+  ) =>
     threads.dispatch({
       type: "thread.agent-review.request.set",
       commandId: CommandId.make(
@@ -120,6 +126,7 @@ const make = Effect.gen(function* () {
       ),
       threadId,
       requestId,
+      ...(once === undefined ? {} : { once }),
     });
 
   const pendingRequestId = Effect.fnUntraced(function* (
@@ -137,19 +144,21 @@ const make = Effect.gen(function* () {
 
   const configuration = Effect.fn("AgentReviewService.configuration")(function* (
     thread: OrchestrationV2AppThread,
+    /** What one review was asked for with, on top of the thread's setup. */
+    once?: AgentReviewSetup,
   ) {
     const current = yield* settings.getSettings;
     const configured = resolveProjectSettings(current, thread.projectId).settings.agentReview;
-    const own = thread.agentReview;
+    const own: AgentReviewSetup = { ...thread.agentReview, ...once };
     const review: AgentReviewSettings = {
       ...configured,
       // A number of rounds only means something when the agent gets the findings.
-      ...(own?.maxRounds === undefined
+      ...(own.maxRounds === undefined
         ? {}
         : { maxRounds: own.maxRounds, followUp: "fix" as const }),
-      // A thread's own checks can be about how the agent stops, which a turn without changes shows.
-      ...(own?.checks === undefined ? {} : { trigger: "every-turn", everyTurns: 1 }),
-      ...(own?.reviewer === undefined
+      // Custom checks can be about how the agent stops, which a turn without changes shows.
+      ...(own.checks === undefined ? {} : { trigger: "every-turn", everyTurns: 1 }),
+      ...(own.reviewer === undefined
         ? {}
         : {
             reviewers: [{ id: "thread", modelSelection: own.reviewer, focus: "" }],
@@ -158,9 +167,13 @@ const make = Effect.gen(function* () {
     };
     return {
       review,
+      customChecks: own.checks ?? "",
+      once,
       // A swarm agent reports to its coordinator, whose own turns are reviewed.
       automatic:
-        own === undefined ? review.automatic && thread.swarm === undefined : own.mode === "on",
+        thread.agentReview === undefined
+          ? review.automatic && thread.swarm === undefined
+          : thread.agentReview.mode === "on",
       usable: review.reviewers.filter((reviewer) =>
         resolveProjectProviderInstanceEnabled(
           current,
@@ -297,6 +310,8 @@ const make = Effect.gen(function* () {
     return result;
   });
 
+  type Configuration = Effect.Success<ReturnType<typeof configuration>>;
+
   const chosenReviewers = (
     usable: ReadonlyArray<AgentReviewer>,
     review: AgentReviewSettings,
@@ -312,11 +327,11 @@ const make = Effect.gen(function* () {
     readonly thread: OrchestrationV2AppThread;
     readonly span: ReviewSpan;
     readonly previous: ReadonlyArray<ReviewerTask>;
-    readonly review: AgentReviewSettings;
-    readonly usable: ReadonlyArray<AgentReviewer>;
+    readonly configured: Configuration;
     readonly roundId?: string;
   }) {
-    const { thread, span, previous, review } = input;
+    const { thread, span, previous } = input;
+    const { review, customChecks, once } = input.configured;
     const from = span.runs[0];
     const last = span.runs.at(-1);
     if (from === undefined || last === undefined || last.rootNodeId === null) return [];
@@ -337,7 +352,7 @@ const make = Effect.gen(function* () {
       span.runs.filter((run) => run.ordinal > reviewedThrough).map((run) => run.id),
     );
     return yield* Effect.forEach(
-      chosenReviewers(input.usable, review, last),
+      chosenReviewers(input.configured.usable, review, last),
       Effect.fnUntraced(function* (reviewer) {
         const { modelSelection } = reviewer;
         // A reviewer on another model, or whose thread is gone, cannot pick up where it left off.
@@ -380,7 +395,7 @@ const make = Effect.gen(function* () {
                       : [],
                   ),
             checks: review.checks,
-            customChecks: thread.agentReview?.checks ?? "",
+            customChecks,
             focus: reviewer.focus,
           }),
           modelSelection,
@@ -392,15 +407,14 @@ const make = Effect.gen(function* () {
             round: span.round,
             maxRounds: review.maxRounds,
             ...(span.requested ? { requested: true as const } : {}),
+            ...(once === undefined ? {} : { once }),
             ...(thread.agentReview?.checks === undefined
               ? {}
               : { checks: thread.agentReview.checks }),
           },
           outputSchema: REVIEW_OUTPUT_SCHEMA,
         });
-        const roundKey = roundId.startsWith(`${thread.id}:`)
-          ? roundId
-          : `${thread.id}:${roundId}`;
+        const roundKey = roundId.startsWith(`${thread.id}:`) ? roundId : `${thread.id}:${roundId}`;
         const commandId = `server:agent-review:${roundKey}:${reviewer.id}`;
         const continued =
           own?.childThreadId == null
@@ -453,8 +467,7 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     round: ReadonlyArray<ReviewerTask>,
     outcome: ReviewOutcome,
-    review: AgentReviewSettings,
-    customChecks: string | undefined,
+    { review, customChecks }: Configuration,
   ) {
     const [first] = round;
     if (first === undefined || (outcome !== "changes-requested" && outcome !== "failed")) {
@@ -497,11 +510,13 @@ const make = Effect.gen(function* () {
       held.delete(threadId);
       return null;
     }
-    const { review, automatic, usable } = yield* configuration(thread);
+    const configured = yield* configuration(thread);
+    const { review, automatic } = configured;
     const previous = yield* reviewers(threadId);
     const requestedId = yield* pendingRequestId(thread, previous);
     if (!automatic && previous.length === 0 && requestedId === undefined) return null;
     const outcome = reviewOutcome(previous, review.approval);
+    const continuing = yield* configuration(thread, previous[0]?.review.once);
     if (previous.length > 0 && outcome === "running") return null;
     const { busy, runs } = yield* startedRuns(threadId);
     if (busy) return null;
@@ -517,11 +532,10 @@ const make = Effect.gen(function* () {
     if (
       previous.length > 0 &&
       (automatic || previous[0]?.review.requested === true) &&
-      (yield* handOn(threadId, previous, outcome, review, thread.agentReview?.checks))
+      (yield* handOn(threadId, previous, outcome, continuing))
     ) {
       return null;
     }
-    if (usable.length === 0) return null;
     const reviewedThrough = runs.find((run) => run.id === previous[0]?.review.runId)?.ordinal ?? 0;
     const unreviewed = runs.filter((run) => run.ordinal > reviewedThrough);
     const { checks, reviewer } = thread.agentReview ?? {};
@@ -540,22 +554,30 @@ const make = Effect.gen(function* () {
         previous.length > 0 &&
         ((checks !== undefined && checks !== previous[0]?.review.checks) ||
           (reviewer !== undefined &&
+            previous[0]?.review.once?.reviewer === undefined &&
             !previous.some(
               (task) =>
                 task.providerInstanceId === reviewer.instanceId && task.model === reviewer.model,
             ))),
       settings: review,
+      continuing: continuing.review,
     });
     if (span === null) {
       if (requestedId !== undefined) yield* setPendingRequest(threadId, null, requestedId);
       return null;
     }
+    const next =
+      requestedId !== undefined
+        ? yield* configuration(thread, thread.agentReviewRequestOnce)
+        : span.round > 1
+          ? continuing
+          : configured;
+    if (next.usable.length === 0) return null;
     const results = yield* startRound({
       thread,
       span,
       previous,
-      review,
-      usable,
+      configured: next,
       ...(requestedId === undefined ? {} : { roundId: requestedId }),
     });
     if (requestedId !== undefined) yield* setPendingRequest(threadId, null, requestedId);
@@ -682,61 +704,67 @@ const make = Effect.gen(function* () {
   });
 
   const request: AgentReviewService["Service"]["request"] = Effect.fn("AgentReviewService.request")(
-    function* ({ threadId, keepOn, picked }) {
+    function* ({ threadId, keepOn, once, picked }) {
       const refuse = (reason: AgentReviewStartError["reason"]) =>
         new AgentReviewStartError({ threadId, reason });
       const thread = yield* projections.getThread(threadId);
       if (!reviewable(thread)) return yield* refuse("unsupported");
+      const asked = keepOn ?? once;
+      const agent =
+        asked === undefined
+          ? undefined
+          : (yield* startedRuns(threadId)).runs.at(-1)?.modelSelection;
+      // A pick on the agent's own provider is saved on the thread at once.
+      const reviewer = pickedForChecker(agent, picked ?? thread.modelSelection);
+      const setup = asked && { ...asked, ...(reviewer === undefined ? {} : { reviewer }) };
+      /** Puts the agent back on its model when the composer's pick reviews instead. */
+      const returnModel = Effect.gen(function* () {
+        if (reviewer === undefined || agent === undefined) return {};
+        yield* threads.dispatch({
+          type: "thread.model-selection.set",
+          commandId: CommandId.make(`server:agent-review:model:${yield* random.uuidV4()}`),
+          threadId,
+          modelSelection: agent,
+        });
+        return { picked: { name: modelName(yield* providers.getProviders, reviewer), agent } };
+      });
       if (keepOn !== undefined) {
-        const agent = (yield* startedRuns(threadId)).runs.at(-1)?.modelSelection;
-        // A pick on the agent's own provider is saved on the thread at once.
-        const reviewer = pickedForChecker(agent, picked ?? thread.modelSelection);
-        const setup: AgentReviewThread = {
-          mode: "on",
-          ...keepOn,
-          ...(reviewer === undefined ? {} : { reviewer }),
-        };
-        const { usable } = yield* configuration({ ...thread, agentReview: setup });
+        const kept: AgentReviewThread = { mode: "on", ...setup };
+        const { usable } = yield* configuration({ ...thread, agentReview: kept });
         if (usable.length === 0) return yield* refuse("no-reviewers");
-        const command = `server:agent-review:keep-on:${yield* random.uuidV4()}`;
-        if (reviewer !== undefined && agent !== undefined) {
-          yield* threads.dispatch({
-            type: "thread.model-selection.set",
-            commandId: CommandId.make(`${command}:model`),
-            threadId,
-            modelSelection: agent,
-          });
-        }
+        const returned = yield* returnModel;
         yield* threads.dispatch({
           type: "thread.agent-review.set",
-          commandId: CommandId.make(command),
+          commandId: CommandId.make(`server:agent-review:keep-on:${yield* random.uuidV4()}`),
           threadId,
-          review: setup,
+          review: kept,
         });
         const results = yield* advance(threadId);
         return {
           ...(results === null
             ? { reviewers: usable.length, startsWhenIdle: true }
             : yield* reviewStarted(threadId, results)),
-          ...(reviewer === undefined || agent === undefined
-            ? {}
-            : { picked: { name: modelName(yield* providers.getProviders, reviewer), agent } }),
+          ...returned,
         };
       }
-      const { review, usable } = yield* configuration(thread);
-      if (usable.length === 0) return yield* refuse("no-reviewers");
       const previous = yield* reviewers(threadId);
       const pendingId = yield* pendingRequestId(thread, previous);
+      const configured = yield* configuration(
+        thread,
+        setup ?? (pendingId === undefined ? undefined : thread.agentReviewRequestOnce),
+      );
+      const { review, usable } = configured;
+      if (usable.length === 0) return yield* refuse("no-reviewers");
       if (previous.length > 0 && reviewOutcome(previous, review.approval) === "running") {
         return yield* refuse("already-running");
       }
       const { busy, runs } = yield* startedRuns(threadId);
       if (busy || (yield* awaitsBackgroundWork(threadId))) {
-        if (pendingId === undefined) {
-          yield* setPendingRequest(threadId, yield* random.uuidV4());
+        if (pendingId === undefined || setup !== undefined) {
+          yield* setPendingRequest(threadId, yield* random.uuidV4(), undefined, setup);
         }
         if (!busy) held.add(threadId);
-        return { reviewers: usable.length, startsWhenIdle: true };
+        return { reviewers: usable.length, startsWhenIdle: true, ...(yield* returnModel) };
       }
       const span = nextReviewSpan({
         runs,
@@ -747,18 +775,18 @@ const make = Effect.gen(function* () {
         requested: true,
         newSetup: false,
         settings: review,
+        continuing: review,
       });
       if (span === null) return yield* refuse("nothing-to-review");
       const results = yield* startRound({
         thread,
         span,
         previous,
-        review,
-        usable,
+        configured,
         ...(pendingId === undefined ? {} : { roundId: pendingId }),
       });
       if (pendingId !== undefined) yield* setPendingRequest(threadId, null, pendingId);
-      return yield* reviewStarted(threadId, results);
+      return { ...(yield* reviewStarted(threadId, results)), ...(yield* returnModel) };
     },
     (effect, { threadId }) =>
       locks

@@ -6110,10 +6110,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return command.wingman === null ? rest : { ...rest, wingman: command.wingman };
         }
         case "thread.agent-review.request.set": {
-          const { agentReviewRequestId: _agentReviewRequestId, ...rest } = thread;
+          const {
+            agentReviewRequestId: _agentReviewRequestId,
+            agentReviewRequestOnce: _agentReviewRequestOnce,
+            ...rest
+          } = thread;
           return command.requestId === null
             ? rest
-            : { ...rest, agentReviewRequestId: command.requestId };
+            : {
+                ...rest,
+                agentReviewRequestId: command.requestId,
+                ...(command.once === undefined ? {} : { agentReviewRequestOnce: command.once }),
+              };
         }
         case "thread.pin": {
           const alreadyPinned = thread.pinnedAt != null;

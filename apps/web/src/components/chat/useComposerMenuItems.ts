@@ -54,8 +54,11 @@ import type { ComposerCommandItem } from "./ComposerCommandMenu";
 import { matchComposerModelItems } from "./composerModelMentions";
 import type { ModelEsque } from "./providerIconUtils";
 import type { ProviderInstanceEntry } from "../../providerInstances";
-import { CHECKER_TEXTS } from "@t3tools/client-runtime/thread-checkers";
-import { CHECKER_COMMANDS, type ThreadChecker } from "@t3tools/shared/composerTrigger";
+import {
+  checkerCommandRows,
+  type CommandHelp,
+} from "@t3tools/client-runtime/composer-command-help";
+import type { ThreadChecker } from "@t3tools/shared/composerTrigger";
 import {
   searchSlashCommandItems,
   slashCommandItemsForPromptPosition,
@@ -77,6 +80,7 @@ const EMPTY_PULL_REQUEST_LIST_TARGETS: ReadonlyArray<EnvironmentQueryTarget<Pull
 /** Builds the @, /, $ and # suggestion lists, running the searches each trigger needs. */
 export function useComposerMenuItems({
   composerTrigger,
+  commandHelp,
   environmentId,
   linkedEnvironments,
   gitCwd,
@@ -101,6 +105,7 @@ export function useComposerMenuItems({
   modelMentions,
 }: {
   readonly composerTrigger: ComposerTrigger | null;
+  readonly commandHelp: CommandHelp | null;
   readonly environmentId: EnvironmentId;
   readonly linkedEnvironments: ReadonlyMap<EnvironmentId, string>;
   readonly gitCwd: string | null;
@@ -232,6 +237,9 @@ export function useComposerMenuItems({
 
   const items = ((): ComposerCommandItem[] => {
     if (!composerTrigger) return [];
+    if (composerTrigger.kind === "command-field") {
+      return (commandHelp?.choices ?? []).map((choice) => ({ ...choice, type: "command-choice" }));
+    }
     if (composerTrigger.kind === "path") {
       return [
         ...matchComposerThreadItems(
@@ -323,12 +331,10 @@ export function useComposerMenuItems({
               },
             ] as const)
           : []),
-        ...checkers.map((checker) => ({
-          id: `slash:${CHECKER_COMMANDS[checker]}`,
+        ...checkerCommandRows(checkers, messages).map((row) => ({
+          ...row,
+          id: `slash:${row.command}`,
           type: "slash-command" as const,
-          command: CHECKER_COMMANDS[checker],
-          label: `/${CHECKER_COMMANDS[checker]}`,
-          description: messages(CHECKER_TEXTS[checker].description),
         })),
         ...(forkAvailable
           ? ([

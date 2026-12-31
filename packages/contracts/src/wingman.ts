@@ -54,19 +54,23 @@ export const WingmanSettingsPatch = Schema.Struct({
 } satisfies Record<keyof WingmanSettings, unknown>);
 export type WingmanSettingsPatch = typeof WingmanSettingsPatch.Type;
 
-const threadSetup = {
+const setupFields = {
   everyMinutes: Schema.optionalKey(PositiveInt),
   agent: Schema.optionalKey(Schema.Boolean),
-  /** What the user wants watched in this thread, on top of the checks in settings. */
+  /** What the user wants watched, on top of the checks in settings. */
   checks: Schema.optionalKey(TrimmedNonEmptyString),
-  /** Watches this thread instead of the model in settings. */
+  /** Watches instead of the model in settings. */
   model: Schema.optionalKey(ModelSelection),
 };
+
+/** How to watch when it differs from settings. */
+export const WingmanSetup = Schema.Struct(setupFields);
+export type WingmanSetup = typeof WingmanSetup.Type;
 
 /** A thread's own Wingman setup. `mode` overrides `automatic`. */
 export const WingmanThread = Schema.Struct({
   mode: Schema.Literals(["on", "off"]),
-  ...threadSetup,
+  ...setupFields,
 });
 export type WingmanThread = typeof WingmanThread.Type;
 
@@ -76,10 +80,12 @@ export type WingmanVerdict = typeof WingmanVerdict.Type;
 export const WingmanLookInput = Schema.Struct({
   threadId: ThreadId,
   /** Also turns Wingman on for the thread with this setup. Then an idle thread is fine. */
-  keepOn: Schema.optional(Schema.Struct(threadSetup)),
+  keepOn: Schema.optional(WingmanSetup),
+  /** Only this look uses it, on top of the thread's own setup. */
+  once: Schema.optional(WingmanSetup),
   /**
-   * With `keepOn`, the model picked in the composer and not saved on the thread yet. When it is not
-   * the agent's, it becomes the thread's Wingman and the agent keeps its own.
+   * With `keepOn` or `once`, the model picked in the composer and not saved on the thread yet. When
+   * it is not the agent's, it becomes Wingman and the agent keeps its own.
    */
   picked: Schema.optional(ModelSelection),
 });
@@ -89,22 +95,30 @@ export const WingmanLookResult = Schema.Struct({
   /** False while the agent is not working: looks start with its next turn. */
   looking: Schema.Boolean,
   everyMinutes: PositiveInt,
-  /** The composer's pick became this thread's Wingman, so the thread is back on `agent`. */
+  /** The composer's pick became Wingman, so the thread is back on `agent`. */
   picked: Schema.optional(Schema.Struct({ name: TrimmedNonEmptyString, agent: ModelSelection })),
 });
 export type WingmanLookResult = typeof WingmanLookResult.Type;
 
 export class WingmanLookError extends Schema.TaggedError<WingmanLookError>()("WingmanLookError", {
   threadId: ThreadId,
-  reason: Schema.Literals(["not-working", "model-unsupported", "unsupported", "failed"]),
+  reason: Schema.Literals([
+    "not-working",
+    "already-looking",
+    "model-unsupported",
+    "unsupported",
+    "failed",
+  ]),
   cause: Schema.optional(Schema.Defect()),
 }) {
   override get message(): string {
     switch (this.reason) {
       case "not-working":
-        return "The agent is not working right now, so there is nothing to look at.";
+        return "The agent is not working right now, so there is nothing to look at. Send /wingman on to have it watched when it does.";
+      case "already-looking":
+        return "Wingman is already looking at the agent.";
       case "model-unsupported":
-        return "This model can only be Wingman as an agent. Send /wingman t, or pick another model first.";
+        return "This model can only be Wingman as an agent. Add agent:true to the command, or pick another model first.";
       case "unsupported":
         return "Wingman cannot watch this thread. Use it in the parent thread instead.";
       case "failed":

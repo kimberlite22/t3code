@@ -1,9 +1,9 @@
-import { CHECKER_TEXTS } from "@t3tools/client-runtime/thread-checkers";
 import {
-  CHECKER_COMMANDS,
-  type CheckerCommand,
-  isCheckerCommand,
-} from "@t3tools/shared/composerTrigger";
+  checkerCommandRows,
+  type CommandChoice,
+  type CommandHelp,
+} from "@t3tools/client-runtime/composer-command-help";
+import { type CheckerCommandName, isCheckerCommandName } from "@t3tools/shared/composerTrigger";
 import { useAtomValue } from "@effect/atom-react";
 import { appThreadOpens } from "@t3tools/client-runtime/state/thread-search";
 import {
@@ -111,7 +111,7 @@ const PATH_SEARCH_LIMIT = 20;
 const PULL_REQUEST_SEARCH_DEBOUNCE_MS = 180;
 const MAX_LIST_HEIGHT = 180;
 
-type LocalCommand = "side" | "btw" | "clear" | "fork" | "usage" | "secret" | CheckerCommand;
+type LocalCommand = "side" | "btw" | "clear" | "fork" | "usage" | "secret" | CheckerCommandName;
 
 type CommandItem =
   | {
@@ -128,6 +128,7 @@ type CommandItem =
       readonly label: string;
       readonly description: string;
     }
+  | ({ readonly type: "command-choice" } & CommandChoice)
   | {
       readonly id: string;
       readonly type: "provider-slash-command";
@@ -316,8 +317,8 @@ function slashItems(input: {
     local("side", resolve(msg("Ask a side question in a new side chat")));
     local("btw", resolve(msg("Same as /side")));
   }
-  for (const checker of input.atPromptStart ? input.local.checkers : []) {
-    local(CHECKER_COMMANDS[checker], resolve(CHECKER_TEXTS[checker].description));
+  for (const row of checkerCommandRows(input.atPromptStart ? input.local.checkers : [], resolve)) {
+    local(row.command, row.description);
   }
   if (input.atPromptStart && input.local.forkLatest) {
     local("fork", resolve(msg("Fork from the last response")));
@@ -475,9 +476,11 @@ function modelItems(
 function replacementFor(item: CommandItem): string {
   switch (item.type) {
     case "command":
-      return item.command === "side" || item.command === "btw" || isCheckerCommand(item.command)
+      return item.command === "side" || item.command === "btw" || isCheckerCommandName(item.command)
         ? `/${item.command} `
         : "";
+    case "command-choice":
+      return item.text;
     case "thread":
     case "environment":
     case "pull-request":
@@ -618,6 +621,7 @@ const SKILL_SOURCE_SYMBOL: Record<ProviderSkillSourceKind, string> = {
 
 function ItemIcon(props: { readonly item: CommandItem; readonly theme: Theme }) {
   const { item, theme } = props;
+  if (item.type === "command-choice") return null;
   if (item.type === "model") return <ProviderIcon driver={item.option.driver} size={16} />;
   if (item.type === "pull-request") {
     const status = pullRequestStatus(item.pullRequest);
@@ -654,6 +658,8 @@ function groupLabel(
         : resolve(msg("Mentions"));
     case "pull-request":
       return resolve(msg("Pull requests"));
+    case "command-field":
+      return null;
   }
 }
 
@@ -727,10 +733,47 @@ function Row(props: {
   );
 }
 
+/** Explains the part of a command being typed. */
+function HelpBar({ title, description, invalid }: CommandHelp) {
+  const theme = useTheme();
+  return (
+    <View
+      layout={{
+        flexDirection: "row",
+        gap: 8,
+        paddingLeft: 14,
+        paddingRight: 14,
+        paddingTop: 10,
+        paddingBottom: 10,
+      }}
+    >
+      <Text
+        fontSize={13}
+        fontWeight="medium"
+        color={theme.foreground}
+        numberOfLines={1}
+        iosRenderer="core-text"
+        layout={{ flexShrink: 0 }}
+      >
+        {title}
+      </Text>
+      <Text
+        fontSize={13}
+        color={invalid ? theme.danger : theme.muted}
+        numberOfLines={2}
+        layout={{ flex: 1, minWidth: 0 }}
+      >
+        {description}
+      </Text>
+    </View>
+  );
+}
+
 function MenuPopover(props: {
   readonly threadRef: ScopedThreadRef;
   readonly draftKey: string;
   readonly trigger: ComposerTrigger;
+  readonly help: CommandHelp | null;
   readonly atPromptStart: boolean;
   readonly provider: ServerProvider | null;
   readonly providers: ReadonlyArray<ServerProvider>;
@@ -803,79 +846,81 @@ function MenuPopover(props: {
     ]),
   );
   const items: CommandItem[] =
-    trigger.kind === "slash-command"
-      ? slashItems({
-          trigger,
-          atPromptStart: props.atPromptStart,
-          provider: props.provider,
-          cwd: props.cwd,
-          hasThread: props.hasThread,
-          local: props.local,
-          offersSecret: props.onAddSecret !== null,
-          resolve: m,
-        })
-      : trigger.kind === "skill"
-        ? skillItems(trigger, props.provider, props.cwd, props.expandsSkillText)
-        : trigger.kind === "pull-request"
-          ? pullRequestSearch.entries.map((entry): CommandItem => ({
-              id: `pr:${entry.projectId}:${threadPullRequestKeyOf(entry)}`,
-              type: "pull-request",
-              pullRequest: {
-                number: entry.number,
-                title: entry.title,
-                url: entry.url,
-                headBranch: entry.headBranch,
-                baseBranch: entry.baseBranch,
-                state: entry.state,
-                isDraft: entry.isDraft,
-              },
-              label: `#${entry.number}`,
-              description: `${entry.isDraft ? m(msg({ context: "pull request state" })`Draft`) : m(PULL_REQUEST_STATE_LABELS[entry.state])} · ${
-                entry.repository.toLowerCase() === props.repository?.toLowerCase()
-                  ? ""
-                  : `${entry.repository} · `
-              }${entry.title}`,
-            }))
-          : [
-              ...matchComposerThreadItems(
-                {
-                  shells,
-                  environmentId,
-                  linkedEnvironments,
-                  excludeThreadId: props.hasThread ? props.threadRef.threadId : null,
-                  threadOpens: appThreadOpens,
-                  query: trigger.query,
-                  now,
+    trigger.kind === "command-field"
+      ? (props.help?.choices ?? []).map((choice) => ({ ...choice, type: "command-choice" }))
+      : trigger.kind === "slash-command"
+        ? slashItems({
+            trigger,
+            atPromptStart: props.atPromptStart,
+            provider: props.provider,
+            cwd: props.cwd,
+            hasThread: props.hasThread,
+            local: props.local,
+            offersSecret: props.onAddSecret !== null,
+            resolve: m,
+          })
+        : trigger.kind === "skill"
+          ? skillItems(trigger, props.provider, props.cwd, props.expandsSkillText)
+          : trigger.kind === "pull-request"
+            ? pullRequestSearch.entries.map((entry): CommandItem => ({
+                id: `pr:${entry.projectId}:${threadPullRequestKeyOf(entry)}`,
+                type: "pull-request",
+                pullRequest: {
+                  number: entry.number,
+                  title: entry.title,
+                  url: entry.url,
+                  headBranch: entry.headBranch,
+                  baseBranch: entry.baseBranch,
+                  state: entry.state,
+                  isDraft: entry.isDraft,
                 },
-                m,
-              ),
-              ...matchComposerEnvironmentItems(
-                {
-                  environments,
-                  linkedEnvironments,
+                label: `#${entry.number}`,
+                description: `${entry.isDraft ? m(msg({ context: "pull request state" })`Draft`) : m(PULL_REQUEST_STATE_LABELS[entry.state])} · ${
+                  entry.repository.toLowerCase() === props.repository?.toLowerCase()
+                    ? ""
+                    : `${entry.repository} · `
+                }${entry.title}`,
+              }))
+            : [
+                ...matchComposerThreadItems(
+                  {
+                    shells,
+                    environmentId,
+                    linkedEnvironments,
+                    excludeThreadId: props.hasThread ? props.threadRef.threadId : null,
+                    threadOpens: appThreadOpens,
+                    query: trigger.query,
+                    now,
+                  },
+                  m,
+                ),
+                ...matchComposerEnvironmentItems(
+                  {
+                    environments,
+                    linkedEnvironments,
+                    environmentId,
+                    query: trigger.query,
+                  },
+                  m,
+                ),
+                ...modelItems(props.options, props.providers, trigger.query),
+                ...matchComposerProjectItems({
+                  projects,
                   environmentId,
                   query: trigger.query,
-                },
-                m,
-              ),
-              ...modelItems(props.options, props.providers, trigger.query),
-              ...matchComposerProjectItems({
-                projects,
-                environmentId,
-                query: trigger.query,
-              }).map((item): CommandItem => ({ ...item, kind: "directory" })),
-              ...pathEntries.map((entry): CommandItem => {
-                const parts = entry.path.normalize("NFC").split("/");
-                return {
-                  id: `path:${entry.path}`,
-                  type: "path",
-                  path: entry.path,
-                  kind: entry.kind,
-                  label: parts[parts.length - 1] ?? entry.path,
-                  description: parts.length > 1 ? parts.slice(0, -1).join("/") : "",
-                };
-              }),
-            ];
+                }).map((item): CommandItem => ({ ...item, kind: "directory" })),
+                ...pathEntries.map((entry): CommandItem => {
+                  const parts = entry.path.normalize("NFC").split("/");
+                  return {
+                    id: `path:${entry.path}`,
+                    type: "path",
+                    path: entry.path,
+                    kind: entry.kind,
+                    label: parts[parts.length - 1] ?? entry.path,
+                    description: parts.length > 1 ? parts.slice(0, -1).join("/") : "",
+                  };
+                }),
+              ];
   const pullRequestNotice =
     trigger.kind !== "pull-request" || items.length > 0
       ? null
@@ -884,7 +929,7 @@ function MenuPopover(props: {
         : pullRequestSearch.pending
           ? m(msg("Loading…"))
           : m(msg("No matching pull requests."));
-  if (items.length === 0 && pullRequestNotice === null) return null;
+  if (items.length === 0 && pullRequestNotice === null && props.help === null) return null;
   const label = groupLabel(trigger.kind, items, m)?.toLocaleUpperCase() ?? null;
   // Mentions put their chip in the text and the record it names in the draft's context.
   const attach = (record: ComposerContextRecord) => {
@@ -926,6 +971,9 @@ function MenuPopover(props: {
           return;
         }
         break;
+      case "command-choice":
+        props.onEdit({ ...trigger, rangeStart: item.start, rangeEnd: item.end }, item.text);
+        return;
       default:
         break;
     }
@@ -973,7 +1021,7 @@ function MenuPopover(props: {
           {label}
         </Text>
       )}
-      {pullRequestNotice === null ? (
+      {items.length === 0 && pullRequestNotice === null ? null : pullRequestNotice === null ? (
         <ScrollView layout={{ flex: undefined, maxHeight: MAX_LIST_HEIGHT }}>
           <ScrollViewContent>
             {items.map((item, index) => (
@@ -998,6 +1046,14 @@ function MenuPopover(props: {
         >
           {pullRequestNotice}
         </Text>
+      )}
+      {props.help === null ? null : (
+        <>
+          {items.length === 0 ? null : (
+            <View layout={{ height: 0.5 }} style={{ background: theme.border }} />
+          )}
+          <HelpBar {...props.help} />
+        </>
       )}
     </View>
   );
@@ -1038,6 +1094,8 @@ export const ComposerCommandMenu = memo(
     readonly draftKey: string;
     /** Null hides the popover. */
     readonly trigger: ComposerTrigger | null;
+    /** What to say about the command being typed. */
+    readonly help: CommandHelp | null;
     /** Whether only whitespace comes before the trigger in the draft. */
     readonly atPromptStart: boolean;
     /** Whether the trigger is `:skill-name`, which inserts a skill's text instead of invoking it. */
@@ -1088,6 +1146,7 @@ export const ComposerCommandMenu = memo(
         threadRef={props.threadRef}
         draftKey={props.draftKey}
         trigger={props.trigger}
+        help={props.help}
         atPromptStart={props.atPromptStart}
         provider={provider}
         providers={providers}
@@ -1116,6 +1175,7 @@ export const ComposerCommandMenu = memo(
     }
     return (
       previous.trigger === next.trigger &&
+      previous.help === next.help &&
       previous.atPromptStart === next.atPromptStart &&
       previous.expandsSkillText === next.expandsSkillText &&
       previous.hasThread === next.hasThread &&

@@ -1,4 +1,5 @@
 import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
+import type { CommandChoice, CommandHelp } from "@t3tools/client-runtime/composer-command-help";
 import type { ComposerPathSearchTarget } from "@t3tools/client-runtime/state/threads";
 import {
   resolveProviderSkillSourceKind,
@@ -61,9 +62,12 @@ export type ComposerCommandItem =
       id: string;
       type: "slash-command";
       command: ComposerSlashCommand;
+      /** What can follow it, by name. */
+      fields?: ReadonlyArray<string>;
       label: string;
       description: string;
     }
+  | ({ type: "command-choice" } & CommandChoice)
   | {
       id: string;
       type: "provider-slash-command";
@@ -124,6 +128,23 @@ function isOwnFocusTarget(list: HTMLElement, listId: string, node: EventTarget |
   );
 }
 
+/** Explains the part of a command being typed, right above the box. */
+function CommandHelpBar({ title, description, invalid }: CommandHelp) {
+  return (
+    <p className="flex min-w-0 items-baseline gap-2 px-4 pt-2 pb-2.5 text-xs">
+      <span className="shrink-0 font-medium">{title}</span>
+      <span
+        className={cn(
+          "min-w-0 truncate",
+          invalid ? "text-destructive-foreground" : "text-secondary-label",
+        )}
+      >
+        {description}
+      </span>
+    </p>
+  );
+}
+
 export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
   listId: string;
   composerFormRef: RefObject<HTMLFormElement | null>;
@@ -132,6 +153,7 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
   isLoading: boolean;
   triggerKind: ComposerTriggerKind | null;
   emptyStateText?: string;
+  commandHelp?: CommandHelp | null;
   activeItemId: string | null;
   onHighlightedItemChange: (itemId: string | null) => void;
   onSelect: (item: ComposerCommandItem) => void;
@@ -282,7 +304,7 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
               ))}
             </CommandGroup>
           </CommandList>
-        ) : (
+        ) : props.commandHelp ? null : (
           <div className="px-5 pt-3.5 pb-7">
             <p className="text-secondary-label text-xs">
               {props.isLoading
@@ -300,6 +322,7 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
             </p>
           </div>
         )}
+        {props.commandHelp ? <CommandHelpBar {...props.commandHelp} /> : null}
       </ComposerBanner.Surface>
     </Command>
   );
@@ -406,6 +429,16 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
             props.item.label
           )}
         </span>
+        {props.item.type === "slash-command" && props.item.fields !== undefined
+          ? props.item.fields.map((field) => (
+              <span
+                key={field}
+                className="shrink-0 rounded-sm bg-foreground/8 px-1 text-xs text-secondary-label"
+              >
+                {field}
+              </span>
+            ))
+          : null}
         <Tooltip open={descriptionTruncated && !props.descriptionDismissed}>
           <TooltipTrigger
             tabIndex={-1}
@@ -441,6 +474,7 @@ const LISTBOX_LABEL_BY_TRIGGER: Record<ComposerTriggerKind, string> = {
   path: msg("Files and folders"),
   "pull-request": msg("Pull requests"),
   "slash-command": msg("Commands"),
+  "command-field": msg("Options"),
   skill: msg("Skills"),
 };
 

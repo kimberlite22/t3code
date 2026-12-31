@@ -15,7 +15,7 @@ import {
   type WingmanLookInput,
   type WingmanLookResult,
   type WingmanSettings,
-  type WingmanThread,
+  type WingmanSetup,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -142,19 +142,24 @@ const make = Effect.gen(function* () {
 
   const configuration = Effect.fn("WingmanService.configuration")(function* (
     thread: OrchestrationV2AppThread,
+    /** What one look was asked for with, on top of the thread's setup. */
+    once?: WingmanSetup,
   ) {
     const current = resolveProjectSettings(yield* settings.getSettings, thread.projectId).settings;
     const { automatic, modelSelection, ...configured } = current.wingman;
-    const own = thread.wingman;
+    const own: WingmanSetup = { ...thread.wingman, ...once };
     return {
       ...configured,
-      ...(own?.everyMinutes === undefined ? {} : { everyMinutes: own.everyMinutes }),
+      ...(own.everyMinutes === undefined ? {} : { everyMinutes: own.everyMinutes }),
       // An agent could not read a thread that is hidden from agents.
-      agent: (own?.agent ?? configured.agent) && thread.hiddenFromAgents !== true,
+      agent: (own.agent ?? configured.agent) && thread.hiddenFromAgents !== true,
       // A swarm's coordinator watches over its agents.
-      on: own === undefined ? automatic && thread.swarm === undefined : own.mode === "on",
-      modelSelection: own?.model ?? modelSelection ?? current.textGenerationModelSelection,
-      customChecks: own?.checks ?? "",
+      on:
+        thread.wingman === undefined
+          ? automatic && thread.swarm === undefined
+          : thread.wingman.mode === "on",
+      modelSelection: own.model ?? modelSelection ?? current.textGenerationModelSelection,
+      customChecks: own.checks ?? "",
     } satisfies Configuration;
   });
 
@@ -691,7 +696,7 @@ const make = Effect.gen(function* () {
   });
 
   const request: WingmanService["Service"]["request"] = Effect.fn("WingmanService.request")(
-    function* ({ threadId, keepOn, picked }) {
+    function* ({ threadId, keepOn, once, picked }) {
       const refuse = (reason: WingmanLookError["reason"]) =>
         new WingmanLookError({ threadId, reason });
       const stored = yield* projections.getThread(threadId);
@@ -702,21 +707,27 @@ const make = Effect.gen(function* () {
       });
       const run = runs.findLast(({ status }) => status === "running");
       const looking = run !== undefined && !(yield* asksUser(threadId));
-      let setup: WingmanThread | undefined;
+      if (keepOn === undefined) {
+        if (!looking) return yield* refuse("not-working");
+        if (watches.get(threadId)?.looking === true) return yield* refuse("already-looking");
+      }
+      const asked = keepOn ?? once;
+      let setup: WingmanSetup | undefined;
       let restored: WingmanLookResult["picked"];
-      if (keepOn !== undefined) {
+      if (asked !== undefined) {
         const agent = (run ?? runs.at(-1))?.modelSelection;
         // A pick on the agent's own provider is saved on the thread at once.
         const own = pickedForChecker(agent, picked ?? stored.modelSelection);
-        const model = own ?? keepOn.model;
+        const model = own ?? asked.model;
         const catalog = yield* providers.getProviders;
         const provider = catalog.find(({ instanceId }) => instanceId === model?.instanceId);
         const { wingman: defaults } = resolveProjectSettings(
           yield* settings.getSettings,
           stored.projectId,
         ).settings;
+        const kept = keepOn === undefined ? stored.wingman?.agent : undefined;
         if (
-          !(keepOn.agent ?? defaults.agent) &&
+          !(asked.agent ?? kept ?? defaults.agent) &&
           provider !== undefined &&
           (!isProviderTextGenerationCapable(provider) ||
             provider.models.find(({ slug }) => slug === model?.model)?.supportsTextGeneration ===
@@ -724,8 +735,8 @@ const make = Effect.gen(function* () {
         ) {
           return yield* refuse("model-unsupported");
         }
-        setup = { mode: "on", ...keepOn, ...(model === undefined ? {} : { model }) };
-        const command = `server:wingman:keep-on:${yield* random.uuidV4()}`;
+        setup = { ...asked, ...(model === undefined ? {} : { model }) };
+        const command = `server:wingman:set-up:${yield* random.uuidV4()}`;
         if (own !== undefined && agent !== undefined) {
           yield* threads.dispatch({
             type: "thread.model-selection.set",
@@ -735,17 +746,18 @@ const make = Effect.gen(function* () {
           });
           restored = { name: modelName(catalog, own), agent };
         }
-        yield* threads.dispatch({
-          type: "thread.wingman.set",
-          commandId: CommandId.make(command),
-          threadId,
-          wingman: setup,
-        });
-      } else if (!looking) {
-        return yield* refuse("not-working");
+        if (keepOn !== undefined) {
+          yield* threads.dispatch({
+            type: "thread.wingman.set",
+            commandId: CommandId.make(command),
+            threadId,
+            wingman: { mode: "on", ...setup },
+          });
+        }
       }
-      const thread = setup === undefined ? stored : { ...stored, wingman: setup };
-      const configured = yield* configuration(thread);
+      const thread =
+        keepOn === undefined ? stored : { ...stored, wingman: { mode: "on" as const, ...setup } };
+      const configured = yield* configuration(thread, setup);
       if (looking) {
         yield* lookOnce(thread, run, yield* watchOf(threadId, run), configured).pipe(
           Effect.forkIn(scope),
