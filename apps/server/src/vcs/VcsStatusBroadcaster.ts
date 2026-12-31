@@ -753,7 +753,7 @@ export const make = Effect.gen(function* () {
     readPollInputs = false,
   ) {
     // The retained head watcher already refreshed the branch, so polling reuses it once.
-    const cachedLocal = (yield* getCachedStatus(cwd))?.local ?? null;
+    const cachedLocal = readPollInputs ? ((yield* getCachedStatus(cwd))?.local ?? null) : null;
     const branch =
       cachedLocal !== null ? cachedLocal.value.refName : yield* workflow.currentBranch(cwd);
     // GitManager's remote TTL cache is keyed by cwd, not the checked-out branch.
