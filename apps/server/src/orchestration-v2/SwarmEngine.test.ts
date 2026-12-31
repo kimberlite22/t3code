@@ -2082,7 +2082,8 @@ it.live(
         // Advance origin/main ahead of the local checkout.
         yield* run(upstream, "commit", "--allow-empty", "-m", "remote-tip");
         yield* run(upstream, "push", "origin", "main");
-        const remoteCommit = (yield* git.resolveCommit({ cwd: upstream, revision: "HEAD" })).commitSha;
+        const remoteCommit = (yield* git.resolveCommit({ cwd: upstream, revision: "HEAD" }))
+          .commitSha;
         expect(remoteCommit).not.toBe(localCommit);
 
         yield* projects.create({
