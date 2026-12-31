@@ -1442,8 +1442,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               ...(canPinProject(group)
                 ? [
                     group.pinned
-                      ? { id: "unpin", label: gt`Unpin project`, icon: "pin-off" }
-                      : { id: "pin", label: gt`Pin project`, icon: "pin" },
+                      ? { id: "unpin", label: gt`Unpin project`, icon: "pin-off" as const }
+                      : { id: "pin", label: gt`Pin project`, icon: "pin" as const },
                   ]
                 : []),
               { id: "project-settings", label: gt`Project settings`, icon: "settings" },

@@ -4,7 +4,12 @@ import {
   threadCheckerMenus,
 } from "@t3tools/client-runtime/thread-checkers";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { ContextMenuItem, KeybindingCommand, ThreadGroup } from "@t3tools/contracts";
+import type {
+  ContextMenuIcon,
+  ContextMenuItem,
+  KeybindingCommand,
+  ThreadGroup,
+} from "@t3tools/contracts";
 import type { SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
 import { mSource, msg } from "gt-react";
 
@@ -82,7 +87,7 @@ export function buildDraftActionMenuItems(
               {
                 id: "copy-path" as const,
                 label: resolve(msg({ context: "copy the file path" })`Path`),
-                icon: "folder",
+                icon: "folder" as const,
               },
             ]
           : []),
@@ -91,7 +96,7 @@ export function buildDraftActionMenuItems(
               {
                 id: "copy-branch" as const,
                 label: resolve(msg({ context: "copy the git branch name" })`Branch`),
-                icon: "git-branch",
+                icon: "git-branch" as const,
               },
             ]
           : []),
@@ -102,7 +107,7 @@ export function buildDraftActionMenuItems(
           {
             id: "project-settings" as const,
             label: resolve(msg("Project settings")),
-            icon: "settings",
+            icon: "settings" as const,
           },
         ]
       : []),
@@ -275,7 +280,7 @@ export function buildGroupMenuItems(
           {
             id: "ungroup" as const,
             label: resolve(msg("Remove from group")),
-            icon: "ungroup",
+            icon: "ungroup" as const,
             ...lock,
           },
         ]
@@ -332,14 +337,14 @@ function copyChildren(
   return [
     { id: "copy-thread-id", label: resolve(msg("Thread ID")), icon: "hash" },
     ...(swarmId
-      ? [{ id: "copy-swarm-id" as const, label: resolve(msg("Swarm ID")), icon: "hash" }]
+      ? [{ id: "copy-swarm-id" as const, label: resolve(msg("Swarm ID")), icon: "hash" as const }]
       : []),
     ...(branch
       ? [
           {
             id: "copy-branch" as const,
             label: resolve(msg({ context: "copy the git branch name" })`Branch`),
-            icon: "git-branch",
+            icon: "git-branch" as const,
             separatorBefore: true,
           },
         ]
@@ -363,7 +368,7 @@ function agentVisibilityItem(
     : { id: "hide-from-agents", label: resolve(msg("Hide from agents")), icon: "eye-off" };
 }
 
-const CHECKER_ICONS: Record<ThreadChecker, string> = {
+const CHECKER_ICONS: Record<ThreadChecker, ContextMenuIcon> = {
   review: "clipboard-check",
   wingman: "plane",
 };
@@ -641,7 +646,7 @@ export function buildThreadActionMenuItems(
               {
                 id: "open-swarm" as const,
                 label: resolve(msg("Open swarm")),
-                icon: "network",
+                icon: "network" as const,
               },
             ]
           : []),
@@ -650,7 +655,7 @@ export function buildThreadActionMenuItems(
               {
                 id: "open-coordinator-chat" as const,
                 label: resolve(msg("Open coordinator chat")),
-                icon: "message-square",
+                icon: "message-square" as const,
               },
             ]
           : []),
@@ -678,20 +683,26 @@ export function buildThreadActionMenuItems(
           {
             id: "popout" as const,
             label: resolve(msg("Return to main window")),
-            icon: "square-arrow-down-left",
+            icon: "square-arrow-down-left" as const,
           },
         ]
       : []),
     ...swarmItems,
     ...(state.canFind
-      ? [{ id: "find" as const, label: resolve(msg("Find in thread")), icon: "text-search" }]
+      ? [
+          {
+            id: "find" as const,
+            label: resolve(msg("Find in thread")),
+            icon: "text-search" as const,
+          },
+        ]
       : []),
     ...(state.canPopout && !state.isPoppedOut
       ? [
           {
             id: "popout" as const,
             label: resolve(msg("Pop out into window")),
-            icon: "square-arrow-out-up-right",
+            icon: "square-arrow-out-up-right" as const,
           },
         ]
       : []),
@@ -700,15 +711,19 @@ export function buildThreadActionMenuItems(
           {
             id: "new-thread-on-branch" as const,
             label: resolve(msg`New thread on ${{ branch: state.branch }}`),
-            icon: "message-square-plus",
+            icon: "message-square-plus" as const,
           },
         ]
       : []),
     ...(state.supports.pinning
       ? [
           state.isPinned
-            ? { id: "unpin" as const, label: resolve(msg("Unpin thread")), icon: "pin-off" }
-            : { id: "pin" as const, label: resolve(msg("Pin thread")), icon: "pin" },
+            ? {
+                id: "unpin" as const,
+                label: resolve(msg("Unpin thread")),
+                icon: "pin-off" as const,
+              }
+            : { id: "pin" as const, label: resolve(msg("Pin thread")), icon: "pin" as const },
         ]
       : []),
     ...(state.supports.settlement
@@ -717,19 +732,27 @@ export function buildThreadActionMenuItems(
             ? {
                 id: "unsettle" as const,
                 label: resolve(msg("Un-settle thread")),
-                icon: "circle-check",
+                icon: "circle-check" as const,
               }
-            : { id: "settle" as const, label: resolve(msg("Settle thread")), icon: "circle-check" },
+            : {
+                id: "settle" as const,
+                label: resolve(msg("Settle thread")),
+                icon: "circle-check" as const,
+              },
         ]
       : []),
     ...(state.supports.snooze
       ? [
           state.isSnoozed
-            ? { id: "unsnooze" as const, label: resolve(msg("Wake thread")), icon: "clock" }
+            ? {
+                id: "unsnooze" as const,
+                label: resolve(msg("Wake thread")),
+                icon: "clock" as const,
+              }
             : {
                 id: "snooze" as const,
                 label: resolve(msg({ context: "verb, snooze the thread" })`Snooze`),
-                icon: "clock",
+                icon: "clock" as const,
                 disabled: !state.canSnoozeNow,
                 children: snoozeChildren(state.snoozePresets, resolve),
               },
@@ -752,23 +775,35 @@ export function buildThreadActionMenuItems(
             label: state.isRegeneratingTitle
               ? resolve(msg("Regenerating…"))
               : resolve(msg("Regenerate title")),
-            icon: "refresh-cw",
+            icon: "refresh-cw" as const,
             disabled: state.isRegeneratingTitle,
           },
         ]
       : []),
     ...(state.hasCompletedRun && !state.isRunning
-      ? [{ id: "mark-unread" as const, label: resolve(msg("Mark unread")), icon: "mail-open" }]
+      ? [
+          {
+            id: "mark-unread" as const,
+            label: resolve(msg("Mark unread")),
+            icon: "mail-open" as const,
+          },
+        ]
       : []),
     ...(state.canShareWithGuest
-      ? [{ id: "share-guest" as const, label: resolve(msg("Share with guest")), icon: "user-plus" }]
+      ? [
+          {
+            id: "share-guest" as const,
+            label: resolve(msg("Share with guest")),
+            icon: "user-plus" as const,
+          },
+        ]
       : []),
     ...(state.canMoveWorkspace
       ? [
           {
             id: "move-workspace" as const,
             label: resolve(msg("Move to project…")),
-            icon: "folder",
+            icon: "folder" as const,
             disabled: state.isRunning,
           },
         ]
@@ -778,7 +813,7 @@ export function buildThreadActionMenuItems(
           {
             id: "continue-elsewhere" as const,
             label: resolve(msg("Continue on another machine…")),
-            icon: "monitor-up",
+            icon: "monitor-up" as const,
             // A move waits for nothing: the server refuses one while a turn runs.
             disabled: state.isRunning,
           },
@@ -789,7 +824,7 @@ export function buildThreadActionMenuItems(
           {
             id: "turn-into-project" as const,
             label: resolve(msg("Turn into project")),
-            icon: "folder-plus",
+            icon: "folder-plus" as const,
             disabled: state.isRunning,
           },
         ]
@@ -799,7 +834,7 @@ export function buildThreadActionMenuItems(
           {
             id: "auto-settle" as const,
             label: resolve(msg("Auto-settle behavior")),
-            icon: "timer",
+            icon: "timer" as const,
             children: [
               {
                 id: "auto-settle:enabled" as const,

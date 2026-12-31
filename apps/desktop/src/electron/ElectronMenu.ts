@@ -1,4 +1,8 @@
-import type { ContextMenuItem, ContextMenuSource } from "@t3tools/contracts";
+import type {
+  ContextMenuItemSchemaType,
+  ContextMenuItem,
+  ContextMenuSource,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -15,7 +19,7 @@ export interface ElectronMenuPosition {
 
 export interface ElectronMenuContextInput {
   readonly window: Electron.BrowserWindow;
-  readonly items: readonly ContextMenuItem[];
+  readonly items: readonly ContextMenuItemSchemaType[];
   readonly position: Option.Option<ElectronMenuPosition>;
   readonly source: Option.Option<ContextMenuSource>;
 }
@@ -63,7 +67,9 @@ export class ElectronMenu extends Context.Service<
   }
 >()("@t3tools/desktop/electron/ElectronMenu") {}
 
-function normalizeContextMenuItems(source: readonly ContextMenuItem[]): ContextMenuItem[] {
+function normalizeContextMenuItems(
+  source: readonly ContextMenuItemSchemaType[],
+): ContextMenuItem[] {
   const normalizedItems: ContextMenuItem[] = [];
 
   for (const sourceItem of source) {
