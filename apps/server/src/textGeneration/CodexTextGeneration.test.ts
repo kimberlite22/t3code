@@ -1,6 +1,8 @@
+import * as NodeNet from "node:net";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -9,6 +11,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as TestClock from "effect/testing/TestClock";
 import { createModelSelection } from "@t3tools/shared/model";
 import { expect } from "vite-plus/test";
 
@@ -36,6 +39,7 @@ interface FakeCodexInput {
   requireArg?: string;
   forbidArg?: string;
   mcpServers?: ReadonlyArray<{ name: string; enabled: boolean }> | number;
+  mcpListGatePort?: number;
   requiredCwd?: string;
   requireInstructions?: string;
   requireCanonicalOutputPath?: boolean;
@@ -48,6 +52,7 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
     requireArg: input.requireArg ?? null,
     forbidArg: input.forbidArg ?? null,
     mcpServers: input.mcpServers ?? [],
+    mcpListGatePort: input.mcpListGatePort ?? null,
     requiredCwd: input.requiredCwd ?? null,
     requireInstructions: input.requireInstructions ?? null,
     requireCanonicalOutputPath: input.requireCanonicalOutputPath ?? false,
@@ -79,6 +84,15 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
               "}",
             ]),
         "if (isMcpList) {",
+        "  if (check.mcpListGatePort !== null) {",
+        '    const { createConnection } = await import("node:net");',
+        "    await new Promise((resolve) => {",
+        '      const gate = createConnection(check.mcpListGatePort, "127.0.0.1");',
+        '      gate.once("data", () => { gate.destroy(); resolve(); });',
+        '      gate.once("end", resolve);',
+        '      gate.once("error", resolve);',
+        "    });",
+        "  }",
         '  if (typeof check.mcpServers === "number") process.exit(check.mcpServers);',
         "  process.stdout.write(JSON.stringify(check.mcpServers));",
         "  process.exit(0);",
@@ -319,6 +333,87 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
           expect(error.detail).toContain("could not list its MCP servers");
         }),
     ),
+  );
+
+  it.effect("allows codex mcp list up to 60 seconds and times out after that", () =>
+    Effect.gen(function* () {
+      const waitWithGate = <A, E, R>(
+        run: (
+          port: number,
+          waitForSocket: Effect.Effect<NodeNet.Socket, Cause.TimeoutError>,
+        ) => Effect.Effect<A, E, R>,
+      ) =>
+        Effect.gen(function* () {
+          const connected = yield* Deferred.make<NodeNet.Socket>();
+          const server = NodeNet.createServer((socket) => {
+            Deferred.doneUnsafe(connected, Effect.succeed(socket));
+          });
+          yield* Effect.acquireRelease(
+            Effect.callback<void, Error>((resume) => {
+              server.once("error", (error) => resume(Effect.fail(error)));
+              server.listen(0, "127.0.0.1", () => resume(Effect.void));
+            }),
+            () => Effect.sync(() => server.close()),
+          );
+          const address = server.address();
+          if (address === null || typeof address === "string") {
+            return yield* Effect.die("Missing MCP list gate port");
+          }
+          yield* run(
+            address.port,
+            Deferred.await(connected).pipe(Effect.timeout("4 seconds"), TestClock.withLive),
+          );
+        }).pipe(Effect.scoped);
+
+      yield* waitWithGate((port, waitForSocket) =>
+        withFakeCodexEnv(
+          {
+            output: JSON.stringify({ title: "Slow MCP title" }),
+            mcpListGatePort: port,
+          },
+          (textGeneration) =>
+            Effect.gen(function* () {
+              const fiber = yield* textGeneration
+                .generateThreadTitle({
+                  cwd: process.cwd(),
+                  message: "Describe this change",
+                  modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+                })
+                .pipe(Effect.forkScoped);
+              const socket = yield* waitForSocket;
+              yield* Effect.addFinalizer(() => Effect.sync(() => socket.destroy()));
+              yield* TestClock.adjust("12 seconds");
+              socket.end("go\n");
+              const result = yield* Fiber.join(fiber);
+              expect(result.title).toBe("Slow MCP title");
+            }),
+        ),
+      );
+
+      yield* waitWithGate((port, waitForSocket) =>
+        withFakeCodexEnv(
+          {
+            output: JSON.stringify({ title: "Never returned" }),
+            mcpListGatePort: port,
+          },
+          (textGeneration) =>
+            Effect.gen(function* () {
+              const fiber = yield* textGeneration
+                .generateThreadTitle({
+                  cwd: process.cwd(),
+                  message: "Describe this change",
+                  modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+                })
+                .pipe(Effect.forkScoped);
+              const socket = yield* waitForSocket;
+              yield* Effect.addFinalizer(() => Effect.sync(() => socket.destroy()));
+              yield* TestClock.adjust("60 seconds");
+              const error = yield* Fiber.join(fiber).pipe(Effect.flip);
+              expect(error.detail).toContain("could not list its MCP servers");
+            }),
+        ),
+      );
+    }),
   );
 
   it.effect("keeps user hooks off over launch args that turn them on", () =>
