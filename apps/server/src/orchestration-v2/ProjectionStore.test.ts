@@ -2815,6 +2815,7 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
   // A follow-up reuses its task's child thread.
   const childThreadIds: Partial<Record<(typeof subagents)[number][0], ThreadId>> = {
     delivered: ThreadId.make("thread:settled-subagents:child-a"),
+    "pending-delivery": ThreadId.make("thread:settled-subagents:child-c"),
     running: ThreadId.make("thread:settled-subagents:child-a"),
     "no-delivery": ThreadId.make("thread:settled-subagents:child-b"),
   };
@@ -3046,8 +3047,15 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
   assert.strictEqual(yield* store.getSubagentCount(threadId), subagents.length);
   assert.deepEqual(
     [...(yield* store.listAppOwnedChildThreadIds(threadId))],
-    [childThreadIds.delivered, childThreadIds["no-delivery"]],
+    [childThreadIds.delivered, childThreadIds["no-delivery"], childThreadIds["pending-delivery"]],
   );
+  const results = yield* store.listAppOwnedChildResults(threadId);
+  assert.deepEqual(results.get(childThreadIds.delivered!), {
+    taskId: deliveredId,
+    delivery: "delivered",
+  });
+  assert.isNull(results.get(childThreadIds["no-delivery"]!)?.delivery);
+  assert.equal(results.get(childThreadIds["pending-delivery"]!)?.delivery, "pending");
   // The owed-task hold starts from settled tasks, not from every turn item of the thread.
   const { statements, tracer } = traceSqlStatements();
   yield* store.getThreadShell(threadId).pipe(Effect.withTracer(tracer));

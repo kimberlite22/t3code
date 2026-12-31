@@ -358,6 +358,29 @@ interface ClearedLayoutCommand {
   >;
 }
 
+// Git stores branches as files, so a name also collides with one it nests under or contains.
+export const collides = (existing: string, candidate: string) =>
+  existing === candidate ||
+  existing.startsWith(`${candidate}/`) ||
+  candidate.startsWith(`${existing}/`);
+
+// Loose refs are files, so on a case-insensitive filesystem names differing only in case collide.
+const nestsUnderAny = (branch: string, names: ReadonlyArray<ReadonlyArray<string>>) => {
+  const key = branch.toLowerCase();
+  return names.some((list) =>
+    list.some((existing) => key.startsWith(`${existing.toLowerCase()}/`)),
+  );
+};
+
+export const freeBranchName = (branch: string, names: ReadonlyArray<ReadonlyArray<string>>) => {
+  // A branch named like a parent path blocks every suffix beneath it, so flatten to a sibling.
+  const desired = nestsUnderAny(branch, names) ? branch.replaceAll("/", "-") : branch;
+  const base = desired.toLowerCase();
+  const taken = new Set(names.flat().map((name) => name.toLowerCase()));
+  // Keep the requested spelling; only the numbered suffix comes from the lowercase search.
+  return desired + resolveBranchNameSuffix(taken, base).slice(base.length);
+};
+
 const layoutRefusedDetail = (refusal: string) =>
   `This project lays out its worktrees with its own command (worktreeLayout in ${T3_PROJECT_FILE_NAME}), ${refusal}`;
 
@@ -830,29 +853,6 @@ const make = Effect.gen(function* () {
     Effect.forEach(cwds, (cwd) => git.listLocalBranchNames(cwd), {
       concurrency: REPOSITORY_CONCURRENCY,
     });
-  // Git stores branches as files, so a name also collides with one it nests under or contains.
-  const collides = (existing: string, candidate: string) =>
-    existing === candidate ||
-    existing.startsWith(`${candidate}/`) ||
-    candidate.startsWith(`${existing}/`);
-
-  // Loose refs are files, so on a case-insensitive filesystem names differing only in case collide.
-  const nestsUnderAny = (branch: string, names: ReadonlyArray<ReadonlyArray<string>>) => {
-    const key = branch.toLowerCase();
-    return names.some((list) =>
-      list.some((existing) => key.startsWith(`${existing.toLowerCase()}/`)),
-    );
-  };
-
-  const freeBranchName = (branch: string, names: ReadonlyArray<ReadonlyArray<string>>) => {
-    // A branch named like a parent path blocks every suffix beneath it, so flatten to a sibling.
-    const desired = nestsUnderAny(branch, names) ? branch.replaceAll("/", "-") : branch;
-    const base = desired.toLowerCase();
-    const taken = new Set(names.flat().map((name) => name.toLowerCase()));
-    // Keep the requested spelling; only the numbered suffix comes from the lowercase search.
-    return desired + resolveBranchNameSuffix(taken, base).slice(base.length);
-  };
-
   /**
    * Where a repository's branch starts: `baseBranch` when the repository has it, else its
    * default branch. The remote commit of either when starting from origin.

@@ -159,6 +159,7 @@ function makeLink(
 }
 
 interface HarnessOptions {
+  readonly getPullRequestSnapshot?: Orchestrator.OrchestratorV2Shape["getPullRequestSnapshot"];
   readonly thread?: PullRequestTestThread;
   readonly project?: OrchestrationProjectShell;
   readonly reject?: (command: OrchestrationCommand) => string | null;
@@ -255,6 +256,8 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       Orchestrator.OrchestratorV2,
       Orchestrator.OrchestratorV2.of({
         ...realOrchestrator,
+        getPullRequestSnapshot:
+          options.getPullRequestSnapshot ?? realOrchestrator.getPullRequestSnapshot,
         getThreadShell: (id) =>
           Effect.succeed(id === thread.id ? v2PullRequestThread(thread) : null),
         dispatch,
@@ -1115,6 +1118,63 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
         expect(projectAsked).toMatchObject([
           { host: "github.com", repository: "t3tools/t3code", number: 55282 },
         ]);
+      }),
+    );
+
+    it.effect("reports only visible threads linked to the requested repository", () =>
+      Effect.gen(function* () {
+        const linked = v2PullRequestThread(makeThread([makeLink(42)]));
+        const entry = {
+          ...detail,
+          host: "github.com",
+          viewerReviewRequested: false,
+          reviewDecision: detail.reviewDecision ?? undefined,
+        };
+        const harness = yield* makeHarness({
+          getPullRequestSnapshot: () =>
+            Effect.succeed({
+              snapshotSequence: 1,
+              threads: [
+                linked,
+                { ...linked, id: ThreadId.make("settled"), settledOverride: "settled" },
+                { ...linked, id: ThreadId.make("hidden"), hiddenFromAgents: true },
+                {
+                  ...linked,
+                  id: ThreadId.make("dismissed"),
+                  pullRequests: [makeLink(42, { source: "stack-dismissed" })],
+                },
+              ],
+            }),
+          pullRequests: {
+            list: () =>
+              Effect.succeed({
+                viewers: {},
+                providers: [],
+                errors: [],
+                nextCursors: {},
+                truncated: false,
+                entries: [
+                  entry,
+                  {
+                    ...entry,
+                    repository: "other/repo",
+                    url: "https://github.com/other/repo/pull/42",
+                  },
+                ],
+              }),
+          },
+        });
+        const plain = yield* harness.call("pull_request_list", {});
+        expect(plain.pullRequests[0]).not.toHaveProperty("linkedThreads");
+        const page = yield* harness.call("pull_request_list", { includeThreads: true }, [
+          "orchestration",
+          "pull-requests",
+        ]);
+        expect(page.pullRequests[0]?.linkedThreads).toMatchObject([
+          { threadId: THREAD_ID, settled: false, source: "manual" },
+          { threadId: "settled", settled: true },
+        ]);
+        expect(page.pullRequests[1]?.linkedThreads).toEqual([]);
       }),
     );
 

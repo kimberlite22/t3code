@@ -349,6 +349,79 @@ export function subagentResultForRun(
   return result;
 }
 
+function lastAssistantMessageForRun(
+  projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems">,
+  run: OrchestrationV2Run,
+): {
+  readonly text: string;
+  readonly messageId: OrchestrationV2ConversationMessage["id"] | null;
+  readonly turnItemId: OrchestrationV2TurnItem["id"] | null;
+} | null {
+  const turnItem =
+    projection.turnItems
+      .filter(
+        (
+          candidate,
+        ): candidate is Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }> =>
+          candidate.runId === run.id &&
+          candidate.type === "assistant_message" &&
+          candidate.text.trim().length > 0,
+      )
+      .toSorted((left, right) => right.ordinal - left.ordinal)[0] ?? null;
+  const messages = projection.messages.filter(
+    (candidate) =>
+      candidate.runId === run.id &&
+      candidate.role === "assistant" &&
+      candidate.text.trim().length > 0,
+  );
+  // Prefer turn item order; providers can finalize messages with identical timestamps.
+  const message =
+    messages.find((candidate) => candidate.id === turnItem?.messageId) ??
+    messages.toSorted(
+      (left, right) =>
+        DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt) ||
+        DateTime.toEpochMillis(right.createdAt) - DateTime.toEpochMillis(left.createdAt),
+    )[0] ??
+    null;
+  const text = message?.text ?? turnItem?.text;
+  if (text === undefined) return null;
+  return {
+    text,
+    messageId: message?.id ?? turnItem?.messageId ?? null,
+    turnItemId: turnItem?.id ?? null,
+  };
+}
+
+/**
+ * Last non-empty assistant message from each earlier run of `run`'s task in chronological order,
+ * excluding the entry selected for `summary`.
+ */
+export function earlierSubagentMessages(
+  projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems" | "providerTurns"> & {
+    readonly runs?: ReadonlyArray<OrchestrationV2Run>;
+  },
+  run: OrchestrationV2Run,
+): ReadonlyArray<string> {
+  const selected = subagentResultForRun(projection, run);
+  const priorRuns = delegatedTaskReportRuns(
+    { runs: projection.runs ?? [], messages: projection.messages },
+    run,
+  );
+  const earlier: Array<string> = [];
+  for (const candidate of priorRuns.toReversed()) {
+    const last = lastAssistantMessageForRun(projection, candidate);
+    if (last === null) continue;
+    if (
+      (selected.messageId !== null && last.messageId === selected.messageId) ||
+      (selected.turnItemId !== null && last.turnItemId === selected.turnItemId)
+    ) {
+      continue;
+    }
+    earlier.push(last.text);
+  }
+  return earlier;
+}
+
 function resultOfRun(
   projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems" | "providerTurns">,
   run: OrchestrationV2Run,

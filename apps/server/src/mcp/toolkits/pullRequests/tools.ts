@@ -706,6 +706,16 @@ export type ReadPullRequestResult = typeof ReadPullRequestResult.Type;
 export const ListPullRequestsResult = Schema.Struct({
   pullRequests: Schema.Array(
     Schema.Struct({
+      linkedThreads: Schema.optional(
+        Schema.Array(
+          Schema.Struct({
+            threadId: ThreadId,
+            link: Schema.String,
+            settled: Schema.Boolean,
+            source: ThreadPullRequestLinkSource,
+          }),
+        ),
+      ),
       number: Schema.Int,
       title: Schema.String,
       url: Schema.String,
@@ -789,9 +799,11 @@ const ReadPullRequestTool = Tool.make("pull_request_read", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
 
 const ListPullRequestsTool = Tool.make("pull_request_list", {
-  description: "List PRs in this thread's repository, recently updated first.",
+  description:
+    "PRs by latest update. `includeThreads` adds visible thread links and settlement status.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
+    includeThreads: Schema.optional(Schema.Boolean),
     state: Schema.optional(PullRequestListState.annotate({ description: "Default: open." })),
     involvement: Schema.optional(PullRequestInvolvement),
     query: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),

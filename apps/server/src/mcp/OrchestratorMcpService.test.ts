@@ -3284,6 +3284,124 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       ),
   );
 
+  it.effect(
+    "appends a unique suffix when delegate_task branch collides in the target project",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const git = yield* GitVcsDriver.GitVcsDriver;
+          const workspaceRoot = yield* fileSystem.realPath(
+            yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-mcp-delegate-branch-" }),
+          );
+          for (const args of [
+            ["init", "-b", "main"],
+            ["config", "user.email", "delegate@example.test"],
+            ["config", "user.name", "Delegate"],
+            ["commit", "--allow-empty", "-m", "root"],
+            ["branch", "feat/task"],
+          ]) {
+            yield* git.execute({ operation: "delegate-branch-test", cwd: workspaceRoot, args });
+          }
+          const commands: Array<OrchestrationV2ServerCommand> = [];
+          const checkedBranches: Array<string | undefined> = [];
+          const otherProjectId = ProjectId.make("project:other-branch");
+          const task = makeSubagent({
+            id: taskId,
+            threadId: parentThreadId,
+            childThreadId,
+            providerInstanceId: codexInstanceId,
+            model: "gpt-5.4",
+            status: "running",
+          });
+          yield* Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            yield* service.delegateTask(scope, {
+              task: "Work on a colliding branch.",
+              isolation: "worktree",
+              branch: "feat/task",
+              mode: "async",
+              clientRequestId: "branch-collision-same",
+            });
+            yield* service.delegateTask(scope, {
+              task: "Work on a colliding branch in another project.",
+              target: { projectId: otherProjectId },
+              isolation: "worktree",
+              branch: "feat/task",
+              mode: "async",
+              clientRequestId: "branch-collision-other",
+            });
+          }).pipe(
+            Effect.provide(
+              layerOrchestratorMcp({
+                providers: [
+                  providerSnapshot({
+                    instanceId: codexInstanceId,
+                    driver: ProviderDriverKind.make("codex"),
+                    model: "gpt-5.4",
+                  }),
+                ],
+                adapterInstanceIds: [codexInstanceId],
+                wrapThreads: (real) =>
+                  ThreadManagementService.ThreadManagementService.of({
+                    ...real,
+                    hasReceipt: () => Effect.succeed(false),
+                    getThreadRecords: (threadId) =>
+                      Effect.succeed(
+                        threadId === parentThreadId
+                          ? (() => {
+                              const parent = parentProjection(commands.length > 0 ? [task] : []);
+                              return {
+                                ...parent,
+                                thread: { ...parent.thread, worktreePath: null, branch: "main" },
+                              };
+                            })()
+                          : childProjection,
+                      ),
+                    dispatch: (command) =>
+                      Effect.sync(() => {
+                        commands.push(command);
+                        return { sequence: 1, storedEvents: [subagentUpdatedEvent(1, task)] };
+                      }),
+                  }),
+                wrapProjects: (real) =>
+                  ProjectService.ProjectService.of({
+                    ...real,
+                    getById: (id) =>
+                      Effect.succeedSome(
+                        makeProject({
+                          id,
+                          title: id === otherProjectId ? "other" : "parent",
+                          workspaceRoot,
+                        }),
+                      ),
+                  }),
+                wrapThreadLaunch: (real) =>
+                  ThreadLaunchService.ThreadLaunchService.of({
+                    ...real,
+                    isNonGitProject: () => Effect.succeed(false),
+                    childWorktreeRepositories: () => Effect.undefined,
+                    checkWorktreeBase: ({ workspaceStrategy }) =>
+                      Effect.sync(() => {
+                        if (workspaceStrategy.type === "worktree") {
+                          checkedBranches.push(workspaceStrategy.branch);
+                        }
+                      }),
+                  }),
+              }),
+            ),
+          );
+          const sameStrategy = (commands[0] as { workspaceStrategy?: { branch?: string } })
+            .workspaceStrategy;
+          const otherStrategy = (commands[1] as { workspaceStrategy?: { branch?: string } })
+            .workspaceStrategy;
+          assert.equal(sameStrategy?.branch, "feat/task-2");
+          assert.equal(otherStrategy?.branch, "feat/task-2");
+          assert.deepEqual(checkedBranches, ["feat/task-2"]);
+        }),
+      ),
+  );
+
   it.effect("starts a child in another project from that project's own default branch", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -5846,6 +5964,18 @@ describe("OrchestratorMcpService thread stop", () => {
             issuedAt: 1,
           });
           const owner = scopeOf(parentThreadId);
+          const direct = yield* service.listThreads(owner, { delegatesOnly: true, limit: 1 });
+          assert.deepStrictEqual(
+            direct.threads.map((entry) => entry.threadId),
+            [childThreadId],
+          );
+          assert.equal(direct.total, 1);
+          assert.isNull(direct.threads[0]?.latestResult);
+          assert.isNull(direct.nextCursor);
+          const unrelated = yield* service.listThreads(scopeOf(otherThreadId), {
+            delegatesOnly: true,
+          });
+          assert.equal(unrelated.total, 0);
           const listed = yield* service.listThreads(owner, { allProjects: true });
           const row = (
             listed.threads.find((thread) => thread.threadId === parentThreadId)!
@@ -5906,6 +6036,15 @@ describe("OrchestratorMcpService thread stop", () => {
           );
           assert.equal(childAfter.runs.find((run) => run.id === sent.runId)?.status, "cancelled");
           assert.isFalse(Orchestrator.threadHasUnfinishedWork(childAfter));
+          const finished = yield* service.listThreads(owner, { delegatesOnly: true });
+          const result = finished.threads[0]?.latestResult;
+          assert.isOk(result);
+          const recorded = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(
+            (entry) => entry.id === result.taskId,
+          );
+          assert.equal(result.delivery, recorded?.completionDelivery?.state ?? null);
+          const again = yield* service.listThreads(owner, { delegatesOnly: true });
+          assert.deepEqual(again.threads[0]?.latestResult, finished.threads[0]?.latestResult);
         }).pipe(Effect.provide(layerTest));
       }),
   );

@@ -773,6 +773,11 @@ export interface OlderSettledThreadsListing {
   readonly counts: ReadonlyArray<OrchestrationV2OlderSettledCount>;
 }
 
+type ChildTaskResult = {
+  readonly taskId: NodeId;
+  readonly delivery: NonNullable<OrchestrationV2Subagent["completionDelivery"]>["state"] | null;
+};
+
 export interface ProjectionStoreV2Shape {
   readonly searchThreadStream: (
     input: OrchestrationV2SearchThreadInput,
@@ -813,6 +818,9 @@ export interface ProjectionStoreV2Shape {
   readonly listAppOwnedChildThreadIds: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
+  readonly listAppOwnedChildResults: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyMap<ThreadId, ChildTaskResult | null>, ProjectionStoreV2Error>;
   /** Threads the user hid from agents. */
   readonly listHiddenThreadIds: () => Effect.Effect<ReadonlySet<ThreadId>, ProjectionStoreV2Error>;
   /** The thread that delegated this app-owned task. */
@@ -875,6 +883,7 @@ export interface ProjectionStoreV2Shape {
   ) => Effect.Effect<void, ProjectionStoreV2Error>;
   readonly getPullRequestSnapshot: (options: {
     readonly threadId?: ThreadId;
+    readonly linkedOnly?: boolean;
     readonly settled?:
       | "none"
       | { readonly recent: number }
@@ -1943,6 +1952,7 @@ const PullRequestThread = OrchestrationV2AppThreadJsonSchema.mapFields(
   ({
     id,
     projectId,
+    hiddenFromAgents,
     lineage,
     createdAt,
     updatedAt,
@@ -1957,6 +1967,7 @@ const PullRequestThread = OrchestrationV2AppThreadJsonSchema.mapFields(
   }) => ({
     id,
     projectId,
+    hiddenFromAgents,
     lineage,
     createdAt,
     updatedAt,
@@ -9609,6 +9620,37 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.map((rows) => [...new Set(rows.map((row) => ThreadId.make(row.child_thread_id)))]),
         Effect.mapError(controlReadError(threadId)),
       );
+    const listAppOwnedChildResults: ProjectionStoreV2Shape["listAppOwnedChildResults"] = (
+      threadId,
+    ) =>
+      sql<{
+        readonly child_thread_id: string;
+        readonly subagent_id: string;
+        readonly completed_at: string | null;
+        readonly completion_delivery_state: ChildTaskResult["delivery"];
+      }>`SELECT child_thread_id, subagent_id, completed_at, completion_delivery_state
+        FROM orchestration_v2_projection_subagents
+        WHERE thread_id = ${threadId} AND origin = 'app_owned' AND child_thread_id IS NOT NULL
+        ORDER BY completed_at DESC, rowid DESC`.pipe(
+        Effect.map((rows) => {
+          const results = new Map<ThreadId, ChildTaskResult | null>();
+          for (const row of rows) {
+            const childId = ThreadId.make(row.child_thread_id);
+            if (results.has(childId)) continue;
+            results.set(
+              childId,
+              row.completed_at === null
+                ? null
+                : {
+                    taskId: NodeId.make(row.subagent_id),
+                    delivery: row.completion_delivery_state,
+                  },
+            );
+          }
+          return results;
+        }),
+        Effect.mapError(controlReadError(threadId)),
+      );
     const listHiddenThreadIds: ProjectionStoreV2Shape["listHiddenThreadIds"] = () =>
       sql<{ readonly thread_id: string }>`SELECT thread_id
         FROM orchestration_v2_projection_threads
@@ -13224,16 +13266,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       active: new Set<string>(),
       includeArchived: new Set<string>(),
     };
+    // Keep this predicate identical to the partial index in migration 124.
+    const hasPullRequests = sql`(CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.pullRequests[0]') END) IS NOT NULL`;
     const getThreadsWithPullRequests: ProjectionStoreV2Shape["getThreadsWithPullRequests"] =
       Effect.fn("ProjectionStore.getThreadsWithPullRequests")(
         function* (threadId, options) {
-          // Keep the pull request filter identical to migration 123's WHERE so sweeps walk that index.
           const rows = yield* sql<PayloadRow & { readonly thread_id: string }>`
           SELECT thread_id, payload_json
           FROM orchestration_v2_projection_threads
           WHERE deleted_at IS NULL${threadId === undefined ? sql`` : sql` AND thread_id = ${threadId}`}
             ${options?.includeArchived === true ? sql`` : sql`AND archived_at IS NULL`}
-            AND (CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.pullRequests[0]') END) IS NOT NULL
+            AND ${hasPullRequests}
           ORDER BY updated_at ASC, thread_id ASC
         `;
           let cacheHits = 0;
@@ -13627,7 +13670,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
 
     const getPullRequestSnapshot: ProjectionStoreV2Shape["getPullRequestSnapshot"] = Effect.fn(
       "ProjectionStore.getPullRequestSnapshot",
-    )(function* ({ threadId, settled, excludeSubagents = false }) {
+    )(function* ({ threadId, settled, excludeSubagents = false, linkedOnly = false }) {
       const visible = sql`t.deleted_at IS NULL AND ${
         threadId === undefined ? sql`t.archived_at IS NULL` : sql`t.thread_id = ${threadId}`
       }${
@@ -13654,7 +13697,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.gen(function* () {
           const rows = yield* sql<PayloadRow>`
           SELECT t.payload_json FROM orchestration_v2_projection_threads t
-          WHERE ${visible}${settled === undefined ? sql`` : sql` AND (${unsettled}${backfill})`}
+          WHERE ${visible}${linkedOnly ? sql` AND ${hasPullRequests}` : sql``}
+            ${settled === undefined ? sql`` : sql` AND (${unsettled}${backfill})`}
           ORDER BY t.updated_at ASC, t.thread_id ASC
         `;
           const sequenceRows = yield* sql<{ readonly snapshot_sequence: number | null }>`
@@ -14433,6 +14477,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getSubagentCount: readOnReader(getSubagentCount),
       getRunCount: readOnReader(getRunCount),
       listAppOwnedChildThreadIds: readOnReader(listAppOwnedChildThreadIds),
+      listAppOwnedChildResults: readOnReader(listAppOwnedChildResults),
       findAppOwnedTaskThreadId: readOnReader(findAppOwnedTaskThreadId),
       listHiddenThreadIds: readOnReader(listHiddenThreadIds),
       listLiveNestedThreads: readOnReader(listLiveNestedThreads),

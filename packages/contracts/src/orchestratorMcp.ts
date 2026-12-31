@@ -41,6 +41,7 @@ import {
   ThreadGroup,
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
+  OrchestrationV2DelegatedCompletionTaskDeliveryState,
   OrchestrationV2DelegatedFrom,
   OrchestrationV2DelegatedTaskUsage,
   OrchestrationV2UsageLimits,
@@ -222,6 +223,12 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
         "'shared' (default): parent checkout. 'worktree': new prepared checkout from the parent commit, for a separate checkout or PR per child. Uncommitted edits stay out. In another project: its own folder, or a checkout from its default branch.",
     }),
   ),
+  branch: Schema.optional(
+    GitRefName.annotate({
+      description:
+        "Branch name when isolation is 'worktree'. Collisions still receive a unique suffix.",
+    }),
+  ),
   mode: Schema.optional(
     Schema.Literals(["async", "wait"]).annotate({
       description:
@@ -313,6 +320,12 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   executedModel: Schema.optional(OrchestratorMcpExecutedModel),
   options: Schema.optional(Schema.Array(ProviderOptionSelection)),
   summary: Schema.NullOr(Schema.String),
+  earlierMessages: Schema.optional(
+    Schema.Array(Schema.String).annotate({
+      description:
+        "Last non-empty assistant message from each earlier run of this task before `summary` in chronological order, present only when there is at least one.",
+    }),
+  ),
   resultContextTransferId: Schema.NullOr(ContextTransferId),
   hasPendingQuestion: Schema.Boolean.annotate({
     description:
@@ -430,6 +443,17 @@ export const clampedPositiveInt = (maximum: number) =>
     ),
   );
 
+export const clampedNonNegativeInt = (maximum: number) =>
+  NonNegativeInt.pipe(
+    Schema.decodeTo(
+      NonNegativeInt.check(Schema.isLessThanOrEqualTo(maximum)),
+      SchemaTransformation.transform({
+        decode: (value) => Math.min(value, maximum),
+        encode: (value) => value,
+      }),
+    ),
+  );
+
 export const OrchestratorMcpThreadListInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   projectId: OrchestratorMcpProjectTarget,
@@ -442,6 +466,8 @@ export const OrchestratorMcpThreadListInput = Schema.Struct({
   settled: Schema.optional(Schema.Boolean),
   snoozed: Schema.optional(Schema.Boolean),
   includeSubagents: Schema.optional(Schema.Boolean),
+  delegatesOnly: Schema.optional(Schema.Boolean),
+  compact: Schema.optional(Schema.Boolean),
   cursor: Schema.optional(NonNegativeInt),
   limit: Schema.optional(clampedPositiveInt(100)),
 });
@@ -472,6 +498,15 @@ export const OrchestratorMcpThreadBackgroundTask = Schema.Struct({
 export type OrchestratorMcpThreadBackgroundTask = typeof OrchestratorMcpThreadBackgroundTask.Type;
 
 export const OrchestratorMcpThreadListItem = Schema.Struct({
+  /** Direct delegates only. Null until a task finishes. Older results may lack delivery records. */
+  latestResult: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        taskId: NodeId,
+        delivery: Schema.NullOr(OrchestrationV2DelegatedCompletionTaskDeliveryState),
+      }),
+    ),
+  ),
   threadId: ThreadId,
   projectId: ProjectId,
   title: Schema.String,
@@ -523,6 +558,21 @@ export const OrchestratorMcpThreadListResult = Schema.Struct({
 });
 export type OrchestratorMcpThreadListResult = typeof OrchestratorMcpThreadListResult.Type;
 
+const CompactThreadListItem = OrchestratorMcpThreadListItem.mapFields(
+  ({ threadId, title, link, status, updatedAt, latestResult }) => ({
+    threadId,
+    title,
+    link,
+    status,
+    updatedAt,
+    latestResult,
+  }),
+);
+export const OrchestratorMcpThreadListResponse = Schema.Struct({
+  ...OrchestratorMcpThreadListResult.fields,
+  threads: Schema.Array(Schema.Union([OrchestratorMcpThreadListItem, CompactThreadListItem])),
+});
+
 export const OrchestratorMcpThreadReadInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId.annotate({
@@ -534,7 +584,12 @@ export const OrchestratorMcpThreadReadInput = Schema.Struct({
   afterPosition: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(-1))),
   beforePosition: Schema.optional(NonNegativeInt),
   limit: Schema.optional(clampedPositiveInt(100)).annotate({ description: "Max 100." }),
-  runLimit: Schema.optional(clampedPositiveInt(50)).annotate({ description: "Max 50." }),
+  runLimit: Schema.optional(clampedNonNegativeInt(50)).annotate({
+    description: "Max 50. 0 omits recentRuns.",
+  }),
+  includeUsage: Schema.optional(Schema.Boolean).annotate({
+    description: "Default true. false omits threadTokens and per-run usage.",
+  }),
   maxCharsPerItem: Schema.optional(clampedPositiveInt(20_000)).annotate({
     description: "Max 20000.",
   }),
