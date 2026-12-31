@@ -1,17 +1,21 @@
 import type {
+  AgentReviewVerdict,
   ModelSelection,
+  OrchestrationV2Subagent,
   OrchestrationV2TurnItemStatus,
   OrchestrationV2ThreadShell,
   OrchestrationProjectShell,
   ServerProvider,
+  WingmanVerdict,
 } from "@t3tools/contracts";
+import type { ThreadChecker } from "@t3tools/shared/composerTrigger";
 import { formatModelSlugName, resolveSelectableModel } from "@t3tools/shared/model";
 import { fileDisplayName } from "@t3tools/shared/path";
 import { graphemeCutIndex, trimCutPrefix } from "@t3tools/shared/String";
 import { resolveModelShortName } from "../providerClients.ts";
 import { isTerminalSubagentStatus } from "./subagentRuntime.ts";
 import { mSource, msg, plural, part } from "gt-i18n";
-import type { M } from "gt-i18n";
+import type { M, Msg } from "gt-i18n";
 
 export function subagentGroupSummary(
   members: ReadonlyArray<{ readonly status: OrchestrationV2TurnItemStatus }>,
@@ -156,6 +160,57 @@ export function resolveSubagentMetadata(
       : []),
   ];
   return { modelLabel, modelSlug: slug ?? model ?? null, workspace };
+}
+
+/** Whether a subagent checks the thread's work instead of doing part of it. */
+export function subagentChecker(
+  subagent: Pick<OrchestrationV2Subagent, "review" | "wingman"> | null | undefined,
+): ThreadChecker | null {
+  if (subagent?.review !== undefined) return "review";
+  return subagent?.wingman === undefined ? null : "wingman";
+}
+
+/**
+ * A checker by its thread alone, which can arrive before the record that says which one it is.
+ * Checkers are the only child agents the server starts itself.
+ */
+export function isCheckerThread(
+  thread: Pick<OrchestrationV2ThreadShell, "creationSource"> | null | undefined,
+): boolean {
+  return thread?.creationSource === "server";
+}
+
+const CHECK_VERDICTS: Record<AgentReviewVerdict | WingmanVerdict, string | Msg> = {
+  approved: msg({ context: "verdict of a review of an agent's work" })`Approved`,
+  changes_requested: msg("Changes requested"),
+  on_track: msg({ context: "Wingman's verdict on a working agent" })`On track`,
+  drifted: msg({ context: "Wingman's verdict on a working agent" })`Off course`,
+  stuck: msg({ context: "Wingman's verdict on a working agent" })`Stuck`,
+};
+
+/** How a check reads in its own list, whose heading already says what kind it is. */
+export function subagentCheck(
+  subagent:
+    | (Pick<OrchestrationV2Subagent, "model" | "status"> &
+        Partial<Pick<OrchestrationV2Subagent, "modelSelection" | "review" | "wingman">>)
+    | null
+    | undefined,
+  provider: Pick<ServerProvider, "driver" | "models"> | null | undefined,
+  resolve: M = mSource,
+): { readonly title: string; readonly verdict: string | null } | null {
+  if (!subagent || subagentChecker(subagent) === null) return null;
+  const { modelLabel: model } = resolveSubagentMetadata({ ...subagent, provider }, resolve);
+  const round = subagent.review?.round ?? 1;
+  const verdict = subagent.review?.verdict ?? subagent.wingman?.verdict;
+  return {
+    title: round === 1 ? model : resolve(msg`${{ model }}, round ${{ round }}`),
+    verdict:
+      verdict !== undefined
+        ? resolve(CHECK_VERDICTS[verdict])
+        : isTerminalSubagentStatus(subagent.status) && subagent.status !== "failed"
+          ? resolve(msg("No verdict"))
+          : null,
+  };
 }
 
 export function subagentDetailPreview(input: {

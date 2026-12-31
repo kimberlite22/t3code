@@ -45,7 +45,6 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import {
-  agentLookResult,
   correctionMessage,
   handoverMessage,
   lookSummary,
@@ -383,15 +382,11 @@ const make = Effect.gen(function* () {
         Effect.ensuring(Effect.sync(() => answers.delete(taskId))),
       );
     if (Option.isNone(task)) return Option.none();
-    const { runs } = yield* projections.getThreadRecords(childThreadId, ["runs"]);
-    const look = agentLookResult(
-      runs.findLast(({ output }) => output !== undefined)?.output?.value,
-      task.value.result ?? "",
-    );
-    if (Option.isNone(look)) {
+    const { result, wingman: { verdict, message } = {} } = task.value;
+    if (verdict === undefined) {
       return yield* new LookFailed({ detail: "Its agent ended without an answer." });
     }
-    return look;
+    return Option.some({ verdict, summary: result ?? "", message: message ?? "" });
   });
 
   /** Tells the agent, or with a handover replaces it. Refused once the turn has ended. */

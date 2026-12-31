@@ -360,13 +360,16 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               />
             ) : null,
           relationships:
-            density === "full" && !props.draftId && (visible.lineage || visible.sideChats) ? (
+            density === "full" &&
+            !props.draftId &&
+            (visible.lineage || visible.checks || visible.sideChats) ? (
               <>
                 {visible.lineage ? <ThreadDetailsSwarm threadRef={activeThreadRef} /> : null}
                 <ThreadRelationshipsPanel
                   environmentId={props.environmentId}
                   threadId={props.threadId}
                   showLineage={visible.lineage}
+                  showChecks={visible.checks}
                   showSideChats={visible.sideChats}
                 />
               </>

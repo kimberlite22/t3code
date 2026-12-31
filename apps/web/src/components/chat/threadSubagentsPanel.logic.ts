@@ -1,4 +1,5 @@
 import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
+import { isCheckerThread, subagentChecker } from "@t3tools/client-runtime/state/subagent-display";
 import type { RuntimeSubagent } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
   isSubagentShellActive,
@@ -124,17 +125,20 @@ export function hasActiveFamilySubagents(input: {
 }
 
 /**
- * Stable key and active-id key representing the thread's subagents for proactive panel tracking.
- * Excludes workflow member threads (covered by their workflow id) and idle non-projected shells.
- * A child's key and its records (spawn plus each follow-up) share one `|`-joined entry, which
- * counts as already offered when any of its members was.
+ * Keys for the subagents the panel opens for. Leaves out workflow members (their workflow covers
+ * them), idle shells without a record, and reviewers and Wingman, which only check the work. A
+ * child's key and its records (spawn plus each follow-up) share one `|`-joined entry, which counts
+ * as already offered when any of its members was.
  */
 export function deriveProactiveSubagentsKey(input: {
   readonly subagents: ReadonlyArray<
-    Pick<OrchestrationV2Subagent, "id" | "childThreadId" | "remoteChild" | "status" | "workflow">
+    Pick<
+      OrchestrationV2Subagent,
+      "id" | "childThreadId" | "remoteChild" | "status" | "workflow" | "review" | "wingman"
+    >
   >;
   readonly childSubagentShells: ReadonlyArray<
-    Pick<OrchestrationV2ThreadShell, "id" | "activityRunStatus" | "status">
+    Pick<OrchestrationV2ThreadShell, "id" | "activityRunStatus" | "status" | "creationSource">
   >;
   readonly reopenedRemoteTaskIds?: ReadonlySet<NodeId> | undefined;
 }): {
@@ -150,6 +154,7 @@ export function deriveProactiveSubagentsKey(input: {
   );
   for (const subagent of input.subagents) {
     if (subagent.childThreadId !== null) projectedChildThreadIds.add(subagent.childThreadId);
+    if (subagentChecker(subagent) !== null) continue;
     const workflowAgents = subagent.workflow?.agents ?? [];
     for (const agent of workflowAgents) {
       if (agent.childThreadId != null) projectedChildThreadIds.add(agent.childThreadId as ThreadId);
@@ -183,7 +188,11 @@ export function deriveProactiveSubagentsKey(input: {
     if (records.active) activeIds.add(entry);
   }
   for (const shell of input.childSubagentShells) {
-    if (!projectedChildThreadIds.has(shell.id) && activeShellIds.has(shell.id)) {
+    if (
+      !projectedChildThreadIds.has(shell.id) &&
+      activeShellIds.has(shell.id) &&
+      !isCheckerThread(shell)
+    ) {
       const shellKey = `thread:${shell.id}`;
       keys.add(shellKey);
       activeIds.add(shellKey);

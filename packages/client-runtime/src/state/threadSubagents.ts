@@ -10,9 +10,11 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { copySorted } from "@t3tools/shared/Array";
+import type { ThreadChecker } from "@t3tools/shared/composerTrigger";
 
 import { resolveLinkedThreadOpen } from "../linkedThread.ts";
 import { sideThreadKindOf } from "../sideThread.ts";
+import { isCheckerThread, subagentChecker } from "./subagentDisplay.ts";
 import {
   deriveWorkflowGroups,
   isActiveSubagentStatus,
@@ -442,6 +444,9 @@ export interface ThreadSubagentOverviewRow {
 const DEFAULT_FOCUSED_SETTLED_SUBAGENT_LIMIT = 8;
 
 export interface ThreadSubagentsOverview {
+  /** Reviewers and Wingman's agents, live ones first. No other list or count here includes them. */
+  readonly checks: Readonly<Record<ThreadChecker, ReadonlyArray<ThreadSubagentOverviewRow>>>;
+  readonly liveCheckCount: number;
   readonly rows: ReadonlyArray<ThreadSubagentOverviewRow>;
   /** Active subtrees plus recent settled subtrees from the latest subagent turn. */
   readonly primaryRows: ReadonlyArray<ThreadSubagentOverviewRow>;
@@ -665,7 +670,10 @@ export function deriveThreadSubagentsOverview(input: {
     ? Math.max(0, input.earlierLimit ?? Number.POSITIVE_INFINITY)
     : 0;
   const { eligible, rolledBackOnlyChildThreadIds } = partitionProjectionSubagents(input.projection);
-  const focusRunId = resolveFocusSubagentRunId(input.projection, eligible);
+  const focusRunId = resolveFocusSubagentRunId(
+    input.projection,
+    eligible.filter((subagent) => subagentChecker(subagent) === null),
+  );
   const latestByChildThread = selectLatestSubagentsByChildThread(eligible);
   // Archived and deleted children leave the active shells, but the parent keeps its record. Only a
   // settled family read proves absence; a live child stays, since its record can precede its shell.
@@ -691,6 +699,7 @@ export function deriveThreadSubagentsOverview(input: {
     shellsById.set(shell.id, shell);
     if (
       isHidden(shell.id) ||
+      isCheckerThread(shell) ||
       shell.lineage.relationshipToParent !== "subagent" ||
       shell.lineage.sideChat === true
     ) {
@@ -792,9 +801,11 @@ export function deriveThreadSubagentsOverview(input: {
     readonly launcherId: NodeId | null;
   }
   const localEntries: LocalEntry[] = [];
+  const checkEntries: Record<ThreadChecker, LocalEntry[]> = { review: [], wingman: [] };
   for (const [childThreadId, projected] of visibleByChildThread) {
     if (visited.has(childThreadId)) continue;
-    localEntries.push({
+    const checker = subagentChecker(projected);
+    (checker === null ? localEntries : checkEntries[checker]).push({
       key: `thread:${childThreadId}`,
       childThreadId,
       projected,
@@ -1314,7 +1325,17 @@ export function deriveThreadSubagentsOverview(input: {
     }
   }
 
+  const checkRows = (checker: ThreadChecker) =>
+    flattenOverviewNodes(
+      checkEntries[checker]
+        .flatMap((entry) => buildLocalNode(entry, 0) ?? [])
+        .sort(compareOverviewNodes),
+    );
+  const checks = { review: checkRows("review"), wingman: checkRows("wingman") };
+
   return {
+    checks,
+    liveCheckCount: [...checks.review, ...checks.wingman].filter((row) => row.active).length,
     rows,
     primaryRows,
     earlierRows,

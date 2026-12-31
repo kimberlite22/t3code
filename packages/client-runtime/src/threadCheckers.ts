@@ -37,7 +37,7 @@ export interface ThreadCheckerAction {
   readonly action: CheckerAction;
 }
 
-const CHECKERS = ["review", "wingman"] as const satisfies ReadonlyArray<ThreadChecker>;
+export const CHECKERS = ["review", "wingman"] as const satisfies ReadonlyArray<ThreadChecker>;
 const ACTIONS = ["now", "settings", "on", "off", "customize"] as const;
 
 interface CheckerTexts {

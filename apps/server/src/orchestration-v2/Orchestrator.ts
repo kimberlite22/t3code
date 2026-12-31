@@ -175,6 +175,7 @@ import {
 } from "./CommandPolicy.ts";
 import { CommandReceiptStoreV2, type CommandReceiptV2 } from "./CommandReceiptStore.ts";
 import { reviewResult, reviewTitleWithVerdict } from "./agentReview.ts";
+import { agentLookResult } from "./wingman.ts";
 import { idleCompactionWindow } from "./IdleCompaction.ts";
 import {
   ContextHandoffServiceV2,
@@ -11855,6 +11856,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         modelSelection: command.modelSelection,
         ...(request.completionWake === undefined ? {} : { completionWake: request.completionWake }),
         ...(command.type === "agent-review.request" ? { review: command.review } : {}),
+        ...(command.type === "wingman-look.request" ? { wingman: {} } : {}),
         // The service that asked reads the result, and tells the thread itself what is worth it.
         ...(command.type === "delegated_task.request"
           ? {}
@@ -18297,14 +18299,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
       const now = yield* DateTime.now;
       const reply = subagentResultForRun(childProjection, { ...childRun, status: outcome });
-      const reviewed =
-        task.review === undefined
+      const output = usageRuns.findLast((run) => run.output !== undefined)?.output?.value;
+      const reviewed = task.review === undefined ? undefined : reviewResult(output, reply.text);
+      const look =
+        task.wingman === undefined
           ? undefined
-          : reviewResult(
-              usageRuns.findLast((run) => run.output !== undefined)?.output?.value,
-              reply.text,
-            );
-      const result = reviewed === undefined ? reply : { ...reply, text: reviewed.text };
+          : Option.getOrUndefined(agentLookResult(output, reply.text));
+      const result = { ...reply, text: reviewed?.text ?? look?.summary ?? reply.text };
       // The title is what every client lists, so it says how the review ended.
       const reviewTitle =
         reviewed === undefined
@@ -18327,6 +18328,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(task.review === undefined || reviewed?.verdict === undefined
           ? {}
           : { review: { ...task.review, verdict: reviewed.verdict } }),
+        ...(look === undefined
+          ? {}
+          : { wingman: { verdict: look.verdict, message: look.message } }),
         usageLimitsAtStart: undefined,
         usage: {
           tokens: delegatedTokens(childResult.attempts, childResult.providerTurns),

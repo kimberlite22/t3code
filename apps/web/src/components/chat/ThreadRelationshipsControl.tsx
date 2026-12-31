@@ -11,7 +11,12 @@ import {
   deriveWorkflowGroups,
   projectedSubagentsToRuntime,
 } from "@t3tools/client-runtime/state/subagentRuntime";
-import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
+import {
+  formatSubagentDisplayTitle,
+  isCheckerThread,
+  subagentCheck,
+  subagentChecker,
+} from "@t3tools/client-runtime/state/subagent-display";
 import { deriveProviderSubagentStatus } from "@t3tools/client-runtime/state/thread-execution";
 import {
   deriveThreadRelationshipGraph,
@@ -32,6 +37,7 @@ import {
   canDetachThreadProviderSession,
   resolveLatestMergeBackRun,
 } from "@t3tools/client-runtime/state/thread-workflows";
+import { CHECKER_TEXTS, CHECKERS } from "@t3tools/client-runtime/thread-checkers";
 import {
   isProviderNativeSubagentThread,
   NodeId,
@@ -127,6 +133,7 @@ import {
 } from "./threadDetailsPanelStyles";
 
 const THREAD_LINEAGE_INITIAL_COUNT = 6;
+const THREAD_CHECKS_INITIAL_COUNT = 3;
 const THREAD_LINEAGE_PAGE_COUNT = 12;
 
 function resolveThreadLineageWindow<Row>(
@@ -194,12 +201,15 @@ function ThreadLineageGroup<Row extends LineageRow>(props: {
   readonly label: string | null;
   readonly rows: ReadonlyArray<Row>;
   readonly expanded: boolean;
+  readonly initialCount?: number;
   readonly onExpandedChange?: ((expanded: boolean) => void) | undefined;
   readonly children: (rows: ReadonlyArray<Row>) => ReactNode;
 }) {
   const [uncontrolledExpanded, setUncontrolledExpanded] = useState(props.expanded);
   const expanded = props.onExpandedChange ? props.expanded : uncontrolledExpanded;
-  const [visibleCount, setVisibleCount] = useState(THREAD_LINEAGE_INITIAL_COUNT);
+  const [visibleCount, setVisibleCount] = useState(
+    props.initialCount ?? THREAD_LINEAGE_INITIAL_COUNT,
+  );
   const { visibleRows, hiddenCount } = resolveThreadLineageWindow(props.rows, visibleCount);
   const failedCount = props.rows.filter((row) => {
     const status = lineageRowStatus(row);
@@ -540,6 +550,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly showLineage: boolean;
+  readonly showChecks: boolean;
   readonly showSideChats: boolean;
 }) {
   const gt = useGT();
@@ -647,6 +658,8 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
           providerInstanceId: subagent.providerInstanceId,
           origin: subagent.origin,
           modelSelection: subagent.modelSelection,
+          review: subagent.review,
+          wingman: subagent.wingman,
         },
       ],
     ),
@@ -723,11 +736,16 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
     active = [],
     previous = [],
     sideChats = [],
+    ...checks
   } = groupBy(visibleRelationships, ({ threadId, edge }) => {
     const isParent = isParentThreadRelationship(edge, props.threadId);
     if (!isParent && graph.nodes.get(threadId)?.thread?.lineage.sideChat === true)
       return "sideChats";
     if (edge.kind !== "subagent" || isParent) return "related";
+    const agent = subagentsByThreadId.get(threadId);
+    if (agent === undefined && isCheckerThread(graph.nodes.get(threadId)?.thread)) return "unknown";
+    const checker = subagentChecker(agent);
+    if (checker !== null) return checker;
     return isFinishedAgentStatus(edge.status) ? "previous" : "active";
   });
   const liveShellIds = new Set(relationshipShells.map((thread) => thread.id));
@@ -802,7 +820,9 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
 
   // A linked environment's agent may have delegated this thread from there.
   const delegatedFrom = currentThread?.delegatedFrom;
-  const hasProjectionSubagents = partitionProjectionSubagents(projection).eligible.length > 0;
+  const hasProjectionSubagents = partitionProjectionSubagents(projection).eligible.some(
+    (agent) => subagentChecker(agent) === null,
+  );
 
   const lineageVisible =
     props.showLineage &&
@@ -817,9 +837,12 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
       // Disconnect lives in this heading, so a thread with only side chats still shows it.
       (canDetach && sideChats.length > 0));
   const sideChatsVisible = props.showSideChats && sideChats.length > 0;
+  const visibleCheckers = props.showChecks
+    ? CHECKERS.filter((checker) => checks[checker] !== undefined)
+    : [];
   const runningSideChats = sideChats.filter(({ edge }) => edge.status === "running").length;
 
-  if (!lineageVisible && !sideChatsVisible) {
+  if (!lineageVisible && visibleCheckers.length === 0 && !sideChatsVisible) {
     return null;
   }
 
@@ -1000,6 +1023,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
     const trailingVisibilityClass = (workflowGroup ? canStopWorkflow : canStop)
       ? "group-hover:opacity-0 group-focus-within:opacity-0 pointer-coarse:opacity-0 [@media(hover:none)]:opacity-0"
       : "";
+    const check = subagentCheck(agent, provider, m);
     const project = projects.find((project) => project.id === childThread?.projectId);
     const isSideChat = node?.thread?.lineage.sideChat === true && !isParent;
     const hint = relationshipHint(edge, props.threadId, isSideChat, m);
@@ -1011,7 +1035,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
     const relationshipTooltip = agent ? (
       <LineageSubagentTooltip
         childRef={scopeThreadRef(props.environmentId, threadId)}
-        title={threadTitle}
+        title={check === null ? threadTitle : (agent.title ?? check.title)}
         model={agent.model}
         providerInstanceId={agent.providerInstanceId}
         origin={agent.origin}
@@ -1042,18 +1066,20 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
         <span className="min-w-0 flex-1">
           <span
             className="block truncate text-left text-sm font-medium leading-4 text-foreground/85"
-            dir={textDirection(threadTitle)}
+            dir={textDirection(check?.title ?? threadTitle)}
           >
-            {threadTitle}
+            {check?.title ?? threadTitle}
           </span>
         </span>
         {agent ? null : (
           <ArrowRightIcon className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
         )}
-        {agent &&
-        !failed &&
-        !parked &&
-        (deriveSubagentElapsedMs(agent, 0) !== null || canStopWorkflow) ? (
+        {check?.verdict != null ? (
+          <span className="shrink-0 text-2xs text-muted-foreground">{check.verdict}</span>
+        ) : agent &&
+          !failed &&
+          !parked &&
+          (deriveSubagentElapsedMs(agent, 0) !== null || canStopWorkflow) ? (
           <span
             className={`shrink-0 text-2xs font-normal tabular-nums text-muted-foreground ${canStopWorkflow ? "min-w-6 text-end" : ""} ${trailingVisibilityClass}`}
           >
@@ -1178,16 +1204,16 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
                   variant="ghost"
                   part="icon"
                   tone="destructive"
-                  aria-label={gt`Stop subagent ${{ threadTitle }}`}
+                  aria-label={
+                    check === null
+                      ? gt`Stop subagent ${{ threadTitle }}`
+                      : gt`Stop ${{ name: agent.title ?? check.title }}`
+                  }
                   disabled={stoppingId !== null}
                   onClick={() => void stopSubagent(threadId, agent)}
                 />
               }
-              label={
-                <>
-                  <T>Stop subagent</T>
-                </>
-              }
+              label={check === null ? gt`Stop subagent` : gt`Stop`}
               side="left"
             >
               {stoppingId === threadId ? (
@@ -1206,6 +1232,29 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
   const hasSubagents =
     subagentsOpen || active.length > 0 || remoteActive.length > 0 || threadHasSubagents;
   const panelLabel = subagentsOpen ? gt`Close right panel` : gt`Open subagents in panel`;
+  const threadActions = canDetach ? (
+    <Menu>
+      <MenuTrigger
+        render={
+          <ThreadDetailsControl
+            size="icon-xs"
+            variant="ghost"
+            part="icon"
+            aria-label={gt`More thread actions`}
+            disabled={busyAction !== null}
+          />
+        }
+      >
+        <MoreHorizontalIcon className="size-3.5" />
+      </MenuTrigger>
+      <MenuPopup align="end" className="min-w-60 max-w-(--available-width)">
+        <MenuItem onClick={() => void detach()}>
+          <UnplugIcon className="size-3.5" />
+          <T>Disconnect agent session</T>
+        </MenuItem>
+      </MenuPopup>
+    </Menu>
+  ) : null;
 
   return (
     <TooltipProvider>
@@ -1250,29 +1299,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
                     <PanelRightIcon className="size-3.5" />
                   </SharedTooltipTrigger>
                 ) : null}
-                {canDetach ? (
-                  <Menu>
-                    <MenuTrigger
-                      render={
-                        <ThreadDetailsControl
-                          size="icon-xs"
-                          variant="ghost"
-                          part="icon"
-                          aria-label={gt`More thread actions`}
-                          disabled={busyAction !== null}
-                        />
-                      }
-                    >
-                      <MoreHorizontalIcon className="size-3.5" />
-                    </MenuTrigger>
-                    <MenuPopup align="end" className="min-w-60 max-w-(--available-width)">
-                      <MenuItem onClick={() => void detach()}>
-                        <UnplugIcon className="size-3.5" />
-                        <T>Disconnect agent session</T>
-                      </MenuItem>
-                    </MenuPopup>
-                  </Menu>
-                ) : null}
+                {threadActions}
               </div>
             ) : null
           }
@@ -1318,6 +1345,24 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
           ))}
         </ThreadDetailsSection>
       ) : null}
+      {visibleCheckers.map((checker, index) => (
+        <ThreadDetailsSection
+          key={checker}
+          headingId={`thread-details-${checker}-heading`}
+          title={m(CHECKER_TEXTS[checker].menu)}
+          actions={!lineageVisible && index === 0 ? threadActions : null}
+        >
+          <ThreadLineageGroup
+            key={`${threadScopeKey}:${checker}`}
+            label={null}
+            rows={checks[checker] ?? []}
+            expanded
+            initialCount={THREAD_CHECKS_INITIAL_COUNT}
+          >
+            {(visibleRows) => visibleRows.map(renderRelationshipRow)}
+          </ThreadLineageGroup>
+        </ThreadDetailsSection>
+      ))}
       {sideChatsVisible ? (
         <ThreadDetailsSection
           headingId="thread-details-side-chats-heading"

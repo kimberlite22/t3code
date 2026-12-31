@@ -76,6 +76,7 @@ function renderChild(...replies: ReadonlyArray<unknown>) {
       environmentId={childEnvironmentId}
       threadId={childThreadId}
       showLineage
+      showChecks
       showSideChats={false}
     />,
     { router: childPath },
