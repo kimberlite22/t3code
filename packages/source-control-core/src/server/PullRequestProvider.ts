@@ -397,11 +397,6 @@ export function logReadFields(sliced: LogSliceResult, byteTruncated: boolean) {
   };
 }
 
-/** The last `lines` lines of a log, where a failure usually is. */
-export function tailLogLines(text: string, lines: number): LogSliceResult {
-  return sliceLogLines(text, { tailLines: lines });
-}
-
 export interface ProviderChangeRequestStat {
   readonly repository: string;
   readonly number: number;

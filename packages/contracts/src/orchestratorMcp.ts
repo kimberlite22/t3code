@@ -443,7 +443,7 @@ export const clampedPositiveInt = (maximum: number) =>
     ),
   );
 
-export const clampedNonNegativeInt = (maximum: number) =>
+const clampedNonNegativeInt = (maximum: number) =>
   NonNegativeInt.pipe(
     Schema.decodeTo(
       NonNegativeInt.check(Schema.isLessThanOrEqualTo(maximum)),
