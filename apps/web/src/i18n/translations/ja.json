@@ -16097,43 +16097,12 @@
   "5bcce79726ce6ad8": "カスタムオプションはありません。入力欄はプロバイダーのデフォルトオプションを使用します。",
   "b584f8e39d1179c7": "カスタムオプション",
   "575b818781342446": "Measuring growth",
-  "0ecaa520b5119260": [
-    "Growing by ",
-    [
-      "amount"
-    ],
-    " per hour"
-  ],
-  "7678073df435d576": [
-    "Shrinking by ",
-    [
-      "amount"
-    ],
-    " per hour"
-  ],
+  "0ecaa520b5119260": ["Growing by ", ["amount"], " per hour"],
+  "7678073df435d576": ["Shrinking by ", ["amount"], " per hour"],
   "4058a90031ef68c5": "Not growing",
-  "91b24346594e492d": [
-    "State database on ",
-    [
-      "environment"
-    ]
-  ],
-  "bf232deb73944b2e": [
-    [
-      "size"
-    ],
-    ". ",
-    [
-      "growth"
-    ],
-    "."
-  ],
-  "02ec24f50aeb6579": [
-    "Providers folder on ",
-    [
-      "environment"
-    ]
-  ],
+  "91b24346594e492d": ["State database on ", ["environment"]],
+  "bf232deb73944b2e": [["size"], ". ", ["growth"], "."],
+  "02ec24f50aeb6579": ["Providers folder on ", ["environment"]],
   "340483ff47bb523c": "Storage usage",
   "eb7bc66b7b9b37bf": "データベース",
   "42753134eeeb6c33": "解放されたデータベース領域を回収",
