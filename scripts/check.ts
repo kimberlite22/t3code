@@ -41,6 +41,7 @@ const run = (args: ReadonlyArray<string>): number => {
 
 if (import.meta.main) {
   const args = process.argv.slice(2);
+  if (!args.includes("--continue-on-error")) args.unshift("--continue-on-error");
   if (shouldCheckMarketing(args)) {
     const marketingExit = run(["run", "--filter", "@t3tools/marketing", "typecheck"]);
     if (marketingExit !== 0) process.exit(marketingExit);
