@@ -574,7 +574,7 @@ it("returns earlier run reports in order and omits summary, blank, and unrelated
   );
 });
 
-it("keeps an earlier run's last message before summary regardless of mid-run retention", () => {
+it("keeps only each earlier run's last assistant message before summary", () => {
   const { projection, run } = taskFixture();
   const r1: OrchestrationV2Run = {
     ...run,
@@ -615,20 +615,41 @@ it("keeps an earlier run's last message before summary regardless of mid-run ret
   const report = makeMsg("r1-final", r1.id, "R1 final.", 2);
   const summary = makeMsg("r2-final", r2.id, "R2 final.", 1);
 
-  const earlier = earlierSubagentMessages(
-    {
-      ...projection,
-      runs: [r1, r2],
-      messages: [progress.message, report.message, summary.message],
-      turnItems: [progress.turnItem, report.turnItem, summary.turnItem],
-    },
-    r2,
+  assert.deepEqual(
+    earlierSubagentMessages(
+      {
+        ...projection,
+        runs: [r1, r2],
+        messages: [progress.message, report.message, summary.message],
+        turnItems: [progress.turnItem, report.turnItem, summary.turnItem],
+      },
+      r2,
+    ),
+    ["R1 final."],
   );
-  assert.include(earlier, "R1 final.");
-  assert.notInclude(earlier, "R2 final.");
-  assert.equal(earlier.at(-1), "R1 final.");
-  const progressIndex = earlier.indexOf("R1 progress.");
-  if (progressIndex !== -1) {
-    assert.isBelow(progressIndex, earlier.indexOf("R1 final."));
-  }
+  // Same-run earlier messages are omitted even when there is no second run or r2 is empty.
+  assert.deepEqual(
+    earlierSubagentMessages(
+      {
+        ...projection,
+        runs: [r1],
+        messages: [progress.message, report.message],
+        turnItems: [progress.turnItem, report.turnItem],
+      },
+      r1,
+    ),
+    [],
+  );
+  assert.deepEqual(
+    earlierSubagentMessages(
+      {
+        ...projection,
+        runs: [r1, r2],
+        messages: [progress.message, report.message],
+        turnItems: [progress.turnItem, report.turnItem],
+      },
+      r2,
+    ),
+    [],
+  );
 });

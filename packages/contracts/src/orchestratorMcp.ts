@@ -316,7 +316,7 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   earlierMessages: Schema.optional(
     Schema.Array(Schema.String).annotate({
       description:
-        "Earlier non-empty assistant messages written by this task before `summary` in chronological order, present only when there is at least one.",
+        "Last non-empty assistant message from each earlier run of this task before `summary` in chronological order, present only when there is at least one.",
     }),
   ),
   resultContextTransferId: Schema.NullOr(ContextTransferId),

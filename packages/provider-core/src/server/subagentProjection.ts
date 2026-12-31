@@ -347,63 +347,52 @@ export function subagentResultForRun(
   return result;
 }
 
-function assistantMessagesForRun(
+function lastAssistantMessageForRun(
   projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems">,
   run: OrchestrationV2Run,
-): ReadonlyArray<{
+): {
   readonly text: string;
   readonly messageId: OrchestrationV2ConversationMessage["id"] | null;
   readonly turnItemId: OrchestrationV2TurnItem["id"] | null;
-}> {
-  const turnItems = projection.turnItems
-    .filter(
-      (
-        candidate,
-      ): candidate is Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }> =>
-        candidate.runId === run.id &&
-        candidate.type === "assistant_message" &&
-        candidate.text.trim().length > 0,
-    )
-    .toSorted((left, right) => left.ordinal - right.ordinal);
+} | null {
+  const turnItem =
+    projection.turnItems
+      .filter(
+        (
+          candidate,
+        ): candidate is Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }> =>
+          candidate.runId === run.id &&
+          candidate.type === "assistant_message" &&
+          candidate.text.trim().length > 0,
+      )
+      .toSorted((left, right) => right.ordinal - left.ordinal)[0] ?? null;
   const messages = projection.messages.filter(
     (candidate) =>
       candidate.runId === run.id &&
       candidate.role === "assistant" &&
       candidate.text.trim().length > 0,
   );
-  if (turnItems.length > 0) {
-    const usedMessageIds = new Set<OrchestrationV2ConversationMessage["id"]>();
-    const entries = turnItems.map((item) => {
-      const matched = messages.find((candidate) => candidate.id === item.messageId);
-      if (matched !== undefined) usedMessageIds.add(matched.id);
-      return {
-        text: matched?.text ?? item.text,
-        messageId: matched?.id ?? item.messageId ?? null,
-        turnItemId: item.id,
-      };
-    });
-    const unmatched = messages
-      .filter((candidate) => !usedMessageIds.has(candidate.id))
-      .toSorted(
-        (left, right) =>
-          DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt) ||
-          DateTime.toEpochMillis(left.updatedAt) - DateTime.toEpochMillis(right.updatedAt),
-      )
-      .map((candidate) => ({ text: candidate.text, messageId: candidate.id, turnItemId: null }));
-    return [...unmatched, ...entries];
-  }
-  return messages
-    .toSorted(
+  // Prefer turn item order; providers can finalize messages with identical timestamps.
+  const message =
+    messages.find((candidate) => candidate.id === turnItem?.messageId) ??
+    messages.toSorted(
       (left, right) =>
-        DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt) ||
-        DateTime.toEpochMillis(left.updatedAt) - DateTime.toEpochMillis(right.updatedAt),
-    )
-    .map((candidate) => ({ text: candidate.text, messageId: candidate.id, turnItemId: null }));
+        DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt) ||
+        DateTime.toEpochMillis(right.createdAt) - DateTime.toEpochMillis(left.createdAt),
+    )[0] ??
+    null;
+  const text = message?.text ?? turnItem?.text;
+  if (text === undefined) return null;
+  return {
+    text,
+    messageId: message?.id ?? turnItem?.messageId ?? null,
+    turnItemId: turnItem?.id ?? null,
+  };
 }
 
 /**
- * Earlier non-empty assistant messages from `run` and its completed task predecessors in
- * chronological order, excluding the entry selected for `summary`.
+ * Last non-empty assistant message from each earlier run of `run`'s task in chronological order,
+ * excluding the entry selected for `summary`.
  */
 export function earlierSubagentMessages(
   projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems" | "providerTurns"> & {
@@ -416,18 +405,19 @@ export function earlierSubagentMessages(
     { runs: projection.runs ?? [], messages: projection.messages },
     run,
   );
-  const runs = [...priorRuns.toReversed(), run];
-  const entries = runs.flatMap((candidate) => assistantMessagesForRun(projection, candidate));
-  const selectedIndex =
-    selected.messageId !== null || selected.turnItemId !== null
-      ? entries.findLastIndex(
-          (entry) =>
-            (selected.messageId !== null && entry.messageId === selected.messageId) ||
-            (selected.turnItemId !== null && entry.turnItemId === selected.turnItemId),
-        )
-      : -1;
-  const earlier = selectedIndex === -1 ? entries : entries.slice(0, selectedIndex);
-  return earlier.map((entry) => entry.text);
+  const earlier: Array<string> = [];
+  for (const candidate of priorRuns.toReversed()) {
+    const last = lastAssistantMessageForRun(projection, candidate);
+    if (last === null) continue;
+    if (
+      (selected.messageId !== null && last.messageId === selected.messageId) ||
+      (selected.turnItemId !== null && last.turnItemId === selected.turnItemId)
+    ) {
+      continue;
+    }
+    earlier.push(last.text);
+  }
+  return earlier;
 }
 
 function resultOfRun(

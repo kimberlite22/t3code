@@ -116,7 +116,7 @@ const DelegateTaskTool = Tool.make("delegate_task", {
 
 const TaskStatusTool = Tool.make("task_status", {
   description:
-    "Read your delegated task after its wake. `workState`: working, waiting_for_children, result_available. Live children keep it open. `summary`: final result. `earlierMessages`: earlier assistant messages before `summary`, when present. `usage`: tokens and observed account quota changes. Marks delivered.",
+    "Read your delegated task after its wake. `workState`: working, waiting_for_children, result_available. Live children keep it open. `summary`: final result. `earlierMessages`: last assistant message of each earlier run before `summary`, when present. `usage`: tokens and observed account quota changes. Marks delivered.",
   parameters: OrchestratorMcpTaskStatusInput,
   success: OrchestratorMcpDelegateTaskResult,
   failure: OrchestratorMcpFailure,
