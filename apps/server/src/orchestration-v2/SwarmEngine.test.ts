@@ -1811,15 +1811,15 @@ it.live(
         );
         expect(refusedSettle.message).toBe(refusedNested.message);
         expect(yield* fs.exists(localEnv)).toBe(true);
-        const settled = yield* service.manage("user", {
+        const settledShared = yield* service.manage("user", {
           action: "settle",
           swarmId,
           force: true,
           removeSharedWorktrees: true,
         });
-        expect(settled.swarm.status).toBe("settled");
-        expect(settled.notice).toContain(worktree);
-        expect(settled.notice).toContain(nestedPeer.threadId);
+        expect(settledShared.swarm.status).toBe("settled");
+        expect(settledShared.notice).toContain(worktree);
+        expect(settledShared.notice).toContain(nestedPeer.threadId);
         const board = yield* service.read(scope, { swarmId, afterSeq: 0 });
         expect(
           board.messages.some(
@@ -1918,10 +1918,16 @@ it.effect("forwards removeSharedWorktrees and removed worktree details through S
         disabled: undefined,
         resolve: () => Effect.die("unused"),
       } as unknown as PeerLinks.PeerLinks["Service"]),
-      Effect.provideService(PeerMcpClient.PeerMcpClient, PeerMcpClient.PeerMcpClient.of({
-        call: () => Effect.die("unused"),
-      })),
-      Effect.provideService(HttpClient.HttpClient, HttpClient.make(() => Effect.die("unused"))),
+      Effect.provideService(
+        PeerMcpClient.PeerMcpClient,
+        PeerMcpClient.PeerMcpClient.of({
+          call: () => Effect.die("unused"),
+        }),
+      ),
+      Effect.provideService(
+        HttpClient.HttpClient,
+        HttpClient.make(() => Effect.die("unused")),
+      ),
     );
     const http = HttpClient.make((request) =>
       Effect.gen(function* () {
@@ -1948,9 +1954,12 @@ it.effect("forwards removeSharedWorktrees and removed worktree details through S
         disabled: undefined,
         resolve: () => Effect.succeed({ url: "http://remote.test", token: "tok" }),
       } as unknown as PeerLinks.PeerLinks["Service"]),
-      Effect.provideService(PeerMcpClient.PeerMcpClient, PeerMcpClient.PeerMcpClient.of({
-        call: () => Effect.die("unused"),
-      })),
+      Effect.provideService(
+        PeerMcpClient.PeerMcpClient,
+        PeerMcpClient.PeerMcpClient.of({
+          call: () => Effect.die("unused"),
+        }),
+      ),
       Effect.provideService(HttpClient.HttpClient, http),
     );
     const refused = yield* Effect.flip(ownerBridge.host.remove(swarm, peer, true, false));
