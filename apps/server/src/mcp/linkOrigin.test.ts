@@ -964,4 +964,108 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       }
     }),
   );
+
+  it.effect("records linkedSender when a linked environment answers an async question", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("thread:message-question-linked-sender");
+      const requestId = RuntimeRequestId.make("request:message-question-linked-sender");
+      const nodeId = NodeId.make("node:message-question-linked-sender");
+      const now = yield* DateTime.now;
+      const sender = {
+        environmentId: EnvironmentId.make("environment:laptop"),
+        threadId: ThreadId.make("thread:laptop-parent"),
+        title: "Laptop parent",
+      };
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create:message-question-linked-sender"),
+        threadId,
+        projectId,
+        title: "Message question",
+        modelSelection: { instanceId, model: "gpt-5" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const event = { threadId, occurredAt: now };
+      yield* projections.apply({
+        ...event,
+        id: EventId.make("message-question-linked-sender:request"),
+        type: "runtime-request.updated",
+        payload: {
+          id: requestId,
+          nodeId,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "message" },
+          createdAt: now,
+          resolvedAt: null,
+        },
+      });
+      yield* projections.apply({
+        ...event,
+        id: EventId.make("message-question-linked-sender:item"),
+        type: "turn-item.updated",
+        payload: {
+          id: TurnItemId.make("item:message-question-linked-sender"),
+          threadId,
+          runId: null,
+          nodeId,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "waiting",
+          title: null,
+          startedAt: now,
+          completedAt: null,
+          updatedAt: now,
+          type: "user_input_request",
+          requestId,
+          questions: [
+            {
+              id: "colour",
+              header: "Colour",
+              question: "Which colour?",
+              options: [
+                { label: "Red", description: "Red" },
+                { label: "Green", description: "Green" },
+              ],
+              multiSelect: false,
+            },
+          ],
+        },
+      });
+
+      const answering = { ...trusted, client: { ...trusted.client!, senderThread: sender } };
+      const answered = yield* call(answering, "t3_pending_request", {
+        action: "respond",
+        threadId,
+        requestId,
+        answers: { colour: "Red" },
+      });
+      assert.equal(answered.isError, false, JSON.stringify(answered.content));
+
+      const projection = yield* projections.getThreadProjection(threadId);
+      const reply = projection.messages.find((message) => message.role === "user");
+      assert.deepEqual(reply?.linkedSender, sender);
+      assert.equal(reply?.createdBy, "agent");
+      assert.equal(reply?.creationSource, "mcp");
+      const item = projection.turnItems.find(
+        (candidate) => candidate.type === "user_message" && candidate.messageId === reply?.id,
+      );
+      assert.equal(item?.type, "user_message");
+      if (item?.type === "user_message") {
+        assert.deepEqual(item.linkedSender, sender);
+      }
+    }),
+  );
 });
