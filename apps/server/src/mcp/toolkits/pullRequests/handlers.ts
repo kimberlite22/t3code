@@ -627,7 +627,7 @@ const make = Effect.gen(function* () {
       if (worksIn.length > 0) return worksIn.slice(0, 1);
       return yield* new PullRequestForgeError({
         local: "head-required",
-        detail: `This thread does not work in ${repository}, so its PR needs head, a branch checked out in one of that repository's worktrees. Nothing was pushed.`,
+        detail: `This thread does not work in ${repository}, so its PR needs head, a branch checked out there or on origin. Nothing was pushed.`,
       });
     },
   );

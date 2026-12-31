@@ -3201,12 +3201,15 @@ export const make = Effect.gen(function* () {
     }) => Effect.Effect<{ readonly title: string; readonly body: string }, E>,
     expectedBranch?: string,
     preResolvedProvider?: SourceControlProvider.SourceControlProvider["Service"],
+    remoteHead?: RemotePullRequestHead,
   ) {
     const provider = preResolvedProvider ?? (yield* sourceControlProvider(cwd));
     const terms = sourceControlDefinitions.get(provider.kind).changeRequest;
     const details = yield* gitCore.statusDetails(cwd, { includeNumstat: false });
-    yield* requireHeadBranch({ cwd, headBranch: expectedBranch }, details.branch);
-    const branch = details.branch ?? fallbackBranch;
+    if (remoteHead === undefined) {
+      yield* requireHeadBranch({ cwd, headBranch: expectedBranch }, details.branch);
+    }
+    const branch = remoteHead?.branch ?? details.branch ?? fallbackBranch;
     if (!branch) {
       return yield* new GitManagerError({
         operation: "runPrStep",
@@ -3216,7 +3219,7 @@ export const make = Effect.gen(function* () {
       });
     }
     const upstreamBranchName =
-      details.hasUpstream && details.upstreamRef !== null
+      remoteHead === undefined && details.hasUpstream && details.upstreamRef !== null
         ? extractBranchNameFromRemoteRef(details.upstreamRef, {
             remoteName: publishedRemoteName(
               yield* readConfigValueNullable(cwd, `branch.${branch}.remote`),
@@ -3224,7 +3227,9 @@ export const make = Effect.gen(function* () {
           })
         : "";
     const tracksOwnRemoteBranch =
-      details.hasUpstream && (upstreamBranchName.length === 0 || upstreamBranchName === branch);
+      remoteHead === undefined &&
+      details.hasUpstream &&
+      (upstreamBranchName.length === 0 || upstreamBranchName === branch);
     // Only re-verify a differently named upstream when a push ran or aheadCount is positive;
     // up-to-date fork PR checkouts (e.g. t3code/pr-N/head -> fork/head) intentionally track it.
     const verifyDifferentUpstream =
@@ -3235,20 +3240,22 @@ export const make = Effect.gen(function* () {
     // and a new branch can still track its base (e.g. origin/main) instead of itself.
     // In either case verify the published remote head instead of trusting aheadCount.
     const headRef =
-      details.hasUpstream && !verifyDifferentUpstream
-        ? pushRemoteRef
-        : yield* verifyPublishedPrHead(
-          cwd,
-          branch,
-          pushRemoteRef
-            ? {
-                remoteName: pushRemoteRef.remoteName,
-                branchName: extractBranchNameFromRemoteRef(pushRemoteRef.upstreamRef, {
+      remoteHead !== undefined
+        ? { remoteName: remoteHead.remoteName, upstreamRef: remoteHead.upstreamRef }
+        : details.hasUpstream && !verifyDifferentUpstream
+          ? pushRemoteRef
+          : yield* verifyPublishedPrHead(
+            cwd,
+            branch,
+            pushRemoteRef
+              ? {
                   remoteName: pushRemoteRef.remoteName,
-                }),
-              }
-            : yield* gitCore.resolvePushTarget(cwd, { branch, hasUpstream: false }),
-        );
+                  branchName: extractBranchNameFromRemoteRef(pushRemoteRef.upstreamRef, {
+                    remoteName: pushRemoteRef.remoteName,
+                  }),
+                }
+              : yield* gitCore.resolvePushTarget(cwd, { branch, hasUpstream: false }),
+          );
 
     // A separate push remote receives the commits while the branch keeps tracking its upstream.
     const headContext = yield* resolveBranchHeadContext(
@@ -3279,7 +3286,12 @@ export const make = Effect.gen(function* () {
         detail: `The branch has ${details.aheadCount} unpushed commit${details.aheadCount === 1 ? "" : "s"}. Push before opening the PR.`,
       });
     }
-    const resolved = yield* resolvePrBase(cwd, branch, details.upstreamRef, headContext);
+    const resolved = yield* resolvePrBase(
+      cwd,
+      branch,
+      remoteHead?.upstreamRef ?? details.upstreamRef,
+      headContext,
+    );
     const baseBranch = requestedBase ?? resolved.baseBranch;
     let actualBaseBranch = baseBranch;
     const generated = yield* content({
@@ -3365,29 +3377,30 @@ export const make = Effect.gen(function* () {
                 .pipe(Effect.orElseSucceed(() => null)));
             if (!remoteName) return false;
             const fallbackRef = `refs/remotes/${remoteName}/${fallbackBase}`;
+            const headRevision = remoteHead?.commitSha ?? "HEAD";
             const [baseRange, fallbackRange, baseMergeBase, fallbackMergeBase] = yield* Effect.all([
               gitCore.execute({
                 operation: "openPrFromBranch.checkBaseCommits",
                 cwd,
-                args: ["rev-list", `${resolved.baseRef}..HEAD`],
+                args: ["rev-list", `${resolved.baseRef}..${headRevision}`],
                 timeoutMs: 5_000,
               }),
               gitCore.execute({
                 operation: "openPrFromBranch.checkFallbackCommits",
                 cwd,
-                args: ["rev-list", `${fallbackRef}..HEAD`],
+                args: ["rev-list", `${fallbackRef}..${headRevision}`],
                 timeoutMs: 5_000,
               }),
               gitCore.execute({
                 operation: "openPrFromBranch.checkBaseMergeBase",
                 cwd,
-                args: ["merge-base", "--all", resolved.baseRef, "HEAD"],
+                args: ["merge-base", "--all", resolved.baseRef, headRevision],
                 timeoutMs: 5_000,
               }),
               gitCore.execute({
                 operation: "openPrFromBranch.checkFallbackMergeBase",
                 cwd,
-                args: ["merge-base", "--all", fallbackRef, "HEAD"],
+                args: ["merge-base", "--all", fallbackRef, headRevision],
                 timeoutMs: 5_000,
               }),
             ]);
@@ -3756,7 +3769,22 @@ export const make = Effect.gen(function* () {
 
   const pushAndOpenPullRequest = Effect.fn("GitManager.pushAndOpenPullRequest")(function* (
     input: Parameters<GitManager["Service"]["createPullRequest"]>[0],
+    remoteHead?: RemotePullRequestHead,
   ) {
+    if (remoteHead !== undefined) {
+      return yield* openPrFromBranch(
+        input.cwd,
+        null,
+        () => Effect.void,
+        undefined,
+        input.baseBranch,
+        input.draft === true,
+        () => Effect.succeed({ title: input.title, body: input.body }),
+        undefined,
+        undefined,
+        remoteHead,
+      );
+    }
     const status = yield* gitCore.statusDetails(input.cwd, { includeNumstat: false });
     yield* requireHeadBranch(input, status.branch);
     const needsPush = yield* createPrNeedsPush(input.cwd, status);
@@ -3888,6 +3916,52 @@ export const make = Effect.gen(function* () {
     return result;
   });
 
+  type RemotePullRequestHead = {
+    readonly branch: string;
+    readonly remoteName: string;
+    readonly upstreamRef: string;
+    readonly commitSha: string;
+  };
+
+  // A branch that exists on the primary remote but is not checked out in a local worktree.
+  const remoteHeadOfBranch = Effect.fn("GitManager.remoteHeadOfBranch")(function* (
+    cwd: string,
+    branch: string,
+  ) {
+    const remoteName = yield* gitCore
+      .resolvePrimaryRemoteName(cwd)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (remoteName === null) return null;
+    const remoteRef = `refs/heads/${branch}`;
+    const listed = yield* gitCore
+      .execute({
+        operation: "GitManager.remoteHeadOfBranch",
+        cwd,
+        args: ["ls-remote", "--refs", "--exit-code", "--", remoteName, remoteRef],
+        allowNonZeroExit: true,
+        timeoutMs: 20_000,
+      })
+      .pipe(Effect.orElseSucceed(() => null));
+    if (listed === null || listed.stdoutTruncated) return null;
+    const commitSha = listed.stdout
+      .split("\n")
+      .map((line) => line.split("\t"))
+      .find(([, ref]) => ref === remoteRef)?.[0];
+    if (commitSha === undefined || commitSha.length === 0) return null;
+    // A local branch holding commits the remote lacks must not be silently left out.
+    const local = yield* gitCore
+      .execute({
+        operation: "GitManager.remoteHeadOfBranch.local",
+        cwd,
+        args: ["rev-parse", "--verify", "--quiet", `${remoteRef}^{commit}`],
+        allowNonZeroExit: true,
+        timeoutMs: 5_000,
+      })
+      .pipe(Effect.orElseSucceed(() => null));
+    if (local?.exitCode === 0 && local.stdout.trim() !== commitSha) return null;
+    return { branch, remoteName, upstreamRef: `${remoteName}/${branch}`, commitSha };
+  });
+
   const worktreeOfBranch = Effect.fn("GitManager.worktreeOfBranch")(function* (
     cwd: string,
     branch: string,
@@ -3967,12 +4041,34 @@ export const make = Effect.gen(function* () {
   const createPullRequest: GitManager["Service"]["createPullRequest"] = Effect.fn(
     "GitManager.createPullRequest",
   )(function* (request) {
-    const input =
-      request.headBranch === undefined
-        ? request
-        : { ...request, cwd: yield* worktreeOfBranch(request.cwd, request.headBranch) };
+    const requestedHead = request.headBranch;
+    let input = request;
+    let remoteHead: RemotePullRequestHead | undefined;
+    if (requestedHead !== undefined) {
+      const resolved = yield* worktreeOfBranch(request.cwd, requestedHead).pipe(
+        Effect.map((cwd) => ({ kind: "worktree" as const, cwd })),
+        Effect.catchIf(
+          (error) =>
+            request.private !== true &&
+            error._tag === "GitManagerError" &&
+            (error.reason === "branch-missing" || error.reason === "branch-not-checked-out"),
+          (error) =>
+            remoteHeadOfBranch(request.cwd, requestedHead).pipe(
+              Effect.map((found) => ({ kind: "remote" as const, found, error })),
+            ),
+        ),
+      );
+      if (resolved.kind === "worktree") {
+        input = { ...request, cwd: resolved.cwd };
+      } else {
+        if (resolved.found === null) return yield* resolved.error;
+        remoteHead = resolved.found;
+      }
+    }
     const opening =
-      input.private === true ? openPrivatePullRequest(input) : pushAndOpenPullRequest(input);
+      input.private === true
+        ? openPrivatePullRequest(input)
+        : pushAndOpenPullRequest(input, remoteHead);
     const opened = yield* input.pushHooks === undefined
       ? opening
       : opening.pipe(
