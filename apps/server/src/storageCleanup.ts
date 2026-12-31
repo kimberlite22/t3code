@@ -1627,6 +1627,7 @@ const make = Effect.gen(function* () {
           keep: force ? yield* localChangesReason(checkoutPath, rules, nestedCheckouts) : null,
           force,
           allowUntracked: rules.worktreeKeepWhen === "tracked-changes",
+          allowIgnored: rules.worktreeKeepWhen !== "any-local-files",
           bytes,
         };
       },
@@ -2476,6 +2477,7 @@ const make = Effect.gen(function* () {
               // Git requires force for submodules; recursive checks above cannot make removal atomic.
               force: submodules.force,
               allowUntracked: settings.worktreeKeepWhen === "tracked-changes",
+              allowIgnored: settings.worktreeKeepWhen !== "any-local-files",
               execute: git.execute,
               run: cleanupGit,
             }).pipe(Effect.tapError(() => noteLeftover(adminDir, entry)));

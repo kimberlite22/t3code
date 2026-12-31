@@ -9107,7 +9107,9 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           ).toSorted();
 
           // Storage cleanup's default: ignored files do not count as local changes.
-          const result = yield* Effect.result(driver.removeWorktree({ cwd, path: worktreePath }));
+          const result = yield* Effect.result(
+            driver.removeWorktree({ cwd, path: worktreePath, allowIgnored: true }),
+          );
           NodeFS.chmodSync(blocked, 0o755);
 
           assert.isTrue(Result.isFailure(result));
@@ -9277,6 +9279,57 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             assert.include(result.failure.detail, "contains modified or untracked files");
           }
           assert.isTrue(NodeFS.existsSync(worktreePath));
+        }),
+    );
+
+    it.effect(
+      "keeps a clean non-forced worktree with unexpected ignored files and allows build output",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const { initialBranch } = yield* initRepoWithCommit(cwd);
+          yield* writeTextFile(
+            cwd,
+            ".gitignore",
+            ".env\nnode_modules/\nbuild/\nout/\n.vite-hooks/_/\n*.tsbuildinfo\n",
+          );
+          yield* git(cwd, ["add", ".gitignore"]);
+          yield* git(cwd, ["commit", "-m", "ignore local data"]);
+          const pathService = yield* Path.Path;
+          const worktreePath = pathService.join(
+            yield* makeTmpDir("git-worktrees-"),
+            "ignored-guard",
+          );
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          yield* driver.createWorktree({
+            cwd,
+            path: worktreePath,
+            refName: initialBranch,
+            newRefName: "feature/ignored-guard",
+          });
+          yield* writeTextFile(worktreePath, ".env", "SECRET=1\n");
+          yield* writeTextFile(worktreePath, "node_modules/pkg/index.js", "x\n");
+          yield* writeTextFile(worktreePath, ".vite-hooks/_/pre-commit", "#!/bin/sh\n");
+          yield* writeTextFile(worktreePath, "build/out.txt", "output\n");
+          yield* writeTextFile(worktreePath, "out/bundle.js", "bundle\n");
+          yield* writeTextFile(worktreePath, "tsconfig.tsbuildinfo", "{}\n");
+
+          const refused = yield* Effect.result(driver.removeWorktree({ cwd, path: worktreePath }));
+          assert.isTrue(Result.isFailure(refused));
+          if (Result.isFailure(refused)) {
+            assert.include(refused.failure.detail, ".env");
+            assert.include(refused.failure.detail, "build/");
+            assert.include(refused.failure.detail, "out/");
+            assert.include(refused.failure.detail, "force: true");
+            assert.notInclude(refused.failure.detail, "--force");
+            assert.notInclude(refused.failure.detail, "node_modules");
+            assert.notInclude(refused.failure.detail, ".vite-hooks");
+            assert.notInclude(refused.failure.detail, "tsbuildinfo");
+          }
+          assert.isTrue(NodeFS.existsSync(pathService.join(worktreePath, ".env")));
+
+          yield* driver.removeWorktree({ cwd, path: worktreePath, allowIgnored: true });
+          assert.isFalse(NodeFS.existsSync(worktreePath));
         }),
     );
   });
