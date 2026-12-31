@@ -1857,6 +1857,7 @@ const make = Effect.gen(function* () {
               ...(input.linkOrigin === undefined ? {} : { linkOrigin: input.linkOrigin }),
               ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
               ...(input.delegatedFromHidden === true ? { delegatedFromHidden: true as const } : {}),
+              ...(input.startedByAgent === true ? { startedByAgent: true as const } : {}),
               ...(input.workflowRun === undefined ? {} : { workflowRun: input.workflowRun }),
               ...(input.swarm === undefined ? {} : { swarm: input.swarm }),
               createdBy: input.createdBy,
