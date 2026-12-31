@@ -3853,6 +3853,49 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       }),
   );
 
+  it.effect("createPullRequest opens a named head branch that exists on origin", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      const remoteDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      yield* runGit(repoDir, ["checkout", "-b", "feature/on-origin"]);
+      yield* runGit(repoDir, ["commit", "--allow-empty", "-m", "Remote only"]);
+      yield* runGit(repoDir, ["push", "origin", "feature/on-origin"]);
+      yield* runGit(repoDir, ["checkout", "main"]);
+      yield* runGit(repoDir, ["branch", "-D", "feature/on-origin"]);
+      // A local branch that is not checked out works too while it matches origin.
+      yield* runGit(repoDir, ["branch", "feature/idle-on-origin", "origin/feature/on-origin"]);
+      yield* runGit(repoDir, ["push", "origin", "feature/idle-on-origin"]);
+      // One with commits origin lacks is still refused rather than opened without them.
+      yield* runGit(repoDir, ["branch", "feature/ahead", "origin/feature/on-origin"]);
+      yield* runGit(repoDir, ["push", "origin", "feature/ahead"]);
+      yield* runGit(repoDir, ["checkout", "feature/ahead"]);
+      yield* runGit(repoDir, ["commit", "--allow-empty", "-m", "Local only"]);
+      yield* runGit(repoDir, ["checkout", "main"]);
+      const { manager, providerCalls } = yield* makeManager();
+      const open = (headBranch: string) =>
+        manager.createPullRequest({
+          cwd: repoDir,
+          headBranch,
+          projectId: ProjectId.make("project-1"),
+          title: "Feature",
+          body: "Body",
+        });
+
+      expect(yield* open("feature/on-origin")).toMatchObject({ status: "created" });
+      expect(yield* open("feature/idle-on-origin")).toMatchObject({ status: "created" });
+      expect(created(providerCalls)).toMatchObject([
+        { headSelector: "feature/on-origin" },
+        { headSelector: "feature/idle-on-origin" },
+      ]);
+      expect((yield* open("feature/ahead").pipe(Effect.flip)).message).toContain(
+        "feature/ahead is not checked out in any worktree",
+      );
+    }),
+  );
+
   it.effect("createPullRequest opens a pushed branch excluded from the fetch refspec", () =>
     Effect.gen(function* () {
       const cwd = yield* makeTempDir("t3code-git-manager-");
