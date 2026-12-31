@@ -14020,6 +14020,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             streaming: false,
             createdBy: userReply.createdBy,
             creationSource: userReply.creationSource,
+            ...(command.senderThreadId === undefined
+              ? {}
+              : { senderThreadId: command.senderThreadId }),
+            ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
             createdAt: now,
             updatedAt: now,
           },
@@ -14059,6 +14063,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             attachments: [],
             createdBy: userReply.createdBy,
             creationSource: userReply.creationSource,
+            ...(command.senderThreadId === undefined
+              ? {}
+              : { senderThreadId: command.senderThreadId }),
+            ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
           },
         });
       }
@@ -14177,6 +14185,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           attachments: Object.values(command.attachmentsByQuestionId ?? {}).flat(),
           createdBy: command.createdBy ?? "user",
           creationSource: command.creationSource ?? "server",
+          ...(command.senderThreadId === undefined
+            ? {}
+            : { senderThreadId: command.senderThreadId }),
+          ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
           ...(answerModel === undefined ? {} : { modelSelection: answerModel }),
           dispatchMode,
         };

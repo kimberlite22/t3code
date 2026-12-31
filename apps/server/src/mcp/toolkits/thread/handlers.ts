@@ -24,6 +24,7 @@ import {
   dispatchFailure,
   newCommandId,
   outboundAuthor,
+  outboundSender,
   readCaller,
   readThread,
   sendsAsUser,
@@ -397,7 +398,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       Effect.gen(function* () {
         const requestId = yield* required(input.requestId, "requestId");
         const answers = yield* required(input.answers, "answers");
-        const { threads, projection, item, caller } = yield* readQuestion({
+        const { scope, threads, projection, item, caller } = yield* readQuestion({
           threadId: input.threadId,
           requestId,
         });
@@ -410,6 +411,10 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             requestId,
             answers: normalizeAnswerKeys(answers, questionIds),
             ...outboundAuthor(caller, projection.thread.id),
+            ...outboundSender(caller, projection.thread.id),
+            ...(caller === undefined && scope.client?.senderThread !== undefined
+              ? { linkedSender: scope.client.senderThread }
+              : {}),
           })
           .pipe(Effect.mapError(dispatchFailure));
         return { sequence: result.sequence };

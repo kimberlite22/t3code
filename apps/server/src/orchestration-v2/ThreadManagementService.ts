@@ -120,7 +120,11 @@ export function withCreationProvenance(
       return { ...rest, ...provenance };
     }
     case "message.dispatch":
-    case "runtime-request.respond":
+    case "runtime-request.respond": {
+      // Only the server can stamp sender attribution on a response.
+      const { senderThreadId: _senderThreadId, linkedSender: _linkedSender, ...rest } = command;
+      return { ...rest, ...provenance };
+    }
     case "thread.fork":
     case "thread.merge_back":
     case "delegated_task.request":
