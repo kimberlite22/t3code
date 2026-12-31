@@ -813,6 +813,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.agent-visibility.set":
     case "thread.agent-review.set":
     case "thread.wingman.set":
+    case "thread.agent-review.request.set":
     case "thread.pin":
     case "thread.unpin":
     case "thread.pin.reorder":
@@ -5243,6 +5244,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.agent-visibility.set"
           | "thread.agent-review.set"
           | "thread.wingman.set"
+          | "thread.agent-review.request.set"
           | "thread.pin"
           | "thread.unpin"
           | "thread.pin.reorder"
@@ -5360,6 +5362,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       command.type === "thread.wingman.set" &&
       Equal.equals(command.wingman, thread.wingman ?? null)
+    ) {
+      return;
+    }
+    if (
+      command.type === "thread.agent-review.request.set" &&
+      (command.requestId ?? undefined) === thread.agentReviewRequestId
     ) {
       return;
     }
@@ -6101,6 +6109,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const { wingman: _wingman, ...rest } = thread;
           return command.wingman === null ? rest : { ...rest, wingman: command.wingman };
         }
+        case "thread.agent-review.request.set": {
+          const { agentReviewRequestId: _agentReviewRequestId, ...rest } = thread;
+          return command.requestId === null
+            ? rest
+            : { ...rest, agentReviewRequestId: command.requestId };
+        }
         case "thread.pin": {
           const alreadyPinned = thread.pinnedAt != null;
           const promotes = thread.settledOverride === "settled" || thread.snoozedUntil != null;
@@ -6714,6 +6728,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         case "thread.agent-visibility.set":
         case "thread.agent-review.set":
         case "thread.wingman.set":
+        case "thread.agent-review.request.set":
           return "thread.tags-updated" as const;
         case "thread.tool-overrides.set":
           return "thread.tool-overrides-updated" as const;
@@ -19235,6 +19250,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.agent-visibility.set":
       case "thread.agent-review.set":
       case "thread.wingman.set":
+      case "thread.agent-review.request.set":
       case "thread.pin":
       case "thread.unpin":
       case "thread.pin.reorder":
@@ -19850,6 +19866,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.agent-visibility.set" ||
           command.type === "thread.agent-review.set" ||
           command.type === "thread.wingman.set" ||
+          command.type === "thread.agent-review.request.set" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>
           new OrchestratorDispatchError({

@@ -5892,6 +5892,160 @@ it.layer(layerAgentReviewTest)("AgentReviewService restart recovery", (it) => {
       );
     }),
   );
+
+  it.effect(
+    "persists a one-off review request made while busy and starts it once after restart",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const realThreads = yield* ThreadManagementService.ThreadManagementService;
+        const requested = yield* seedReviewed("one-off-busy", { autoReviewer: true });
+        const unrequested = yield* seedReviewed("one-off-unrequested", { autoReviewer: true });
+        const disabled = yield* seedReviewed("one-off-disabled", {
+          autoReviewer: true,
+          disableContinue: true,
+        });
+        const crashCleared = yield* seedReviewed("one-off-crash-clear", {
+          autoReviewer: true,
+          verdict: "approved",
+        });
+        const secondMsgId = MessageId.make(`${requested.threadId}:message:2`);
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${requested.threadId}:message:2`),
+          threadId: requested.threadId,
+          messageId: secondMsgId,
+          text: "Keep working",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "queue_after_active" },
+        });
+        const firstResult = yield* AgentReviewService.AgentReviewService.pipe(
+          Effect.flatMap((reviews) => reviews.request({ threadId: requested.threadId })),
+          Effect.provide(AgentReviewService.layer),
+        );
+        assert.deepEqual(firstResult, { reviewers: 1, startsWhenIdle: true });
+        const afterFirstReq = yield* projections.getThread(requested.threadId);
+        const requestId = afterFirstReq.agentReviewRequestId;
+        assert.isString(requestId);
+        assert.isUndefined(afterFirstReq.agentReview);
+        const secondResult = yield* AgentReviewService.AgentReviewService.pipe(
+          Effect.flatMap((reviews) => reviews.request({ threadId: requested.threadId })),
+          Effect.provide(AgentReviewService.layer),
+        );
+        assert.deepEqual(secondResult, { reviewers: 1, startsWhenIdle: true });
+        assert.equal(
+          (yield* projections.getThread(requested.threadId)).agentReviewRequestId,
+          requestId,
+        );
+        const disabledRequestId = "one-off-disabled-req-1";
+        yield* orchestrator.dispatch({
+          type: "thread.agent-review.request.set",
+          commandId: CommandId.make(`server:agent-review:request:set:${disabledRequestId}`),
+          threadId: disabled.threadId,
+          requestId: disabledRequestId,
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.agent-review.request.set",
+          commandId: CommandId.make(`server:agent-review:request:set:${crashCleared.roundId}`),
+          threadId: crashCleared.threadId,
+          requestId: crashCleared.roundId,
+        });
+        const secondRun = (yield* orchestrator.getThreadProjection(requested.threadId)).runs.find(
+          (run) => run.userMessageId === secondMsgId,
+        )!;
+        const doneAt = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`${requested.threadId}:run2:completed`),
+              type: "run.updated",
+              threadId: requested.threadId,
+              runId: secondRun.id,
+              occurredAt: doneAt,
+              payload: {
+                ...secondRun,
+                status: "completed",
+                startedAt: doneAt,
+                completedAt: doneAt,
+              },
+            },
+          ],
+        });
+        const { threadIds: listed } = yield* projections.listPendingReviewCoordinationThreadIds(
+          yield* DateTime.now,
+        );
+        assert.isTrue(listed.includes(requested.threadId));
+        assert.isTrue(listed.includes(disabled.threadId));
+        assert.isTrue(listed.includes(crashCleared.threadId));
+        assert.isFalse(listed.includes(unrequested.threadId));
+        const sentinel = yield* seedReviewed("one-off-sentinel", { verdict: "changes_requested" });
+        const done = yield* Deferred.make<void>();
+        const wrappedProjections: ProjectionStore.ProjectionStoreV2Shape = {
+          ...projections,
+          listPendingReviewCoordinationThreadIds: (at) =>
+            projections.listPendingReviewCoordinationThreadIds(at).pipe(
+              Effect.map(({ snapshotSequence }) => ({
+                threadIds: [
+                  unrequested.threadId,
+                  disabled.threadId,
+                  crashCleared.threadId,
+                  requested.threadId,
+                  sentinel.threadId,
+                ],
+                snapshotSequence,
+              })),
+            ),
+        };
+        const wrappedThreads = ThreadManagementService.ThreadManagementService.of({
+          ...realThreads,
+          dispatch: (command) =>
+            realThreads.dispatch(command).pipe(
+              Effect.tap(() =>
+                command.type === "message.dispatch" && command.threadId === sentinel.threadId
+                  ? Deferred.succeed(done, undefined)
+                  : Effect.void,
+              ),
+            ),
+        });
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const reviews = yield* AgentReviewService.AgentReviewService;
+            yield* reviews.start();
+            yield* Deferred.await(done);
+          }).pipe(
+            Effect.provide(AgentReviewService.layer),
+            Effect.provideService(ProjectionStore.ProjectionStoreV2, wrappedProjections),
+            Effect.provideService(ThreadManagementService.ThreadManagementService, wrappedThreads),
+          ),
+        );
+        const requestedAfter = yield* orchestrator.getThreadProjection(requested.threadId);
+        assert.lengthOf(requestedAfter.subagents, 1);
+        assert.equal(requestedAfter.subagents[0]?.review?.roundId, requestId);
+        assert.isTrue(requestedAfter.subagents[0]?.review?.requested);
+        assert.isUndefined(requestedAfter.thread.agentReviewRequestId);
+        const crashClearedAfter = yield* orchestrator.getThreadProjection(crashCleared.threadId);
+        assert.lengthOf(crashClearedAfter.subagents, 1);
+        assert.isUndefined(crashClearedAfter.thread.agentReviewRequestId);
+        assert.lengthOf(
+          (yield* orchestrator.getThreadProjection(unrequested.threadId)).subagents,
+          0,
+        );
+        const disabledAfter = yield* orchestrator.getThreadProjection(disabled.threadId);
+        assert.lengthOf(disabledAfter.subagents, 0);
+        assert.equal(disabledAfter.thread.agentReviewRequestId, disabledRequestId);
+        const { threadIds: listedAfter } =
+          yield* projections.listPendingReviewCoordinationThreadIds(yield* DateTime.now);
+        assert.isFalse(listedAfter.includes(requested.threadId));
+        assert.isFalse(listedAfter.includes(crashCleared.threadId));
+        assert.isFalse(listedAfter.includes(unrequested.threadId));
+        assert.isTrue(listedAfter.includes(disabled.threadId));
+      }),
+  );
 });
 
 const layerWorkflowAgentThreadsDependencies = Layer.mergeAll(
