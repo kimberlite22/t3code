@@ -16009,6 +16009,45 @@
   "b1137657751dd7f0": "복사할 위치…",
   "5bcce79726ce6ad8": "사용자 지정 옵션이 없습니다. 입력창은 제공자의 기본 옵션을 사용합니다.",
   "b584f8e39d1179c7": "사용자 지정 옵션",
+  "575b818781342446": "Measuring growth",
+  "0ecaa520b5119260": [
+    "Growing by ",
+    [
+      "amount"
+    ],
+    " per hour"
+  ],
+  "7678073df435d576": [
+    "Shrinking by ",
+    [
+      "amount"
+    ],
+    " per hour"
+  ],
+  "4058a90031ef68c5": "Not growing",
+  "91b24346594e492d": [
+    "State database on ",
+    [
+      "environment"
+    ]
+  ],
+  "bf232deb73944b2e": [
+    [
+      "size"
+    ],
+    ". ",
+    [
+      "growth"
+    ],
+    "."
+  ],
+  "02ec24f50aeb6579": [
+    "Providers folder on ",
+    [
+      "environment"
+    ]
+  ],
+  "340483ff47bb523c": "Storage usage",
   "eb7bc66b7b9b37bf": "데이터베이스",
   "42753134eeeb6c33": "확보된 데이터베이스 공간 회수",
   "28a7fc63df8afd24": "이 데이터베이스에는 기록 정리로 확보된 공간이 아직 남아 있습니다.",

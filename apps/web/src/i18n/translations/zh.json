@@ -15730,6 +15730,45 @@
   "b1137657751dd7f0": "复制自…",
   "5bcce79726ce6ad8": "没有自定义选项。输入框使用提供方的默认选项。",
   "b584f8e39d1179c7": "自定义选项",
+  "575b818781342446": "Measuring growth",
+  "0ecaa520b5119260": [
+    "Growing by ",
+    [
+      "amount"
+    ],
+    " per hour"
+  ],
+  "7678073df435d576": [
+    "Shrinking by ",
+    [
+      "amount"
+    ],
+    " per hour"
+  ],
+  "4058a90031ef68c5": "Not growing",
+  "91b24346594e492d": [
+    "State database on ",
+    [
+      "environment"
+    ]
+  ],
+  "bf232deb73944b2e": [
+    [
+      "size"
+    ],
+    ". ",
+    [
+      "growth"
+    ],
+    "."
+  ],
+  "02ec24f50aeb6579": [
+    "Providers folder on ",
+    [
+      "environment"
+    ]
+  ],
+  "340483ff47bb523c": "Storage usage",
   "eb7bc66b7b9b37bf": "数据库",
   "42753134eeeb6c33": "回收数据库空闲空间",
   "28a7fc63df8afd24": "这些数据库仍占用历史清理后腾出的空间。",

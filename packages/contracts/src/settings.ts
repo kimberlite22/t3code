@@ -1407,6 +1407,14 @@ export const DatabaseStorageStatus = Schema.Struct({
   canReclaim: Schema.optionalKey(Schema.Boolean),
   /** Why the last repair started from Settings failed. */
   reclaimFailure: Schema.optionalKey(Schema.String),
+  /** File bytes of statev2.sqlite including its WAL and SHM files. */
+  stateDatabaseFileBytes: Schema.optionalKey(Schema.Number),
+  /** Growth in bytes per hour; null while the rate is still being measured. */
+  stateDatabaseGrowthBytesPerHour: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  /** Bytes inside the userdata providers folder. */
+  providersBytes: Schema.optionalKey(Schema.Number),
+  /** Growth in bytes per hour; null while the rate is still being measured. */
+  providersGrowthBytesPerHour: Schema.optionalKey(Schema.NullOr(Schema.Number)),
 });
 export type DatabaseStorageStatus = typeof DatabaseStorageStatus.Type;
 
