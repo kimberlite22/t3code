@@ -64,6 +64,7 @@ function setup(prompt: string, composerRichTextEnabled: boolean) {
     nudgeComposerMenuHighlight: vi.fn(),
     onSelectComposerItem: vi.fn(),
     resolveActiveComposerTrigger: () => ({ trigger: null }),
+    readCommandHelp: () => null,
     readComposerSnapshot: () => ({ value: prompt }),
     applyPromptReplacement,
     submitComposer,
@@ -134,6 +135,35 @@ describe.each([false, true])("composer list keys (rich text: %s)", (richText) =>
       expect(submitComposer).not.toHaveBeenCalled();
     },
   );
+});
+
+it("sends a command with optional parts left on Enter, and takes the next part on Tab", () => {
+  const prompt = "/autoreview ";
+  const { input, submitComposer } = setup(prompt, true);
+  const onKey = composerCommandKeyHandler({
+    ...input,
+    composerMenuItemsRef: {
+      current: [
+        {
+          type: "command-choice",
+          id: "command:on",
+          label: "on",
+          description: "",
+          text: "on ",
+          start: prompt.length,
+          end: prompt.length,
+        },
+      ],
+    },
+    resolveActiveComposerTrigger: () => ({
+      trigger: { kind: "command-field", query: prompt, rangeStart: 0, rangeEnd: prompt.length },
+    }),
+  });
+  expect(onKey("Enter", keyEvent("Enter", false))).toBe(true);
+  expect(submitComposer).toHaveBeenCalledOnce();
+  expect(input.onSelectComposerItem).not.toHaveBeenCalled();
+  expect(onKey("Tab", keyEvent("Tab", false))).toBe(true);
+  expect(input.onSelectComposerItem).toHaveBeenCalledOnce();
 });
 
 describe("composer menu arrows", () => {
