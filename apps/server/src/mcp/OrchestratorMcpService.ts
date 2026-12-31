@@ -119,10 +119,9 @@ import {
   DispatchModeLimit,
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
-import {
-  ProjectionStoreV2,
-  type ProjectionRecordField,
-  type ProjectionRecordFilter,
+import type {
+  ProjectionRecordField,
+  ProjectionRecordFilter,
 } from "../orchestration-v2/ProjectionStore.ts";
 import {
   delegatedTaskAwaitsWork,
@@ -3547,22 +3546,10 @@ const make = Effect.gen(function* () {
         }
       }
       const providers = withWorkspaceModels(providersToUse, cwd);
-      const projections = yield* Effect.serviceOption(ProjectionStoreV2);
-      const lastUsageLimitFailureByProvider = Option.isSome(projections)
-        ? yield* projections.value.getLastUsageLimitFailureAtByProvider().pipe(
-            Effect.map(
-              (rows) =>
-                new Map(
-                  rows.map((row) => [String(row.providerInstanceId), row.lastUsageLimitFailureAt]),
-                ),
-            ),
-            Effect.catch((cause) =>
-              Effect.logWarning("orchestrator-mcp.capabilities.usage-limit-failures-failed", {
-                cause,
-              }).pipe(Effect.as(new Map<string, string>())),
-            ),
-          )
-        : new Map<string, string>();
+      const lastUsageLimitFailureByProvider =
+        Option.isSome(providerInstances) && providerInstances.value.lastUsageLimitFailures
+          ? yield* providerInstances.value.lastUsageLimitFailures
+          : new Map<string, string>();
       const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
       const inherited = parent?.thread.modelSelection;
       const searchTerms =
