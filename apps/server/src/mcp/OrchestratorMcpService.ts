@@ -3553,10 +3553,7 @@ const make = Effect.gen(function* () {
             Effect.map(
               (rows) =>
                 new Map(
-                  rows.map((row) => [
-                    String(row.providerInstanceId),
-                    row.lastUsageLimitFailureAt,
-                  ]),
+                  rows.map((row) => [String(row.providerInstanceId), row.lastUsageLimitFailureAt]),
                 ),
             ),
             Effect.catch((cause) =>
