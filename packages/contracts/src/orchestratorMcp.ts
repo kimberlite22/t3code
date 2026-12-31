@@ -222,6 +222,12 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
         "'shared' (default): parent checkout. 'worktree': new prepared checkout from the parent commit, for a separate checkout or PR per child. Uncommitted edits stay out. In another project: its own folder, or a checkout from its default branch.",
     }),
   ),
+  branch: Schema.optional(
+    GitRefName.annotate({
+      description:
+        "Branch name when isolation is 'worktree'. Collisions still receive a unique suffix.",
+    }),
+  ),
   mode: Schema.optional(
     Schema.Literals(["async", "wait"]).annotate({
       description:

@@ -45,6 +45,10 @@ export type Snapshot = Pick<SwarmPeer, "worktreePath" | "branch" | "tokens" | "q
   latestAssistantText: string | null;
 };
 type Operation<A> = Effect.Effect<A, OrchestratorMcpFailure>;
+export interface RemovedWorktree {
+  readonly worktreePath: string;
+  readonly sharedThreadIds: ReadonlyArray<ThreadId>;
+}
 export interface Host {
   here: EnvironmentId;
   base: (
@@ -83,7 +87,12 @@ export interface Host {
   ) => Operation<void>;
   stop: (s: Swarm, p: SwarmPeer) => Operation<void>;
   inspect: (s: Swarm, p: SwarmPeer) => Operation<SwarmStranded>;
-  remove: (s: Swarm, p: SwarmPeer, force: boolean) => Operation<void>;
+  remove: (
+    s: Swarm,
+    p: SwarmPeer,
+    force: boolean,
+    removeSharedWorktrees?: boolean,
+  ) => Operation<RemovedWorktree | void>;
   archive: (s: Swarm, p: SwarmPeer) => Operation<void>;
 }
 export const invalid = (message: string) =>
@@ -1101,7 +1110,12 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
     }
     yield* lock(id)(append(s, { author: who, kind: "system", text: note }));
   });
-  const settle = Effect.fn("Swarm.settle")(function* (id: string, actor: Actor, force: boolean) {
+  const settle = Effect.fn("Swarm.settle")(function* (
+    id: string,
+    actor: Actor,
+    force: boolean,
+    removeSharedWorktrees = false,
+  ) {
     const { s, who, roster } = yield* authorize(id, actor, "settle");
     if (s.status === "settled") return {};
     const stranded: SwarmStranded[] = [];
@@ -1117,7 +1131,9 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
       return {
         stranded,
         notice:
-          "All worktrees retained. force: true stops working peers and deletes dirty worktrees. Unmerged local branches remain.",
+          "All worktrees retained. force: true stops working peers and deletes dirty worktrees " +
+          "(worktrees used by other active threads remain retained unless " +
+          "removeSharedWorktrees: true is also passed). Unmerged local branches remain.",
       };
     const summary = yield* details(id);
     // Each write starts from the stored peer, because its turn can end while the host works.
@@ -1140,14 +1156,27 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
           }),
         );
     }
+    const removalNotes: Array<string> = [];
     for (const { peer: p, row } of yield* members(id)) {
       if (p.workspaceMode !== "worktree" || row.worktree_removed) continue;
-      if (p.worktreePath && !missing.has(p.name)) yield* host.remove(s, p, force);
-      // Nothing is checked out, but a merged branch can be left behind.
-      else
-        yield* host
-          .remove(s, p, force)
-          .pipe(Effect.ignore({ log: "Debug", message: "Swarm branch cleanup skipped." }));
+      const removed =
+        p.worktreePath && !missing.has(p.name)
+          ? yield* host.remove(s, p, force, removeSharedWorktrees)
+          : // Nothing is checked out, but a merged branch can be left behind.
+            yield* host.remove(s, p, force, removeSharedWorktrees).pipe(
+              Effect.ignore({ log: "Debug", message: "Swarm branch cleanup skipped." }),
+              Effect.as(undefined),
+            );
+      if (removed) {
+        const shared =
+          removed.sharedThreadIds.length > 0
+            ? `; also used by thread(s) ${removed.sharedThreadIds.join(", ")}`
+            : "";
+        const note = `Removed worktree ${removed.worktreePath} (peer ${p.name}${shared}).`;
+        removalNotes.push(note);
+        // Record each deletion immediately so a later failure never hides folders already gone.
+        yield* lock(id)(append(s, { author: who, kind: "system", text: note }));
+      }
       if (p.worktreePath)
         yield* update(p.name, (p) =>
           lock(id)(
@@ -1159,6 +1188,7 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
           ),
         );
     }
+    const removalNote = removalNotes.length === 0 ? undefined : removalNotes.join(" ");
     // Before the swarm is marked settled, so a restart in between archives the rest on retry.
     for (const p of summary.peers)
       yield* host
@@ -1180,7 +1210,7 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
         )
         .pipe(Effect.mapError(dbFailure)),
     );
-    return {};
+    return removalNote ? { notice: removalNote } : {};
   });
   const manage = Effect.fn("Swarm.manage")(function* (
     actor: Actor,
@@ -1240,10 +1270,16 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
       }
       case "settle": {
         const result = yield* operation(id, (gate) =>
-          gate.withPermits(OPERATIONS)(settle(id, actor, input.force === true)),
+          gate.withPermits(OPERATIONS)(
+            settle(id, actor, input.force === true, input.removeSharedWorktrees === true),
+          ),
         );
         if (result.stranded) return { ...(yield* details(id)), ...result };
-        break;
+        yield* notify(id);
+        return {
+          ...(yield* details(id)),
+          ...(result.notice ? { notice: result.notice } : {}),
+        };
       }
     }
     yield* notify(id);

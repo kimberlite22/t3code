@@ -2660,3 +2660,36 @@ it.effect("a task cancelled while the box is unreachable is stopped there after 
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
+
+it.effect("refuses delegate_task branch on linked environments with a clear reason", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+      const laptopEnv = yield* makeLaptop(database, offers, linking);
+      yield* linkTo(laptopEnv.links, b, "full-access");
+      yield* seedParent(laptopEnv);
+
+      const result = yield* laptopEnv.call("delegate_task", {
+        task: "Try custom branch remotely.",
+        target: {
+          environmentId: box.environmentId,
+          providerInstanceId: instanceId,
+          model: "gpt-5.4",
+        },
+        isolation: "worktree",
+        branch: "feat/remote",
+        mode: "async",
+        clientRequestId: "remote-branch-refused",
+      });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain("not supported on linked environments");
+      expect(JSON.stringify(result.content)).toContain("t3_thread_launch");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);

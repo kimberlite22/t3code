@@ -190,7 +190,14 @@ export const SwarmManage = Schema.Struct({
   }),
   force: Schema.optional(
     Schema.Boolean.annotate({
-      description: "Settle despite stranded work. Deletes dirty worktrees. Default false.",
+      description:
+        "Settle despite stranded work. Stops working peers and deletes dirty worktrees. Default false.",
+    }),
+  ),
+  removeSharedWorktrees: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "With force: true, also remove worktrees still used by other unsettled threads or other swarms' peers. Deletes their folder, including ignored files. Those threads are not stopped and lose any uncommitted work. Default false.",
     }),
   ),
 });
@@ -222,5 +229,6 @@ export const SwarmControl = Schema.Struct({
   workspace: SwarmManage.fields.workspace,
   inheritFrom: SwarmManage.fields.inheritFrom,
   force: Schema.optional(Schema.Boolean),
+  removeSharedWorktrees: Schema.optional(Schema.Boolean),
   stallTimeoutSeconds: Schema.optional(NonNegativeInt),
 });
