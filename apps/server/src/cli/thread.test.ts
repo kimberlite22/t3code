@@ -1303,7 +1303,7 @@ it.effect(
       });
       assert.include(
         yield* TestConsole.errorLines,
-        "Warning: This server did not apply --key for this send, so retrying with --key may send a duplicate. Update T3 Code on the server, then restart it.",
+        "Warning: The message was sent, but this T3 server doesn't support --key yet, so sending it again may deliver it twice.",
       );
 
       // Unkeyed sends still answer a pending question instead of queuing behind it.

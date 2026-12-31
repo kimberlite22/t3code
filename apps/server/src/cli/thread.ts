@@ -1439,7 +1439,7 @@ const readKeyFlag = Effect.fn("cli.thread.readKeyFlag")(function* (key: Option.O
 const cliSendMessageId = (requestNamespace: string, requestKey: string) =>
   `message:mcp:${encodeURIComponent(requestNamespace)}:thread-send:${encodeURIComponent(requestKey)}`;
 const UNAPPLIED_KEY_WARNING =
-  "Warning: This server did not apply --key for this send, so retrying with --key may send a duplicate. Update T3 Code on the server, then restart it.";
+  "Warning: The message was sent, but this T3 server doesn't support --key yet, so sending it again may deliver it twice.";
 
 const threadSendCommand = Command.make("send", {
   ...projectLocationFlags,
