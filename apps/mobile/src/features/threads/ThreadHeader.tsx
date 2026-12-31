@@ -3,10 +3,11 @@ import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
 import { View } from "react-native";
 import {
-  agentReviewActionOf,
-  agentReviewThreadChoice,
-  agentReviewThreadMenu,
-} from "@t3tools/client-runtime/agent-review";
+  environmentCheckers,
+  threadCheckerActionOf,
+  threadCheckerMenus,
+  threadCheckers,
+} from "@t3tools/client-runtime/thread-checkers";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   threadTitleSnoozes,
@@ -27,6 +28,7 @@ import {
 } from "../../state/session";
 import { useNowAfter } from "../../lib/clock";
 import { useThreadListActions } from "../home/useThreadListActions";
+import { CHECKER_SYMBOLS } from "./thread-list-items";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import { useThreadListNow } from "./use-thread-list-now";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -137,21 +139,21 @@ export function ThreadHeader(props: {
         onPress: () => void triage.setThreadHiddenFromAgents(thread, !hidden),
       });
     }
-    const reviewChoice = serverConfig.environment.capabilities.agentReview
-      ? agentReviewThreadChoice(thread)
-      : undefined;
-    if (reviewChoice !== undefined) {
-      const { items, ...review } = agentReviewThreadMenu(reviewChoice, m);
+    const checkers = threadCheckers(
+      thread,
+      environmentCheckers(serverConfig.environment.capabilities),
+    );
+    for (const { items, ...menu } of threadCheckerMenus(thread, checkers, m)) {
       titleMenu.push({
-        ...review,
-        icon: "checklist",
+        ...menu,
+        icon: CHECKER_SYMBOLS[menu.id],
         items: items.map(({ id, title, on }) => ({
           id,
           title,
           selected: on,
           onPress: () => {
-            const action = agentReviewActionOf(id);
-            if (action !== null) void triage.reviewThread(thread, action);
+            const action = threadCheckerActionOf(id);
+            if (action !== null) void triage.checkThread(thread, action);
           },
         })),
       });

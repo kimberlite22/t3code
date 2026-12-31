@@ -108,6 +108,7 @@ import pierre_laptop from "./pierre-android/laptop.svg";
 import pierre_layers from "./pierre-android/layers.svg";
 import pierre_link from "./pierre-android/link.svg";
 import pierre_list_bullet from "./pierre-android/list_bullet.svg";
+import pierre_list_check from "./pierre-android/list_check.svg";
 import pierre_list_number from "./pierre-android/list_number.svg";
 import pierre_lock from "./pierre-android/lock.svg";
 import pierre_lock_fill from "./pierre-android/lock_fill.svg";
@@ -134,6 +135,7 @@ import pierre_person_x_fill from "./pierre-android/person_x_fill.svg";
 import pierre_phone from "./pierre-android/phone.svg";
 import pierre_pin from "./pierre-android/pin.svg";
 import pierre_pin_slash from "./pierre-android/pin_slash.svg";
+import pierre_plane from "./pierre-android/plane.svg";
 import pierre_play from "./pierre-android/play.svg";
 import pierre_play_fill from "./pierre-android/play_fill.svg";
 import pierre_plug from "./pierre-android/plug.svg";
@@ -185,6 +187,7 @@ export const PIERRE_ICON_PAD = 3;
 /** Android's Pierre icons for SF Symbol names, drawn in a (24 + 2 × pad) box. */
 export const pierreSymbolIcons: Record<string, ImageLoader> = {
   "1.magnifyingglass": pierre_magnifying_glass_reset,
+  airplane: pierre_plane,
   alarm: pierre_alarm,
   "alarm.fill": pierre_alarm_fill,
   archivebox: pierre_archive,
@@ -237,6 +240,7 @@ export const pierreSymbolIcons: Record<string, ImageLoader> = {
   car: pierre_car,
   "chart.bar": pierre_bar_chart,
   "chart.bar.xaxis": pierre_bar_chart,
+  checklist: pierre_list_check,
   checkmark: pierre_check,
   "checkmark.circle": pierre_circle_check,
   "checkmark.circle.fill": pierre_circle_check_fill,

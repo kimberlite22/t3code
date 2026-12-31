@@ -25,10 +25,7 @@ export function renderWindowsCliShim(input: {
     "setlocal EnableExtensions DisableDelayedExpansion",
     // Ctrl-C skips codepage restoration, so switch to UTF-8 only for non-ASCII install paths.
     ...(utf8
-      ? [
-          `for /f "tokens=2 delims=:." %%c in ('chcp') do set "t3_codepage=%%c"`,
-          "chcp 65001 >nul",
-        ]
+      ? [`for /f "tokens=2 delims=:." %%c in ('chcp') do set "t3_codepage=%%c"`, "chcp 65001 >nul"]
       : []),
     `set "T3CODE_CLI_PATH=${cmdText(input.shimPath)}"`,
     `if not defined T3CODE_HOME set "T3CODE_HOME=${cmdText(input.t3Home)}"`,

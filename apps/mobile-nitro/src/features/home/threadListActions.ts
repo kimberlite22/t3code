@@ -1,15 +1,17 @@
 import {
-  agentReviewStartedMessage,
-  type AgentReviewThreadAction,
-  autoReviewArguments,
-  autoReviewMessage,
-  autoReviewSetup,
-  keepReviewsOn,
-  withReviewerOf,
-} from "@t3tools/client-runtime/agent-review";
+  CHECKER_TEXTS,
+  checkerArguments,
+  type CheckerCommands,
+  type CheckerOutcome,
+  checkerSetupFromArguments,
+  runCheckerAction,
+  setUpChecker as setUp,
+  type ThreadCheckerAction,
+  type ThreadCheckerSetup,
+} from "@t3tools/client-runtime/thread-checkers";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { type AtomCommand, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { getThreadListOrderedSection } from "@t3tools/client-runtime/state/thread-list";
 import {
@@ -21,12 +23,7 @@ import {
 import { canSnooze, resolveCustomSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
-import {
-  type AgentReviewThread,
-  AuthOrchestrationOperateScope,
-  type ModelSelection,
-} from "@t3tools/contracts";
-import { parseAutoReviewCommand } from "@t3tools/shared/composerTrigger";
+import { AuthOrchestrationOperateScope, type ModelSelection } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { msg, part, plural } from "gt-i18n";
@@ -691,108 +688,76 @@ export async function setThreadHiddenFromAgents(input: Thread, hidden: boolean) 
   return true;
 }
 
-/** Gives a thread its review setup. Resolves false when nothing changed, after saying why. */
-export async function autoReview(
+const quietly =
+  <Input, Result, Failure>(command: AtomCommand<Input, Result, Failure>) =>
+  (input: Input) =>
+    runAtomCommand(appAtomRegistry, command, input, { reportFailure: false });
+
+const checkerCommands = (): CheckerCommands => ({
+  startAgentReview: quietly(orchestrationEnvironment.startAgentReview),
+  wingmanLook: quietly(orchestrationEnvironment.wingmanLook),
+  setAgentReview: quietly(threadEnvironment.setAgentReview),
+  setWingman: quietly(threadEnvironment.setWingman),
+});
+
+/** Says how it went. False when nothing changed. */
+function reportChecker(outcome: CheckerOutcome): boolean {
+  if (outcome.changed) {
+    if (outcome.message !== null) alert(outcome.message, "");
+  } else {
+    alert(
+      outcome.title,
+      errorDisplayMessage(outcome.error, m) ?? m(msg("The thread could not be changed.")),
+    );
+  }
+  return outcome.changed;
+}
+
+/** Gives a thread its setup for reviews or Wingman. Resolves false when nothing changed. */
+export async function setUpChecker(
   { environmentId, id: threadId }: Pick<Thread, "environmentId" | "id">,
-  review: AgentReviewThread,
+  setup: ThreadCheckerSetup,
   /** The composer's model pick when it is not saved on the thread yet. */
   picked?: ModelSelection,
 ): Promise<boolean> {
-  const ref = { environmentId, threadId };
-  const released =
-    review.mode !== "off" &&
-    picked !== undefined &&
-    appAtomRegistry.get(composerSettingsAtom(ref)).modelSelection === picked
-      ? picked
-      : undefined;
-  // Release before awaiting so a follow-up sent immediately uses the agent's model.
-  if (released !== undefined) releaseSavedModelPick(ref, released);
-  const result =
-    review.mode === "off"
-      ? await runAtomCommand(
-          appAtomRegistry,
-          threadEnvironment.setAgentReview,
-          { environmentId, input: { threadId, review } },
-          { reportFailure: false },
-        )
-      : await runAtomCommand(
-          appAtomRegistry,
-          orchestrationEnvironment.startAgentReview,
-          {
-            environmentId,
-            input: {
-              threadId,
-              ...keepReviewsOn(review),
-              ...(picked === undefined ? {} : { picked }),
-            },
-          },
-          { reportFailure: false },
-        );
-  if (result._tag === "Failure") {
-    if (released !== undefined) restoreSavedModelPick(ref, released);
-    alert(
-      m(msg("Failed to change reviews")),
-      failureText(result.cause, m(msg("The thread could not be changed."))),
-    );
-    return false;
-  }
-  const outcome = "startsWhenIdle" in result.value ? result.value : "off";
-  if (released !== undefined && outcome !== "off" && outcome.picked === undefined) {
-    restoreSavedModelPick(ref, released);
-  }
-  alert(autoReviewMessage(outcome, m), "");
-  return true;
+  const thread = { environmentId, threadId };
+  const pick = picked && {
+    model: picked,
+    release: () => {
+      if (appAtomRegistry.get(composerSettingsAtom(thread)).modelSelection !== picked) return false;
+      releaseSavedModelPick(thread, picked);
+      return true;
+    },
+    restore: () => restoreSavedModelPick(thread, picked),
+  };
+  return reportChecker(await setUp(checkerCommands(), thread, setup, m, pick));
 }
 
-export async function reviewThread(input: Thread, action: AgentReviewThreadAction) {
+export async function checkThread(input: Thread, { checker, action }: ThreadCheckerAction) {
   const thread = liveThread(input);
+  const { customize, customizeHint, notStarted, notChanged } = CHECKER_TEXTS[checker];
   if (action === "customize") {
-    // One line, typed like the arguments of `/autoreview`, because the prompt has one field.
+    // One line, typed like the arguments of the command, because the prompt has one field.
     const text = await prompt({
-      title: m(msg("Reviews for this thread")),
-      message: m(msg("Rounds, 0 for no limit, then your custom checks")),
-      initialValue: autoReviewArguments(thread.agentReview),
+      title: m(customize),
+      message: m(customizeHint),
+      initialValue: checkerArguments(checker, thread),
       confirmText: m(msg("Save and turn on")),
     });
-    const review = text === undefined ? null : parseAutoReviewCommand(`/autoreview ${text}`);
-    return review !== null && autoReview(thread, withReviewerOf(thread, review));
+    const setup = text === undefined ? null : checkerSetupFromArguments(checker, text, thread);
+    return setup !== null && setUpChecker(thread, setup);
   }
-  const title =
-    action === "now" ? m(msg("Review not started")) : m(msg("Failed to change reviews"));
-  if (!checkPermission(thread, title)) return false;
+  if (!checkPermission(thread, m(action === "now" ? notStarted : notChanged))) return false;
   impactHaptic();
-  const { environmentId, id: threadId } = thread;
-  const result =
-    action === "now"
-      ? await runAtomCommand(
-          appAtomRegistry,
-          orchestrationEnvironment.startAgentReview,
-          { environmentId, input: { threadId } },
-          { reportFailure: false },
-        )
-      : await runAtomCommand(
-          appAtomRegistry,
-          threadEnvironment.setAgentReview,
-          {
-            environmentId,
-            input: {
-              threadId,
-              review:
-                action === "settings"
-                  ? null
-                  : autoReviewSetup({ mode: action }, thread.agentReview),
-            },
-          },
-          { reportFailure: false },
-        );
-  if (result._tag === "Failure") {
-    alert(title, failureText(result.cause, m(msg("The thread could not be changed."))));
-    return false;
-  }
-  if ("startsWhenIdle" in result.value && result.value.startsWhenIdle) {
-    alert(agentReviewStartedMessage(result.value, m), "");
-  }
-  return true;
+  return reportChecker(
+    await runCheckerAction(
+      checkerCommands(),
+      { environmentId: thread.environmentId, threadId: thread.id },
+      { checker, action },
+      thread,
+      m,
+    ),
+  );
 }
 
 const titleRegenerationsInFlight = new Set<string>();

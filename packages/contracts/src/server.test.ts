@@ -648,6 +648,7 @@ describe("SERVER_SETTINGS_DEFAULTS_DIGEST", () => {
         "observability",
         "sourceControlWritingStyle",
         "storageCleanup",
+        "wingman",
       ],
       legacy: [
         "projectAgentBrowserAccessOverrides",

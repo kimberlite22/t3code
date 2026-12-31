@@ -148,6 +148,8 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`reviews`,
     msg({ context: "settings search keyword" })`reviewer`,
     msg({ context: "settings search keyword" })`second opinion`,
+    msg({ context: "settings search keyword" })`wingman`,
+    msg({ context: "settings search keyword" })`stuck agent`,
     msg({ context: "settings search keyword" })`auto-settle`,
     msg({ context: "settings search keyword" })`settle`,
     msg({ context: "settings search keyword" })`snooze`,

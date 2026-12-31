@@ -48,6 +48,7 @@ import {
   AgentReviewSettingsPatch,
   DEFAULT_AGENT_REVIEW_SETTINGS,
 } from "./agentReview.ts";
+import { DEFAULT_WINGMAN_SETTINGS, WingmanSettings, WingmanSettingsPatch } from "./wingman.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { ProjectScript, type ProjectMutation } from "./project.ts";
 import { DEFAULT_RUNTIME_MODE, RuntimeMode } from "./providerPolicy.ts";
@@ -1301,6 +1302,7 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "reviewGuideModelSelection",
   "reviewGuideInstructions",
   "agentReview",
+  "wingman",
   "sourceControlWritingStyle",
   "removeAgentCreditsOnMerge",
   "branchNamingMode",
@@ -1342,6 +1344,7 @@ export const ProjectSettingsOverrides = Schema.Struct({
   reviewGuideModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   reviewGuideInstructions: Schema.optionalKey(TrimmedString),
   agentReview: ForwardCompatibleOptional(AgentReviewSettings),
+  wingman: ForwardCompatibleOptional(WingmanSettings),
   sourceControlWritingStyle: Schema.optionalKey(SourceControlWritingStyleSetting),
   removeAgentCreditsOnMerge: Schema.optionalKey(Schema.Boolean),
   branchNamingMode: Schema.optionalKey(BranchNamingMode),
@@ -1749,6 +1752,10 @@ export const ServerSettings = Schema.Struct({
   agentReview: AgentReviewSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_AGENT_REVIEW_SETTINGS)),
   ),
+  /** A small model looks at working agents and puts the ones that lost their way back on track. */
+  wingman: WingmanSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_WINGMAN_SETTINGS)),
+  ),
 
   pullRequestMergeMethod: Schema.NullOr(PullRequestMergeMethod).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
@@ -1835,6 +1842,7 @@ const SPARSE_NESTED_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   "observability",
   "sourceControlWritingStyle",
   "agentReview",
+  "wingman",
 ]);
 
 const LEGACY_PROJECT_OVERRIDE_KEYS = [
@@ -2475,6 +2483,7 @@ export const ServerSettingsPatch = Schema.Struct({
   reviewGuideModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   reviewGuideInstructions: Schema.optionalKey(TrimmedString),
   agentReview: Schema.optionalKey(AgentReviewSettingsPatch),
+  wingman: Schema.optionalKey(WingmanSettingsPatch),
   pullRequestMergeMethod: Schema.optionalKey(Schema.NullOr(PullRequestMergeMethod)),
   observability: Schema.optionalKey(
     Schema.Struct({

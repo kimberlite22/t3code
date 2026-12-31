@@ -56,6 +56,8 @@ export const describeStep = (step: Step): string => {
       return `${step.threadId} reviewer as ${step.as}`;
     case "AutoReview":
       return `${step.threadId} reviews on with ${JSON.stringify(step.setup)}`;
+    case "Wingman":
+      return `${step.threadId} Wingman on with ${JSON.stringify(step.setup)}`;
     case "Absent":
       return `${step.threadId} absent`;
     case "BrowserFocus":

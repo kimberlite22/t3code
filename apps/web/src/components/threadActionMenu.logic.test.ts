@@ -15,6 +15,8 @@ const baseState: ThreadActionMenuState = {
   isSettled: false,
   autoSettleEnabled: true,
   hiddenFromAgents: false,
+  checkers: [],
+  checked: {},
   isSnoozed: false,
   canSnoozeNow: true,
   isRegeneratingTitle: false,

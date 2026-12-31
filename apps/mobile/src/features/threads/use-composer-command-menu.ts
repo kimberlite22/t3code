@@ -1,4 +1,5 @@
-import { AUTO_REVIEW_COMMAND_DESCRIPTION } from "@t3tools/client-runtime/agent-review";
+import { CHECKER_TEXTS } from "@t3tools/client-runtime/thread-checkers";
+import { CHECKER_COMMANDS, type ThreadChecker } from "@t3tools/shared/composerTrigger";
 import { threadPullRequestKeyOf } from "@t3tools/client-runtime/thread-pull-requests";
 import * as Dialog from "../../components/ui/Dialog";
 import type {
@@ -146,7 +147,7 @@ export function buildComposerSlashCommandItems(
     readonly offersFreshSession?: boolean;
     readonly offersFork?: boolean;
     readonly offersSideChat?: boolean;
-    readonly offersAutoReview?: boolean;
+    readonly checkers?: ReadonlyArray<ThreadChecker>;
     readonly offersSecret?: boolean;
     readonly selectedProviderStatus: Pick<ServerProvider, "driver" | "slashCommands"> | null;
   },
@@ -193,13 +194,15 @@ export function buildComposerSlashCommandItems(
       });
     }
   }
-  if (input.offersAutoReview && "autoreview".includes(query)) {
+  for (const checker of input.checkers ?? []) {
+    const command = CHECKER_COMMANDS[checker];
+    if (!command.includes(query)) continue;
     items.push({
-      id: "cmd:autoreview",
+      id: `cmd:${command}`,
       type: "slash-command",
-      command: "autoreview",
-      label: "/autoreview",
-      description: resolve(AUTO_REVIEW_COMMAND_DESCRIPTION),
+      command,
+      label: `/${command}`,
+      description: resolve(CHECKER_TEXTS[checker].description),
     });
   }
   if (input.offersFork && "fork".includes(query)) {
@@ -338,7 +341,7 @@ export function useComposerCommandMenu({
   onFreshSession,
   onForkLatest,
   offersSideChat = false,
-  offersAutoReview = false,
+  checkers,
   onAddSecret,
 }: {
   readonly draftMessage: string;
@@ -369,7 +372,7 @@ export function useComposerCommandMenu({
   readonly onFreshSession?: () => void;
   readonly onForkLatest?: ForkLatest | undefined;
   readonly offersSideChat?: boolean;
-  readonly offersAutoReview?: boolean;
+  readonly checkers?: ReadonlyArray<ThreadChecker>;
   /** `/secret` opens the add-secret sheet, which inserts where the command was typed. */
   readonly onAddSecret?: (target: ComposerDraftInsertion) => void;
 }) {
@@ -482,7 +485,7 @@ export function useComposerCommandMenu({
           offersFork: onForkLatest !== undefined,
           offersFreshSession: onFreshSession !== undefined,
           offersSideChat,
-          offersAutoReview,
+          ...(checkers === undefined ? {} : { checkers }),
           offersSecret: onAddSecret !== undefined,
           selectedProviderStatus: selectedProviderStatus
             ? {

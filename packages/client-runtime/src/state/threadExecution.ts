@@ -1175,6 +1175,7 @@ export function notificationChildThreadId(
     case "monitor":
     case "background_task":
     case "system":
+    case "wingman":
       return undefined;
     default:
       source satisfies never;

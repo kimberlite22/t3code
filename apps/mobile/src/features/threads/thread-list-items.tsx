@@ -38,11 +38,12 @@ import {
   type ThreadGroup,
 } from "@t3tools/contracts";
 import {
-  type AgentReviewThreadAction,
-  agentReviewActionOf,
-  agentReviewThreadChoice,
-  agentReviewThreadMenu,
-} from "@t3tools/client-runtime/agent-review";
+  type ThreadChecker,
+  type ThreadCheckerAction,
+  threadCheckerActionOf,
+  threadCheckerMenus,
+  threadCheckers,
+} from "@t3tools/client-runtime/thread-checkers";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { canMarkThreadUnread } from "@t3tools/client-runtime/state/thread-selection";
@@ -1309,6 +1310,11 @@ export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
   );
 });
 
+export const CHECKER_SYMBOLS = {
+  review: "checklist",
+  wingman: "airplane",
+} as const satisfies Record<ThreadChecker, string>;
+
 export const ThreadListRow = memo(function ThreadListRow(props: {
   readonly outline?: ThreadGroupRow | undefined;
   /** The last row under its group's heading: the connector ends here. */
@@ -1360,17 +1366,15 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   readonly onUnpinThread: (thread: EnvironmentThreadShell) => void;
   readonly onSetThreadAutoSettle: (thread: EnvironmentThreadShell, enabled: boolean) => void;
   readonly onSetThreadHiddenFromAgents: (thread: EnvironmentThreadShell, hidden: boolean) => void;
-  readonly onReviewThread: (
-    thread: EnvironmentThreadShell,
-    action: AgentReviewThreadAction,
-  ) => void;
+  readonly onCheckThread: (thread: EnvironmentThreadShell, action: ThreadCheckerAction) => void;
   readonly settlementSupported: boolean;
   readonly snoozeSupported: boolean;
   readonly snoozePresets: ReadonlyArray<SnoozePresetSetting> | undefined;
   readonly pinningSupported: boolean;
   readonly autoSettleOptOutSupported: boolean;
   readonly hideFromAgentsSupported: boolean;
-  readonly reviewSupported: boolean;
+  /** Who can check a thread's work on this machine. */
+  readonly checkers: ReadonlyArray<ThreadChecker> | undefined;
   readonly titleRegenerationSupported: boolean;
   readonly canOperateThread: boolean;
   readonly triageOnly: boolean;
@@ -1419,7 +1423,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     onUnpinThread,
     onSetThreadAutoSettle,
     onSetThreadHiddenFromAgents,
-    onReviewThread,
+    onCheckThread,
     onMoveThread,
     onStartMultiSelect,
     onToggleMultiSelect,
@@ -1755,18 +1759,21 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         : [],
     [gt, props.hideFromAgentsSupported, thread.hiddenFromAgents],
   );
-  const reviewChoice = props.reviewSupported ? agentReviewThreadChoice(thread) : undefined;
-  const reviewMenuItems = useMemo<MenuAction[]>(() => {
-    if (reviewChoice === undefined) return [];
-    const { items, ...menu } = agentReviewThreadMenu(reviewChoice, m);
-    return [
-      {
+  const { checkers } = props;
+  const { agentReview, wingman, source } = thread;
+  const checkerMenuItems = useMemo<MenuAction[]>(
+    () =>
+      threadCheckerMenus(
+        { ...(agentReview && { agentReview }), ...(wingman && { wingman }) },
+        threadCheckers({ source }, checkers ?? []),
+        m,
+      ).map(({ items, ...menu }) => ({
         ...menu,
-        image: "checklist",
-        subactions: items.map(({ on, ...item }) => ({ ...item, state: on ? "on" : "off" })),
-      },
-    ];
-  }, [m, reviewChoice]);
+        image: CHECKER_SYMBOLS[menu.id],
+        subactions: items.map(({ id, title, on }) => ({ id, title, state: on ? "on" : "off" })),
+      })),
+    [m, agentReview, wingman, source, checkers],
+  );
   const canTurnIntoProject = canTurnThreadIntoProject(thread);
   const groupMenuItems = useMemo<MenuAction[]>(() => {
     if (props.canGroupThreads !== true) return [];
@@ -1906,7 +1913,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       ...copyActions,
       ...autoSettleMenuItems,
       ...agentVisibilityMenuItems,
-      ...reviewMenuItems,
+      ...checkerMenuItems,
       archiveAction,
     ];
     if (snoozedRow) {
@@ -1927,7 +1934,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           ...shared,
           direct: [archiveAction, ...pinMenuItems, ...quickTail],
           organize: [...organizeBase, ...reorderMenuItems],
-          trailing: [...copyActions, ...agentVisibilityMenuItems, ...reviewMenuItems],
+          trailing: [...copyActions, ...agentVisibilityMenuItems, ...checkerMenuItems],
           destructive: [localized(LEGACY_MENU_ACTIONS[1]!)],
         },
         m,
@@ -1976,7 +1983,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     );
   }, [
     agentVisibilityMenuItems,
-    reviewMenuItems,
+    checkerMenuItems,
     autoSettleMenuItems,
     canShareWithGuest,
     canContinueElsewhere,
@@ -2019,8 +2026,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       if (nativeEvent.event === "auto-settle:disabled") handleSetAutoSettle(false);
       if (nativeEvent.event === "hide-from-agents") handleSetHiddenFromAgents(true);
       if (nativeEvent.event === "show-to-agents") handleSetHiddenFromAgents(false);
-      const review = agentReviewActionOf(nativeEvent.event);
-      if (review !== null) onReviewThread(thread, review);
+      const checkerAction = threadCheckerActionOf(nativeEvent.event);
+      if (checkerAction !== null) onCheckThread(thread, checkerAction);
       if (nativeEvent.event === "arrange") appAtomRegistry.set(threadArrangementOpenAtom, true);
       if (nativeEvent.event === "move-up") handleMoveUp();
       if (nativeEvent.event === "move-down") handleMoveDown();
@@ -2108,7 +2115,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       handleSnooze,
       handleSetAutoSettle,
       handleSetHiddenFromAgents,
-      onReviewThread,
+      onCheckThread,
       handleUnpin,
       handleUnsettle,
       handleUnsnooze,

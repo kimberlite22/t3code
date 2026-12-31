@@ -1,4 +1,9 @@
-import { AUTO_REVIEW_UNAVAILABLE } from "@t3tools/client-runtime/agent-review";
+import {
+  CHECKER_COMMAND_UNAVAILABLE,
+  CHECKER_TEXTS,
+  type ThreadChecker,
+  type ThreadCheckerSetup,
+} from "@t3tools/client-runtime/thread-checkers";
 import * as Equal from "effect/Equal";
 import { type M, useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -6,7 +11,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   isClearComposerCommand,
   isForkComposerCommand,
-  parseAutoReviewCommand,
+  parseCheckerCommand,
   parseSideChatCommand,
 } from "@t3tools/shared/composerTrigger";
 import { readWorktreeBaseBranch } from "../../worktreeRepositoryChoiceStore";
@@ -29,7 +34,6 @@ import {
 import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
 import { isSkillReloadCommand } from "@t3tools/client-runtime/providerSkills";
 import {
-  type AgentReviewThread,
   AuthOrchestrationOperateScope,
   type ComposerContextRecord,
   DEFAULT_MODEL,
@@ -329,8 +333,10 @@ interface ComposerSendInput {
   readonly onSideChat?: ((message: SideChatMessage | undefined) => Promise<boolean>) | undefined;
   /** Refuses `/side` with this reason and keeps the draft. */
   readonly sideChatDisabledReason: string | null;
-  /** Runs `/autoreview`, or absent where the thread has no reviews. False keeps the draft. */
-  readonly onAutoReview?: ((command: AgentReviewThread) => Promise<boolean>) | undefined;
+  /** The checkers this thread can have. */
+  readonly checkers: ReadonlyArray<ThreadChecker>;
+  /** Runs `/autoreview` or `/wingman`. False keeps the draft. */
+  readonly onSetUpChecker: (command: ThreadCheckerSetup) => Promise<boolean>;
   readonly handleNewThreadInActiveProject: () => void;
   readonly persistThreadSettingsForNextTurn: (input: {
     threadId: ThreadId;
@@ -425,7 +431,8 @@ export function useComposerSend(input: ComposerSendInput) {
     acknowledgeActiveThreadWoke,
     onSideChat,
     sideChatDisabledReason,
-    onAutoReview,
+    checkers,
+    onSetUpChecker,
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
@@ -531,11 +538,11 @@ export function useComposerSend(input: ComposerSendInput) {
       return;
     }
 
-    const autoReview =
+    const checkerCommand =
       directAnnotation || queuedRunEdit.isEditing || pendingApprovals.length > 0
         ? null
-        : parseAutoReviewCommand(promptAtSend);
-    if (autoReview !== null) {
+        : parseCheckerCommand(promptAtSend);
+    if (checkerCommand !== null) {
       const setPrompt = (prompt: string) => {
         // While a question is open the composer shows its answer, which the question holds too.
         if (activePendingUserInput) {
@@ -548,21 +555,21 @@ export function useComposerSend(input: ComposerSendInput) {
         composerRef.current?.resetCursorState({ prompt });
       };
       if (
-        !onAutoReview ||
+        !checkers.includes(checkerCommand.checker) ||
         draftHasNonPromptContent(composerDraftTarget) ||
         countPreparingComposerImages(composerTargetKey(composerDraftTarget)) > 0
       ) {
         toastManager.add(
           stackedThreadToast({
             type: "warning",
-            title: m(msg("Reviews not turned on")),
-            description: m(AUTO_REVIEW_UNAVAILABLE),
+            title: m(CHECKER_TEXTS[checkerCommand.checker].notTurnedOn),
+            description: m(CHECKER_COMMAND_UNAVAILABLE),
           }),
         );
         return;
       }
       setPrompt("");
-      if (await onAutoReview(autoReview)) return;
+      if (await onSetUpChecker(checkerCommand)) return;
       const draft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
       if (!draft?.prompt) setPrompt(promptAtSend);
       return;

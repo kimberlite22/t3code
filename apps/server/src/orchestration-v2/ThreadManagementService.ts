@@ -154,6 +154,7 @@ function existingThreadIdsForCommand(
         ? [command.sourceThreadId]
         : [command.sourceThreadId, command.targetThreadId];
     case "agent-review.request":
+    case "wingman-look.request":
     case "delegated_task.request":
     case "delegated_task.wake-policy":
     case "delegated_task.completion-delivery.acknowledge":
@@ -911,6 +912,7 @@ const make = Effect.gen(function* () {
           ),
         );
       case "agent-review.request":
+      case "wingman-look.request":
         return orchestrator.getThreadRecords(command.parentThreadId, []).pipe(
           Effect.flatMap((parent) =>
             assertProviderInstanceEnabled({

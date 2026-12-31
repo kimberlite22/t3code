@@ -2,7 +2,12 @@ import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import { type ChatAttachment, type ModelSelection, TextGenerationError } from "@t3tools/contracts";
+import {
+  type ChatAttachment,
+  type ModelSelection,
+  TextGenerationError,
+  WingmanVerdict,
+} from "@t3tools/contracts";
 import { formatGeneratedBranchName, sanitizeFeatureBranchName } from "@t3tools/shared/git";
 import { extractJsonObject } from "@t3tools/shared/schemaJson";
 
@@ -21,6 +26,12 @@ import {
 } from "./textGenerationUtils.ts";
 
 export const TranscriptionPostProcessingOutput = Schema.Struct({ transcription: Schema.String });
+
+export const WingmanLookOutput = Schema.Struct({
+  verdict: WingmanVerdict,
+  summary: Schema.String,
+  message: Schema.String,
+});
 
 // Only for runners that decode JSON from plain text: with an enforced schema, also asking for
 // a JSON object makes some models put a JSON string inside the "transcription" field.
@@ -232,6 +243,18 @@ export function fromRunner(
       });
     });
 
+  const generateWingmanLook: ProviderTextGeneration["generateWingmanLook"] = Effect.fn(
+    `${name}.generateWingmanLook`,
+  )(function* (input) {
+    return yield* run({
+      operation: "generateWingmanLook",
+      cwd: input.cwd,
+      prompt: input.prompt,
+      outputSchema: WingmanLookOutput,
+      modelSelection: input.modelSelection,
+    });
+  });
+
   const generateReviewGuide: ProviderTextGeneration["generateReviewGuide"] = Effect.fn(
     `${name}.generateReviewGuide`,
   )(function* (input) {
@@ -251,5 +274,6 @@ export function fromRunner(
     generateThreadTitle,
     generateReviewGuide,
     generateTranscriptionPostProcessing,
+    generateWingmanLook,
   } satisfies ProviderTextGeneration;
 }

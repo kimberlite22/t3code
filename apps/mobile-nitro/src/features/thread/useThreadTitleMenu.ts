@@ -1,9 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  agentReviewActionOf,
-  agentReviewThreadChoice,
-  agentReviewThreadMenu,
-} from "@t3tools/client-runtime/agent-review";
+  environmentCheckers,
+  threadCheckerActionOf,
+  threadCheckerMenus,
+  threadCheckers,
+} from "@t3tools/client-runtime/thread-checkers";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   threadTitleSnoozes,
@@ -55,16 +56,17 @@ export function useThreadTitleMenu(
     id: "agent-visibility",
     title: hidden ? m(msg("Show to agents")) : m(msg("Hide from agents")),
   };
-  const reviewChoice = config.environment.capabilities.agentReview
-    ? agentReviewThreadChoice(thread)
-    : undefined;
-  const review = reviewChoice === undefined ? undefined : agentReviewThreadMenu(reviewChoice, m);
+  const checkers = threadCheckerMenus(
+    thread,
+    threadCheckers(thread, environmentCheckers(config.environment.capabilities)),
+    m,
+  );
   const items = [
     pin,
     ...(menu.snooze ? [snooze] : []),
     primary,
     ...(config.environment.capabilities.threadHideFromAgents ? [visibility] : []),
-    ...(review === undefined ? [] : [review]),
+    ...checkers,
   ];
   return {
     items: items.map(({ id, title }) => ({ id, title, group: "thread", on: false })),
@@ -72,13 +74,14 @@ export function useThreadTitleMenu(
       if (id === pin.id) return void Actions[pin.id](thread);
       if (id === primary.id) return void Actions[primary.id](thread);
       if (id === visibility.id) return void Actions.setThreadHiddenFromAgents(thread, !hidden);
-      if (review !== undefined && id === review.id) {
+      const checker = checkers.find((menu) => menu.id === id);
+      if (checker !== undefined) {
         const index = await chooseOption(
-          review.title,
-          review.items.map(({ title, on }) => ({ title, selected: on })),
+          checker.title,
+          checker.items.map(({ title, on }) => ({ title, selected: on })),
         );
-        const action = agentReviewActionOf(review.items[index]?.id ?? "");
-        if (action !== null) await Actions.reviewThread(thread, action);
+        const action = threadCheckerActionOf(checker.items[index]?.id ?? "");
+        if (action !== null) await Actions.checkThread(thread, action);
         return;
       }
       if (id !== snooze.id || !menu.snooze) return;

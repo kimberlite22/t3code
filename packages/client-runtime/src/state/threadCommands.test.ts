@@ -377,6 +377,7 @@ describe("remote thread lifecycle commands", () => {
     ["setAutoSettle", { enabled: false }, { autoSettleDisabledAt: expect.any(Object) }],
     ["setHiddenFromAgents", { hidden: true }, { hiddenFromAgents: true }],
     ["setAgentReview", { review: { mode: "on" } }, { agentReview: { mode: "on" } }],
+    ["setWingman", { wingman: { mode: "on" } }, { wingman: { mode: "on" } }],
     ["reorderPin", { orderKey: "b" }, { pinOrderKey: "b" }],
     ["reorderActive", { orderKey: "b" }, { activeOrderKey: "b" }],
   ] as const;
@@ -416,6 +417,7 @@ describe("remote thread lifecycle commands", () => {
                 enabled: false,
                 hidden: true,
                 review: { mode: "off" },
+                wingman: { mode: "off" },
                 orderKey: "a",
                 snoozedUntil: "2099-01-01T00:00:00.000Z",
                 ...input,

@@ -202,7 +202,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     unpinThread,
     setThreadAutoSettle,
     setThreadHiddenFromAgents,
-    reviewThread,
+    checkThread,
     moveThread,
     renameThread,
     regenerateThreadTitle,
@@ -363,7 +363,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     pinningEnvironmentIds,
     autoSettleOptOutEnvironmentIds,
     hideFromAgentsEnvironmentIds,
-    reviewEnvironmentIds,
+    checkersByEnvironmentId,
     pinReorderEnvironmentIds,
     activeReorderEnvironmentIds,
     titleRegenerationEnvironmentIds,
@@ -533,7 +533,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     pinningEnvironmentIds,
     autoSettleOptOutEnvironmentIds,
     hideFromAgentsEnvironmentIds,
-    reviewEnvironmentIds,
+    checkersByEnvironmentId,
     titleRegenerationEnvironmentIds,
     snoozePresetsByEnvironmentId,
     rowPermissionsByEnvironmentId,
@@ -677,7 +677,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             pinningSupported={pinningEnvironmentIds.has(thread.environmentId)}
             autoSettleOptOutSupported={autoSettleOptOutEnvironmentIds.has(thread.environmentId)}
             hideFromAgentsSupported={hideFromAgentsEnvironmentIds.has(thread.environmentId)}
-            reviewSupported={reviewEnvironmentIds.has(thread.environmentId)}
+            checkers={checkersByEnvironmentId.get(thread.environmentId)}
             reorderSupported={item.reorderSupported}
             canMoveUp={item.canMoveUp}
             canMoveDown={item.canMoveDown}
@@ -688,7 +688,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             onUnpinThread={unpinThread}
             onSetThreadAutoSettle={setThreadAutoSettle}
             onSetThreadHiddenFromAgents={setThreadHiddenFromAgents}
-            onReviewThread={reviewThread}
+            onCheckThread={checkThread}
             onMoveThread={moveThread}
             onSwipeableClose={handleSwipeableClose}
             onSwipeableWillOpen={handleSwipeableWillOpen}

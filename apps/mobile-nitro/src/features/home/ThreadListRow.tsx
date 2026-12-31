@@ -1,9 +1,10 @@
 import { ThreadGroupTint } from "./ThreadGroupEditSheet.tsx";
 import {
-  agentReviewActionOf,
-  agentReviewThreadChoice,
-  agentReviewThreadMenu,
-} from "@t3tools/client-runtime/agent-review";
+  type ThreadChecker,
+  threadCheckerActionOf,
+  threadCheckerMenus,
+  threadCheckers,
+} from "@t3tools/client-runtime/thread-checkers";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import { canShareWithGuest } from "@t3tools/client-runtime/state/guest-share";
@@ -400,7 +401,8 @@ export interface ThreadRowContext {
   readonly pinningSupported: boolean;
   readonly autoSettleOptOutSupported: boolean;
   readonly hideFromAgentsSupported: boolean;
-  readonly reviewSupported: boolean;
+  /** Who can check a thread's work on this machine. */
+  readonly checkers: ReadonlyArray<ThreadChecker> | undefined;
   readonly titleRegenerationSupported: boolean;
   readonly reorderSupported: boolean;
   readonly searchMatch: EnvironmentThreadSearchMatch | undefined;
@@ -1394,6 +1396,11 @@ function ThreadListRowView(props: ThreadRowData) {
   const outline = item.item.outline;
 
   const handleAction = (id: string): void | Promise<boolean> => {
+    const checkerAction = threadCheckerActionOf(id);
+    if (checkerAction !== null) {
+      void Actions.checkThread(thread, checkerAction);
+      return;
+    }
     switch (id) {
       case "select":
         context.onStartMultiSelect(thread);
@@ -1448,13 +1455,6 @@ function ThreadListRowView(props: ThreadRowData) {
         return;
       case "show-to-agents":
         void Actions.setThreadHiddenFromAgents(thread, false);
-        return;
-      case "review:now":
-      case "review:settings":
-      case "review:on":
-      case "review:off":
-      case "review:customize":
-        void Actions.reviewThread(thread, agentReviewActionOf(id)!);
         return;
       case "move-up":
         void Actions.moveThread(thread, "up");
@@ -2104,6 +2104,11 @@ function prColor(theme: Theme, pr: NonNullable<ReturnType<typeof threadPrBadge>>
 }
 
 /** apps/mobile's row menu, nested the way it nests it on iOS. */
+const CHECKER_SYMBOLS = {
+  review: "checklist",
+  wingman: "airplane",
+} as const satisfies Record<ThreadChecker, string>;
+
 function threadRowMenu(input: {
   readonly thread: EnvironmentThreadShell;
   readonly variant: ThreadListVariant;
@@ -2204,12 +2209,15 @@ function threadRowMenu(input: {
           : { id: "hide-from-agents", title: m(msg("Hide from agents")), image: "eye.slash" },
       ]
     : [];
-  const reviewChoice = context.reviewSupported ? agentReviewThreadChoice(thread) : undefined;
-  const review: RowMenuAction[] = [];
-  if (reviewChoice !== undefined) {
-    const { items, ...menu } = agentReviewThreadMenu(reviewChoice, m);
-    review.push({ ...menu, image: "checklist", subactions: items });
-  }
+  const checkers = threadCheckerMenus(
+    thread,
+    threadCheckers(thread, context.checkers ?? []),
+    m,
+  ).map(({ items, ...menu }): RowMenuAction => ({
+    ...menu,
+    image: CHECKER_SYMBOLS[menu.id],
+    subactions: items.map(({ id, title, on }) => ({ id, title, on })),
+  }));
   const secondaryMeta: RowMenuAction[] = [
     ...(canMarkThreadUnread(thread)
       ? [{ id: "mark-unread", title: m(msg("Mark unread")), image: "envelope.badge" }]
@@ -2320,7 +2328,7 @@ function threadRowMenu(input: {
     handOff,
     destructive: [DELETE],
   };
-  const trailingWithArchive = [...copy, ...autoSettle, ...agentVisibility, ...review, ARCHIVE];
+  const trailingWithArchive = [...copy, ...autoSettle, ...agentVisibility, ...checkers, ARCHIVE];
   const layout = (parts: Parameters<typeof layoutThreadListRowMenuActions<RowMenuAction>>[0]) =>
     layoutThreadListRowMenuActions<RowMenuAction>(parts, m).map(toMenuEntry);
   if (input.snoozed) {
@@ -2336,7 +2344,7 @@ function threadRowMenu(input: {
       ...shared,
       direct: [ARCHIVE, ...pin, ...quickTail],
       organize: [...organizeBase, ...reorder],
-      trailing: [...copy, ...agentVisibility, ...review],
+      trailing: [...copy, ...agentVisibility, ...checkers],
     });
   }
   if (input.variant === "slim") {

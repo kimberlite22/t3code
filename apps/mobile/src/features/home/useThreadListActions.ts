@@ -1,8 +1,4 @@
-import {
-  agentReviewStartedMessage,
-  autoReviewSetup,
-  type AgentReviewThreadAction,
-} from "@t3tools/client-runtime/agent-review";
+import { CHECKER_TEXTS, type ThreadCheckerAction } from "@t3tools/client-runtime/thread-checkers";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -21,7 +17,6 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { refreshArchivedThreadsForEnvironment } from "../archive/useArchivedThreadSnapshots";
 import { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { orchestrationEnvironment } from "../../state/orchestration";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { readEnvironmentScope, readEnvironmentScopeDenied } from "../../state/session";
@@ -46,7 +41,7 @@ import {
   threadDropLifecycle,
 } from "../threads/threadOrder";
 import { getThreadListOrderedSection } from "../threads/threadList";
-import { customizeReviews } from "../threads/autoReview";
+import { changeChecker, customizeChecker } from "../threads/threadCheckers";
 import { threadCanArchive } from "./threadArchive";
 import { resolveThreadTitleRename } from "../threads/thread-title-rename";
 import { useStableCallback } from "../../lib/useStableCallback";
@@ -302,9 +297,9 @@ export function useThreadListActions(): {
     thread: EnvironmentThreadShell,
     hidden: boolean,
   ) => Promise<boolean>;
-  readonly reviewThread: (
+  readonly checkThread: (
     thread: EnvironmentThreadShell,
-    action: AgentReviewThreadAction,
+    action: ThreadCheckerAction,
   ) => Promise<boolean>;
   readonly moveThread: (
     thread: EnvironmentThreadShell,
@@ -345,12 +340,6 @@ export function useThreadListActions(): {
   const unpinMutation = useAtomCommand(threadEnvironment.unpin, { reportFailure: false });
   const markUnreadMutation = useAtomCommand(threadEnvironment.markUnread, { reportFailure: false });
   const setHiddenFromAgentsMutation = useAtomCommand(threadEnvironment.setHiddenFromAgents, {
-    reportFailure: false,
-  });
-  const setAgentReviewMutation = useAtomCommand(threadEnvironment.setAgentReview, {
-    reportFailure: false,
-  });
-  const startAgentReviewMutation = useAtomCommand(orchestrationEnvironment.startAgentReview, {
     reportFailure: false,
   });
   const setAutoSettleMutation = useAtomCommand(threadEnvironment.setAutoSettle, {
@@ -802,44 +791,19 @@ export function useThreadListActions(): {
     }
     return true;
   };
-  const reviewThread = async (thread: EnvironmentThreadShell, action: AgentReviewThreadAction) => {
+  const checkThread = async (
+    thread: EnvironmentThreadShell,
+    { checker, action }: ThreadCheckerAction,
+  ) => {
     if (action === "customize") {
-      customizeReviews(thread, m);
+      customizeChecker(thread, checker, m);
       return true;
     }
-    const title =
-      action === "now" ? m(msg("Review not started")) : m(msg("Failed to change reviews"));
+    const { notStarted, notChanged } = CHECKER_TEXTS[checker];
+    const title = m(action === "now" ? notStarted : notChanged);
     if (!checkThreadOperationPermission(m, thread, title)) return false;
     selectionHaptic();
-    const { environmentId, id: threadId } = thread;
-    const result =
-      action === "now"
-        ? await startAgentReviewMutation({ environmentId, input: { threadId } })
-        : await setAgentReviewMutation({
-            environmentId,
-            input: {
-              threadId,
-              review:
-                action === "settings"
-                  ? null
-                  : autoReviewSetup({ mode: action }, thread.agentReview),
-            },
-          });
-    if (result._tag === "Failure") {
-      const cause: Cause.Cause<unknown> = result.cause;
-      const error = Cause.squash(cause);
-      Dialog.alert(
-        title,
-        error instanceof Error
-          ? (errorDisplayMessage(error, m) ?? error.message)
-          : m(msg("The thread could not be changed.")),
-      );
-      return false;
-    }
-    if ("startsWhenIdle" in result.value && result.value.startsWhenIdle) {
-      Dialog.alert(agentReviewStartedMessage(result.value, m));
-    }
-    return true;
+    return changeChecker(thread, { checker, action }, m);
   };
   const regenerateThreadTitle = async (thread: EnvironmentThreadShell) => {
     if (!checkThreadOperationPermission(m, thread, m(msg("Could not regenerate title"))))
@@ -1877,9 +1841,8 @@ export function useThreadListActions(): {
       (thread: EnvironmentThreadShell, hidden: boolean) =>
         setThreadHiddenFromAgents(liveThread(thread), hidden),
     ),
-    reviewThread: useStableCallback(
-      (thread: EnvironmentThreadShell, action: AgentReviewThreadAction) =>
-        reviewThread(liveThread(thread), action),
+    checkThread: useStableCallback((thread: EnvironmentThreadShell, action: ThreadCheckerAction) =>
+      checkThread(liveThread(thread), action),
     ),
     moveThread: useStableCallback(moveThread),
     renameThread: useStableCallback((thread: EnvironmentThreadShell) =>

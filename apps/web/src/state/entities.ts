@@ -3,9 +3,10 @@ import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import { msg } from "gt-react";
 import {
-  type AgentReviewThreadChoice,
-  agentReviewThreadChoice,
-} from "@t3tools/client-runtime/agent-review";
+  environmentCheckers,
+  type ThreadChecker,
+  threadCheckers,
+} from "@t3tools/client-runtime/thread-checkers";
 import { delegatedChildIsWorking } from "@t3tools/client-runtime/state/models";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import type {
@@ -541,14 +542,12 @@ export function readEnvironmentSupportsHideFromAgents(environmentId: Environment
   );
 }
 
-/** The thread's review switch, or undefined where it cannot be reviewed. */
-export function readThreadReviewChoice(
-  thread: Pick<EnvironmentThreadShell, "environmentId" | "source" | "agentReview">,
-): AgentReviewThreadChoice | undefined {
-  const supported =
-    appAtomRegistry.get(environmentServerConfigsAtom).get(thread.environmentId)?.environment
-      .capabilities.agentReview === true;
-  return supported ? agentReviewThreadChoice(thread) : undefined;
+/** Who can check this thread's work: reviewers, Wingman, both or nobody. */
+export function readThreadCheckers(
+  thread: Pick<EnvironmentThreadShell, "environmentId" | "source">,
+): ReadonlyArray<ThreadChecker> {
+  const config = appAtomRegistry.get(environmentServerConfigsAtom).get(thread.environmentId);
+  return threadCheckers(thread, environmentCheckers(config?.environment.capabilities));
 }
 
 /** Whether the environment's Labs → Thread groups setting is on. */

@@ -130,7 +130,7 @@ export function HomeRouteScreen() {
     unpinThread,
     setThreadAutoSettle,
     setThreadHiddenFromAgents,
-    reviewThread,
+    checkThread,
     moveThread,
     renameThread,
     regenerateThreadTitle,
@@ -251,7 +251,7 @@ export function HomeRouteScreen() {
         onUnpinThread={unpinThread}
         onSetThreadAutoSettle={setThreadAutoSettle}
         onSetThreadHiddenFromAgents={setThreadHiddenFromAgents}
-        onReviewThread={reviewThread}
+        onCheckThread={checkThread}
         onMoveThread={moveThread}
         onRenameThread={renameThread}
         onRegenerateThreadTitle={regenerateThreadTitle}

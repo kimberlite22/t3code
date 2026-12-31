@@ -143,6 +143,7 @@
       "locked": true
     },
     "usagePriceOverrides": { "value": {}, "locked": true },
+    "wingman": { "value": { "automatic": false }, "locked": true },
     "workflowSkippedRunsKept": { "value": 500, "locked": true },
     "workflowsEnabled": { "value": false, "locked": true },
     "worktreeCleanup": { "value": { "mode": "off" }, "locked": true },

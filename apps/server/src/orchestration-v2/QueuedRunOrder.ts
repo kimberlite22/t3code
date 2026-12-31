@@ -44,6 +44,14 @@ export function queuedRunsInDeliveryOrder(
   for (const message of projection.messages) {
     if (queuedIds.has(message.id)) messageById.set(message.id, message);
   }
+  // Wingman's fresh agent replaces the one it stopped, so nothing may wake that one first.
+  const replacement = queued.find(
+    (run) => messageById.get(run.userMessageId)?.notification?.source.kind === "wingman",
+  );
+  if (replacement !== undefined) {
+    const runs = projection.runs.filter((run) => run !== replacement);
+    return [replacement, ...queuedRunsInDeliveryOrder({ ...projection, runs })];
+  }
   queued.sort(
     (left, right) =>
       (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal) ||

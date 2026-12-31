@@ -321,6 +321,8 @@ function createTextGeneration(
     generateReviewGuide: () => Effect.succeed({ stops: [] }),
     generateTranscriptionPostProcessing: () =>
       Effect.succeed({ transcription: "processed transcript" }),
+    generateWingmanLook: () =>
+      Effect.succeed({ verdict: "on_track" as const, summary: "", message: "" }),
     ...overrides,
   };
 
@@ -372,6 +374,7 @@ function createTextGeneration(
     generateReviewGuide: (input) => implementation.generateReviewGuide(input),
     generateTranscriptionPostProcessing: (input) =>
       implementation.generateTranscriptionPostProcessing(input),
+    generateWingmanLook: (input) => implementation.generateWingmanLook(input),
   };
 }
 

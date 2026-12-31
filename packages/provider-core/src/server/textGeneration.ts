@@ -5,6 +5,7 @@ import type {
   ProjectId,
   PullRequestReviewGuide,
   TextGenerationError,
+  WingmanVerdict,
 } from "@t3tools/contracts";
 import type * as Duration from "effect/Duration";
 import type * as Effect from "effect/Effect";
@@ -121,7 +122,26 @@ export interface TranscriptionPostProcessingResult {
   transcription: string;
 }
 
+export interface WingmanLookGenerationInput {
+  cwd: string;
+  prompt: string;
+  modelSelection: ModelSelection;
+  projectId?: ProjectId | null | undefined;
+}
+
+export interface WingmanLookGenerationResult {
+  verdict: WingmanVerdict;
+  /** For the user: what the agent is doing. */
+  summary: string;
+  /** For the agent. Empty while it is on track. */
+  message: string;
+}
+
 export interface ProviderTextGeneration {
+  readonly generateWingmanLook: (
+    input: WingmanLookGenerationInput,
+  ) => Effect.Effect<WingmanLookGenerationResult, TextGenerationError>;
+
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
   ) => Effect.Effect<TranscriptionPostProcessingResult, TextGenerationError>;

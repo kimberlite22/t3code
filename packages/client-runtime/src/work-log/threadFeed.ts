@@ -30,7 +30,9 @@ import {
   commandlessCommandLabel,
   workEntryCommandDescription,
   contextCompactionLabel,
-  isCommandCompletion,
+  isRoutineNotification,
+  isStoppedByWingman,
+  isWingmanOnTrack,
   liveThoughtLine,
   toolItemForDisplay,
   workEntryDisplayIndicatesToolFailure,
@@ -702,6 +704,7 @@ function itemIcon(item: OrchestrationV2TurnItem): ThreadFeedActivity["icon"] {
       case "command":
         return "command";
       case "monitor":
+      case "wingman":
         return "eye";
       case "background_task":
       case "system":
@@ -1395,7 +1398,7 @@ function groupAdjacentActivities(
       entry.activity.projectedItem.item.type === "handoff" ||
       (entry.activity.projectedItem.item.type === "notification" &&
         (entry.activity.attemptId !== activeAttemptId ||
-          !isCommandCompletion(entry.activity.projectedItem.item)));
+          !isRoutineNotification(entry.activity.projectedItem.item)));
     if (
       isStandaloneActivity ||
       entry.activity.prominent ||
@@ -1899,11 +1902,12 @@ function deriveThreadFeedRunFolds(
       return total === null || spanMs === null ? null : total + spanMs;
     }, 0);
     const duration = elapsedMs === null ? null : formatDuration(elapsedMs, resolve);
-    const interrupted =
-      stopped ||
-      (latestRunMatches &&
-        (latestRun.status === "interrupted" || latestRun.status === "cancelled"));
-    const label = interrupted
+    const stoppedByUser =
+      !hasItem(isStoppedByWingman) &&
+      (stopped ||
+        (latestRunMatches &&
+          (latestRun.status === "interrupted" || latestRun.status === "cancelled")));
+    const label = stoppedByUser
       ? duration
         ? resolve(msg`You stopped after ${{ duration }}`)
         : resolve(msg("You stopped this response"))
@@ -2067,7 +2071,9 @@ function staysOutOfFold(entry: ThreadFeedEntry): boolean {
         (activity) =>
           activity.prominent ||
           activity.workEntry.questionAnswer !== undefined ||
-          (activity.projectedItem.item.type === "notification" && entry.activities.length === 1) ||
+          (activity.projectedItem.item.type === "notification" &&
+            entry.activities.length === 1 &&
+            !isWingmanOnTrack(activity.projectedItem.item)) ||
           activity.projectedItem.item.type === "handoff" ||
           // A child still working outlives its settled launching run;
           // its group stays visible while any member is live.
@@ -2147,7 +2153,7 @@ function zenKeepsActivity(activity: ThreadFeedActivity): boolean {
     activity.workEntry.questionAnswer !== undefined ||
     item.type === "compaction" ||
     item.type === "handoff" ||
-    item.type === "notification" ||
+    (item.type === "notification" && !isWingmanOnTrack(item)) ||
     (item.type === "error" && item.status !== "completed")
   );
 }
@@ -2234,7 +2240,7 @@ function startsResponse(feed: ReadonlyArray<ThreadFeedEntry>, index: number): bo
     const item = activity.projectedItem.item;
     if (item.type !== "notification") return false;
     // A report delivered during a turn doesn't start a new response. A wake after the answer does.
-    if (!isCommandCompletion(item)) return true;
+    if (!isRoutineNotification(item)) return true;
     if (activityIndex > 0) return false;
     const previous = feed[index - 1];
     return !previous || feedEntryRunId(previous) !== entry.runId;

@@ -26,6 +26,7 @@ const kotlinFile = NodePath.join(
 // SF Symbol name → Pierre v2 icon. Names Pierre has no glyph for come from pierre-custom.
 const SYMBOLS: Record<string, string> = {
   "1.magnifyingglass": "IconMagnifyingGlassReset",
+  airplane: "IconPlane",
   alarm: "IconAlarm",
   "alarm.fill": "IconAlarm:fill",
   archivebox: "IconArchive",
@@ -78,6 +79,7 @@ const SYMBOLS: Record<string, string> = {
   car: "IconCar",
   "chart.bar": "IconBarChart",
   "chart.bar.xaxis": "IconBarChart",
+  checklist: "IconListCheck",
   checkmark: "IconCheck",
   "checkmark.circle": "IconCircleCheck",
   "checkmark.circle.fill": "IconCircleCheck:fill",

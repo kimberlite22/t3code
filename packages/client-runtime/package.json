@@ -84,6 +84,18 @@
       "types": "./src/agentReviewRows.ts",
       "default": "./src/agentReviewRows.ts"
     },
+    "./setting-rows": {
+      "types": "./src/settingRows.ts",
+      "default": "./src/settingRows.ts"
+    },
+    "./thread-checkers": {
+      "types": "./src/threadCheckers.ts",
+      "default": "./src/threadCheckers.ts"
+    },
+    "./wingman": {
+      "types": "./src/wingman.ts",
+      "default": "./src/wingman.ts"
+    },
     "./contract-labels": {
       "types": "./src/contractLabels.ts",
       "default": "./src/contractLabels.ts"

@@ -1,7 +1,6 @@
-import {
-  agentReviewSettingsDiffer,
-  mergeSettingsPatches,
-} from "@t3tools/client-runtime/agent-review";
+import { mergeSettingsPatches, settingsDiffer } from "@t3tools/client-runtime/agent-review";
+import { agentReviewRows } from "@t3tools/client-runtime/agent-review-rows";
+import { wingmanRows } from "@t3tools/client-runtime/wingman";
 import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react-native";
 import { useNavigation } from "@react-navigation/native";
 import { SettingsRow } from "./components/SettingsRow";
@@ -33,7 +32,7 @@ import {
 } from "../threads/thread-settings-options";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
-import { AgentReviewSection } from "./components/AgentReviewSection";
+import { SettingRowsSection } from "./components/SettingRowsSection";
 import { BranchNamingSettings } from "./components/BranchNamingSettings";
 import { DatabaseStorageNotice } from "./components/DatabaseStorageNotice";
 import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoiceRow";
@@ -78,6 +77,7 @@ const PAGE_PROJECT_KEYS: Record<SettingsPage, readonly ProjectScopedServerSettin
     "defaultRuntimeMode",
     "responseStreamingMode",
     "enableAgentBrowserAccess",
+    "wingman",
     "agentReview",
     "sidebarAutoSettleOnMerge",
     "sidebarAutoSettleAfterDays",
@@ -430,19 +430,42 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                 </SettingsSection>
                 {displayTargets.every(
                   ({ environment }) =>
-                    environment.serverConfig.environment.capabilities.agentReview === true,
+                    environment.serverConfig.environment.capabilities.wingman === true,
                 ) ? (
-                  <AgentReviewSection
-                    review={reference.settings.agentReview}
+                  <SettingRowsSection
+                    title={gt`Wingman`}
                     environmentId={reference.environment.environmentId}
                     projectId={reference.projectId}
+                    rows={(context) =>
+                      wingmanRows({ wingman: reference.settings.wingman, ...context })
+                    }
+                    disabled={disabledFor("wingman")}
+                    footer={managed("wingman")}
+                    trailing={
+                      pendingWrites === 0 &&
+                      settingsDiffer(displayTargets.map(({ settings }) => settings.wingman)) ? (
+                        <MixedValuesLabel projectSelected={projectSelected} />
+                      ) : null
+                    }
+                    onChange={(wingman) => write({ wingman })}
+                  />
+                ) : null}
+                {displayTargets.every(
+                  ({ environment }) =>
+                    environment.serverConfig.environment.capabilities.agentReview === true,
+                ) ? (
+                  <SettingRowsSection
+                    title={gt`Reviews`}
+                    environmentId={reference.environment.environmentId}
+                    projectId={reference.projectId}
+                    rows={(context) =>
+                      agentReviewRows({ review: reference.settings.agentReview, ...context })
+                    }
                     disabled={disabledFor("agentReview")}
                     footer={managed("agentReview")}
                     trailing={
                       pendingWrites === 0 &&
-                      agentReviewSettingsDiffer(
-                        displayTargets.map(({ settings }) => settings.agentReview),
-                      ) ? (
+                      settingsDiffer(displayTargets.map(({ settings }) => settings.agentReview)) ? (
                         <MixedValuesLabel projectSelected={projectSelected} />
                       ) : null
                     }

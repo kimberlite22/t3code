@@ -21,6 +21,7 @@ import type { MigrationError } from "effect/sql/Migrator";
 import type { SqlError } from "effect/sql/SqlError";
 
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
@@ -45,11 +46,13 @@ import {
   ThreadWorktreeRestore,
 } from "../src/workspace/restoreMissingWorktree.ts";
 import * as AgentReviewService from "../src/orchestration-v2/AgentReviewService.ts";
+import * as WingmanService from "../src/orchestration-v2/WingmanService.ts";
 import * as EffectOutbox from "../src/orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../src/orchestration-v2/EffectWorker.ts";
 import type * as EventSink from "../src/orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../src/orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
+import * as ProjectStore from "../src/orchestration-v2/ProjectStore.ts";
 import type * as ProviderAdapterRegistry from "../src/orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "../src/orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import type * as ProviderSessionManager from "../src/orchestration-v2/ProviderSessionManager.ts";
@@ -415,8 +418,10 @@ export function layerWithRegistry<Error>(
           ),
         ).pipe(Layer.provide(layerThreadWorktreeRestore)),
   );
-  const layerReplayRuntime = AgentReviewService.layer.pipe(
-    Layer.provide(ProviderRegistry.layerEmpty),
+  const layerReplayRuntime = Layer.merge(AgentReviewService.layer, WingmanService.layer).pipe(
+    Layer.provide(
+      Layer.mergeAll(ProviderRegistry.layerEmpty, ProjectStore.layer, IdAllocator.layer),
+    ),
     Layer.provideMerge(
       Layer.mergeAll(
         RuntimeLayer.layerCore,

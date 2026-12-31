@@ -1,15 +1,11 @@
 import {
-  type AgentReviewPrompt,
-  agentReviewRows,
-  isAgentReviewPrompt,
-} from "@t3tools/client-runtime/agent-review-rows";
+  isSettingPrompt,
+  type SettingPrompt,
+  type SettingRow,
+  type SettingRowsContext,
+} from "@t3tools/client-runtime/setting-rows";
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  AgentReviewSettings,
-  AgentReviewSettingsPatch,
-  EnvironmentId,
-  ProjectId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import { msg } from "gt-i18n";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -125,24 +121,25 @@ function ParagraphsRow(props: {
   );
 }
 
-export function AgentReviewSection(props: {
+/** A group of settings drawn from rows that every phone app shares. */
+export function SettingRowsSection<Patch extends object>(props: {
   readonly title: string;
-  readonly review: AgentReviewSettings;
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId | null;
+  readonly rows: (context: SettingRowsContext) => ReadonlyArray<SettingRow<Patch>>;
   readonly disabled: boolean;
   readonly footer?: string | undefined;
-  readonly onChange: (patch: AgentReviewSettingsPatch) => void;
+  readonly onChange: (patch: Patch) => void;
 }) {
   const m = useMessages();
   const config = useAtomValue(serverEnvironment.configValueAtom(props.environmentId));
-  const rows = agentReviewRows({
-    review: props.review,
+  const rows = props.rows({
     models: buildModelOptions(config, null, props.projectId),
+    providers: config?.providers ?? [],
     agentModel: config?.settings.defaultModelSelection ?? null,
     resolve: m,
   });
-  const ask = async (prompt: AgentReviewPrompt) => {
+  const ask = async (prompt: SettingPrompt<Patch>) => {
     const text = await askText({
       title: prompt.title,
       ...(prompt.placeholder === undefined ? {} : { placeholder: prompt.placeholder }),
@@ -214,7 +211,7 @@ export function AgentReviewSection(props: {
               onSelect={(selected) => {
                 const result = row.options.find(({ id }) => id === selected)?.run();
                 if (result === undefined) return;
-                if (isAgentReviewPrompt(result)) void ask(result);
+                if (isSettingPrompt(result)) void ask(result);
                 else props.onChange(result);
               }}
             />

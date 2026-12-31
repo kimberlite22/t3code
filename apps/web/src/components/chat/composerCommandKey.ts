@@ -1,3 +1,4 @@
+import { isCheckerCommand } from "@t3tools/shared/composerTrigger";
 import type { ChatComposerProps } from "./ChatComposer";
 import { type ComposerCommandItem } from "./ComposerCommandMenu";
 import {
@@ -295,13 +296,13 @@ export function composerCommandKeyHandler(input: {
         nudgeComposerMenuHighlight(key);
         return true;
       }
-      // Typed out in full, `/autoreview` needs nothing more, so one Enter sends it.
+      // Typed out in full, a checker command needs nothing more, so one Enter sends it.
       const sendsCommand =
         key === "Enter" &&
         submissionIntent !== null &&
         selectedItem?.type === "slash-command" &&
-        selectedItem.command === "autoreview" &&
-        promptRef.current.trim().toLowerCase() === "/autoreview";
+        isCheckerCommand(selectedItem.command) &&
+        promptRef.current.trim().toLowerCase() === `/${selectedItem.command}`;
       if ((key === "Enter" || key === "Tab") && selectedItem && !sendsCommand) {
         onSelectComposerItem(selectedItem);
         return true;

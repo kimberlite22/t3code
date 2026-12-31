@@ -400,9 +400,13 @@ import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
 import { resolveScrollToEndClearance } from "./composerFooterLayout";
 import { ChatHeader } from "./chat/ChatHeader";
 import { useSideChat } from "./chat/useSideChat";
-import { useAutoReview } from "../hooks/useAutoReview";
+import { useSetUpChecker } from "../hooks/useThreadCheckers";
 import { unsavedModelPick } from "./chat/useApplyThreadModelPick";
-import { agentReviewThreadChoice, autoReviewSetup } from "@t3tools/client-runtime/agent-review";
+import {
+  checkerSetupFor,
+  environmentCheckers,
+  threadCheckers,
+} from "@t3tools/client-runtime/thread-checkers";
 import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { useOpenSurfaceInMainView } from "../hooks/useOpenSurfaceInMainView";
 import { useRemoteOpenState } from "~/remoteOpen";
@@ -3672,12 +3676,14 @@ export default function ChatView(props: ChatViewProps) {
     else openThreadSurfaceInMainView(surface);
   };
   const sendSideChatStable = useStableCallback(sideChat.open);
-  const autoReview = useAutoReview();
-  const autoReviewAvailable =
-    isServerThread &&
-    serverThreadShell !== null &&
-    serverConfig?.environment.capabilities.agentReview === true &&
-    agentReviewThreadChoice(serverThreadShell) !== undefined;
+  const setUpChecker = useSetUpChecker();
+  const checkers =
+    isServerThread && serverThreadShell !== null
+      ? threadCheckers(
+          serverThreadShell,
+          environmentCheckers(serverConfig?.environment.capabilities),
+        )
+      : environmentCheckers(undefined);
   const { onConfirmRevertStable, onForkFromRunStable, onRevertTimelineTurnStable } =
     useTimelineRewind({
       environmentId,
@@ -3854,14 +3860,13 @@ export default function ChatView(props: ChatViewProps) {
     acknowledgeActiveThreadWoke,
     onSideChat: sideChat.available ? sendSideChatStable : undefined,
     sideChatDisabledReason,
-    onAutoReview: autoReviewAvailable
-      ? (command) =>
-          autoReview(
-            routeThreadRef,
-            autoReviewSetup(command, serverThreadShell.agentReview),
-            unsavedModelPick(routeThreadRef),
-          )
-      : undefined,
+    checkers,
+    onSetUpChecker: (command) =>
+      setUpChecker(
+        routeThreadRef,
+        checkerSetupFor(command, serverThreadShell ?? undefined),
+        unsavedModelPick(routeThreadRef),
+      ),
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
@@ -4855,7 +4860,7 @@ export default function ChatView(props: ChatViewProps) {
                                     onToggleKeepFullHistory={toggleKeepFullHistoryStable}
                                     sideChatAvailable={sideChat.available}
                                     sideChatDisabledReason={sideChatDisabledReason}
-                                    autoReviewAvailable={autoReviewAvailable}
+                                    checkers={checkers}
                                     onForkLatest={onForkLatest}
                                     onFreshSession={
                                       freshSessionCommandAvailable

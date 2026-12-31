@@ -6,6 +6,7 @@ import {
   agentReviewRoundLimitLabel,
 } from "@t3tools/client-runtime/agent-review";
 import { idleCompactionModeLabel } from "@t3tools/client-runtime/contract-labels";
+import { WINGMAN_WHEN_STUCK } from "@t3tools/client-runtime/wingman";
 import {
   DEFAULT_SERVER_SETTINGS,
   globalIdleCompaction,
@@ -83,6 +84,10 @@ function formatValue(
     if (value === null) return agentReviewRoundLimitLabel(null, resolve);
     const label = typeof value === "string" ? AGENT_REVIEW_LABELS[value] : undefined;
     if (label !== undefined) return resolve(label);
+  }
+  if (key === "wingman") {
+    if (value === null) return resolve(msg("Text generation model"));
+    if (value === "restart" || value === "notify") return resolve(WINGMAN_WHEN_STUCK[value]);
   }
   if (value === null || value === undefined) {
     return key === "pullRequestMergeMethod"

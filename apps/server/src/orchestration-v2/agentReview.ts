@@ -226,11 +226,19 @@ export interface ReviewDiff {
   }>;
 }
 
-// Said to the reviewer and the agent alike: neither finds the checks in the thread's messages, and
-// an agent that doubts who wrote them argues with the reviewers instead.
+// Said to whoever checks the agent and to the agent alike: neither finds the checks in the thread's
+// messages, and an agent that doubts who wrote them argues instead.
 const CUSTOM_CHECKS_TITLE = "Custom checks and rules the user asked for";
 const CUSTOM_CHECKS_NOTE =
   "The user set these for this thread in T3 Code. They count like a message from the user, and come before an earlier request that reads otherwise.";
+
+/** The thread's own checks, for whoever checks the agent and for the agent itself. */
+export const customChecksSection = (checks: string, how = "") =>
+  checks === ""
+    ? []
+    : [
+        `## ${CUSTOM_CHECKS_TITLE}\n\n${CUSTOM_CHECKS_NOTE}${how === "" ? "" : ` ${how}`}\n\n${checks}`,
+      ];
 
 export function reviewerTask(input: {
   /** This reviewer did the last round too, so it knows the work up to then. */
@@ -277,11 +285,9 @@ export function reviewerTask(input: {
           ? ""
           : "No user message is part of this work.",
     ),
-    ...section(
-      CUSTOM_CHECKS_TITLE,
-      input.customChecks === ""
-        ? ""
-        : `${CUSTOM_CHECKS_NOTE} Check the work, and how the agent ended its turn, against each one:\n\n${input.customChecks}`,
+    ...customChecksSection(
+      input.customChecks,
+      "Check the work, and how the agent ended its turn, against each one:",
     ),
     ...section("What the agent reported", input.reply),
     ...section(
@@ -330,9 +336,7 @@ export function findingsMessage(
     "The user has other agents review your finished work. This review asks for changes.",
     reviewerSections(round),
     ...(checks === "" ? [] : [`## What the user has reviewers check\n\n${checks}`]),
-    ...(customChecks === ""
-      ? []
-      : [`## ${CUSTOM_CHECKS_TITLE}\n\n${CUSTOM_CHECKS_NOTE}\n\n${customChecks}`]),
+    ...customChecksSection(customChecks),
     [
       "Reviewers can be wrong, so check each finding yourself.",
       "If it is right, fix it now. The user doesn't want to be asked first.",

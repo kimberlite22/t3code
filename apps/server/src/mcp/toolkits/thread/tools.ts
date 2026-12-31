@@ -1,5 +1,6 @@
 import {
   AgentReviewStartResult,
+  WingmanLookResult,
   OrchestratorMcpEnvironmentTarget,
   ScheduledTaskId,
   ScheduledTask,
@@ -31,6 +32,7 @@ import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as AgentReviewService from "../../../orchestration-v2/AgentReviewService.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
+import * as WingmanService from "../../../orchestration-v2/WingmanService.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -38,7 +40,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
   description:
-    "Pin, snooze, settle, archive, or mark a thread unread, or start a review. Omit `threadId` for this thread, `snoozedUntil` to never wake. Settling or reviewing this thread applies at turn end. A failed turn or queued message leaves it active.",
+    "Pin, snooze, settle, archive, or mark a thread unread, start a review, start a wingman check. Omit `threadId` for this thread, `snoozedUntil` to never wake. Settling or reviewing this thread applies at turn end. A failed turn or queued message leaves it active.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -53,6 +55,7 @@ const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
       "unarchive",
       "mark_unread",
       "review",
+      "wingman",
     ]),
     snoozedUntil: Schema.optional(IsoDateTime),
   }),
@@ -60,6 +63,7 @@ const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
     OrchestrationV2DispatchCommandResult,
     Schema.Struct({ settlesWhenTurnEnds: Schema.Literal(true) }),
     AgentReviewStartResult,
+    WingmanLookResult,
   ]),
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
@@ -68,6 +72,7 @@ const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
     ThreadManagementService.ThreadManagementService,
     SecureRandom.SecureRandom,
     AgentReviewService.AgentReviewService,
+    WingmanService.WingmanService,
   ],
 })
   .annotate(Tool.Title, "Organize a thread")
