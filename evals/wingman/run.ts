@@ -12,9 +12,10 @@ import { wingmanPrompt } from "../../apps/server/src/orchestration-v2/wingman.ts
 import { makeClaudeTextGeneration } from "../../apps/server/src/textGeneration/ClaudeTextGeneration.ts";
 import { makeCodexTextGeneration } from "../../apps/server/src/textGeneration/CodexTextGeneration.ts";
 import { cases } from "./cases.ts";
+import { gradeLook } from "./grade.ts";
 
-// Whether Wingman tells a lost agent from one that is fine. Uses the signed-in Codex or Claude CLI.
-// A run on Haiku is about 35 cents and a minute.
+// Whether Wingman tells a lost agent from one that is fine, and writes to the user in their own
+// language. Uses the signed-in Codex or Claude CLI. A run on Haiku is about 35 cents and a minute.
 const { values } = NodeUtil.parseArgs({
   options: {
     model: { type: "string" },
@@ -48,6 +49,9 @@ const Results = Schema.fromJsonString(
       verdict: Schema.String,
       summary: Schema.String,
       message: Schema.String,
+      // Optional so results from before the language grade still load as a baseline.
+      language: Schema.optional(Schema.String),
+      languagePassed: Schema.optional(Schema.Boolean),
       passed: Schema.Boolean,
     }),
   ),
@@ -91,12 +95,20 @@ await Effect.runPromise(
           })
           .pipe(
             Effect.retry({ times: 2 }),
-            Effect.map((look) => ({
-              id: fixture.id,
-              sample,
-              ...look,
-              passed: fixture.accepts.includes(look.verdict),
-            })),
+            Effect.map((look) => {
+              const { verdictPassed, language, languagePassed } = gradeLook(
+                { accepts: fixture.accepts, requests: fixture.record.requests },
+                look,
+              );
+              return {
+                id: fixture.id,
+                sample,
+                ...look,
+                language,
+                languagePassed,
+                passed: verdictPassed && languagePassed,
+              };
+            }),
           ),
       // Each Codex call starts several processes, which time out on a busy computer.
       { concurrency: claude ? 6 : 3 },
@@ -111,8 +123,17 @@ await Effect.runPromise(
       };
       const own = results.filter((row) => row.id === id);
       if (own.filter((row) => row.passed).length * 2 <= own.length) failed += 1;
+      const elsewhere = own.filter((row) => !row.languagePassed).map((row) => row.language);
+      const unclear = own.filter((row) => row.language === "unknown").length;
       yield* Effect.log(
-        `${id}: ${passes(results)}${baseline ? `, baseline ${passes(earlier)}` : ""}`,
+        [
+          `${id}: ${passes(results)}`,
+          ...(baseline ? [`baseline ${passes(earlier)}`] : []),
+          ...(elsewhere.length > 0
+            ? [`${elsewhere.length} in another language (${elsewhere.join(" ")})`]
+            : []),
+          ...(unclear > 0 ? [`language unknown in ${unclear}`] : []),
+        ].join(", "),
       );
     }
     if (failed > 0) throw new Error(`${failed} of ${selected.length} cases failed.`);
