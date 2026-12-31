@@ -1133,6 +1133,7 @@ it.effect("list --worktree queries owning threads and prints links in JSON and t
     const path = yield* Path.Path;
     const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-worktree-" });
     const wtDir = path.join(baseDir, "wt", "feature");
+    const wtDirOther = path.join(baseDir, "wt", "feature-2");
     yield* persistServerRuntimeState({
       path: path.join(baseDir, "userdata", "server-runtime.json"),
       state: yield* makePersistedServerRuntimeState({
@@ -1140,7 +1141,7 @@ it.effect("list --worktree queries owning threads and prints links in JSON and t
         port: 3_773,
       }),
     });
-    const seen: Array<{ worktreePath: string; includeArchived: boolean }> = [];
+    const seen: Array<{ worktreePaths: ReadonlyArray<string>; includeArchived: boolean }> = [];
     const matchedThread = {
       threadId: ThreadId.make("thread-wt-1"),
       projectId: ProjectId.make("project-1"),
@@ -1156,7 +1157,7 @@ it.effect("list --worktree queries owning threads and prints links in JSON and t
       updatedAt: "2026-01-02T00:00:00.000Z",
     };
     const provideLookup = Effect.provideService(WorktreeThreadsLookup, (input) => {
-      seen.push({ worktreePath: input.worktreePath, includeArchived: input.includeArchived });
+      seen.push({ worktreePaths: input.worktreePaths, includeArchived: input.includeArchived });
       return Effect.succeed({
         environmentId: EnvironmentId.make("env-1"),
         threads: [matchedThread],
@@ -1167,13 +1168,22 @@ it.effect("list --worktree queries owning threads and prints links in JSON and t
       "list",
       "--worktree",
       wtDir,
+      "--worktree",
+      wtDirOther,
+      "--worktree",
+      path.join(wtDir, "."),
       "--include-archived",
       "--json",
       "--base-dir",
       baseDir,
     ]).pipe(provideLookup);
 
-    assert.deepStrictEqual(seen, [{ worktreePath: path.resolve(wtDir), includeArchived: true }]);
+    assert.deepStrictEqual(seen, [
+      {
+        worktreePaths: [path.resolve(wtDir), path.resolve(wtDirOther)],
+        includeArchived: true,
+      },
+    ]);
     const listed = JSON.parse(String((yield* TestConsole.logLines).at(-1)));
     assert.deepStrictEqual(listed, [matchedThread]);
 

@@ -1933,6 +1933,31 @@ const worktreeArchivedThread = Schema.decodeSync(OrchestrationV2AppThread)({
   deletedAt: null,
 });
 
+const worktreeSecondLookupPath = "C:\\worktrees\\repo\\feature-2";
+const worktreeSecondThread = Schema.decodeSync(OrchestrationV2AppThread)({
+  id: "wt-second",
+  projectId: "source-project",
+  title: "Second worktree run",
+  providerInstanceId: "codex",
+  modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+  runtimeMode: "full-access",
+  interactionMode: "default",
+  branch: "t3/second",
+  worktreePath: worktreeSecondLookupPath,
+  activeProviderThreadId: null,
+  lineage: { rootThreadId: "wt-second", parentThreadId: null, relationshipToParent: null },
+  forkedFrom: null,
+  createdBy: "user",
+  creationSource: "web",
+  createdAt: now,
+  updatedAt: DateTime.add(now, { minutes: 3 }),
+  archivedAt: null,
+  settledOverride: null,
+  settledAt: null,
+  lastVisitedAt: null,
+  deletedAt: null,
+});
+
 it.effect("looks up owning active and archived threads for a worktree path", () =>
   Effect.gen(function* () {
     const { eventSink, handler } = yield* serveOrchestrationHttp(() => true);
@@ -1952,17 +1977,26 @@ it.effect("looks up owning active and archived threads for a worktree path", () 
           occurredAt: now,
           payload: worktreeArchivedThread,
         },
+        {
+          id: EventId.make("create-wt-second"),
+          type: "thread.created",
+          threadId: worktreeSecondThread.id,
+          occurredAt: now,
+          payload: worktreeSecondThread,
+        },
       ],
     });
 
-    const query = (pathValue: string, includeArchived = false) =>
-      Effect.promise(() =>
-        handler(
-          new Request(
-            `http://localhost/api/orchestration/worktree-threads?worktreePath=${encodeURIComponent(pathValue)}${includeArchived ? "&includeArchived=1" : ""}`,
-          ),
-        ),
+    const query = (pathValues: string | ReadonlyArray<string>, includeArchived = false) => {
+      const params = new URLSearchParams();
+      for (const value of typeof pathValues === "string" ? [pathValues] : pathValues) {
+        params.append("worktreePath", value);
+      }
+      if (includeArchived) params.set("includeArchived", "1");
+      return Effect.promise(() =>
+        handler(new Request(`http://localhost/api/orchestration/worktree-threads?${params}`)),
       ).pipe(Effect.flatMap((response) => Effect.promise(() => response.json())));
+    };
 
     const activeOnly = (yield* query("c:/worktrees/repo/feature-1/")) as {
       readonly environmentId: string;
@@ -1986,5 +2020,14 @@ it.effect("looks up owning active and archived threads for a worktree path", () 
       ["wt-subagent", false],
       ["wt-archived", true],
     ]);
+
+    const combined = (yield* query([
+      worktreeLookupPath,
+      worktreeSecondLookupPath,
+      "c:/worktrees/repo/feature-1/",
+    ])) as {
+      readonly threads: ReadonlyArray<{ readonly threadId: string }>;
+    };
+    expect(combined.threads.map((item) => item.threadId)).toEqual(["wt-second", "wt-subagent"]);
   }),
 );

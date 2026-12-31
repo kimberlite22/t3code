@@ -403,28 +403,46 @@ export const layer = HttpApiBuilder.group(
           yield* annotateEnvironmentRequest(args.endpoint.identifier);
           yield* requireEnvironmentScope(AuthOrchestrationReadScope);
           const includeArchived = args.query.includeArchived === "1";
-          const requestedPath = args.query.worktreePath;
-          const resolvedPath = Option.isSome(fileSystem)
-            ? yield* fileSystem.value
-                .realPath(requestedPath)
-                .pipe(Effect.orElseSucceed(() => requestedPath))
-            : requestedPath;
-          const candidates =
-            resolvedPath === requestedPath ? [requestedPath] : [requestedPath, resolvedPath];
-          const snapshots = yield* Effect.forEach(candidates, (worktreePath) =>
-            Effect.flatten(threadManagement.readShellSnapshot({ worktreePath })),
-          ).pipe(
-            traceLocalHandlerWork,
-            Effect.catch((cause) =>
-              failEnvironmentInternal("orchestration_snapshot_failed", cause),
+          const requestedPaths =
+            typeof args.query.worktreePath === "string"
+              ? [args.query.worktreePath]
+              : args.query.worktreePath;
+          const candidates = [
+            ...new Set(
+              (yield* Effect.forEach(requestedPaths, (requestedPath) =>
+                Option.isSome(fileSystem)
+                  ? fileSystem.value.realPath(requestedPath).pipe(
+                      Effect.orElseSucceed(() => requestedPath),
+                      Effect.map((resolvedPath) =>
+                        resolvedPath === requestedPath
+                          ? [requestedPath]
+                          : [requestedPath, resolvedPath],
+                      ),
+                    )
+                  : Effect.succeed([requestedPath]),
+              )).flat(),
             ),
-          );
+          ];
+          const [onlyCandidate] = candidates;
+          const snapshot =
+            candidates.length === 0
+              ? { threads: [], archivedThreads: [] }
+              : yield* Effect.flatten(
+                  threadManagement.readShellSnapshot(
+                    candidates.length === 1 && onlyCandidate !== undefined
+                      ? { worktreePath: onlyCandidate }
+                      : { worktreePaths: candidates },
+                  ),
+                ).pipe(
+                  traceLocalHandlerWork,
+                  Effect.catch((cause) =>
+                    failEnvironmentInternal("orchestration_snapshot_failed", cause),
+                  ),
+                );
           const byId = new Map<OrchestrationV2ThreadShell["id"], OrchestrationV2ThreadShell>();
-          for (const snapshot of snapshots) {
-            for (const thread of snapshot.threads) byId.set(thread.id, thread);
-            if (includeArchived) {
-              for (const thread of snapshot.archivedThreads) byId.set(thread.id, thread);
-            }
+          for (const thread of snapshot.threads) byId.set(thread.id, thread);
+          if (includeArchived) {
+            for (const thread of snapshot.archivedThreads) byId.set(thread.id, thread);
           }
           const environmentId = yield* environment.getEnvironmentId;
           // Agents run `t3 thread list`, so it leaves out what the user hides from them.
