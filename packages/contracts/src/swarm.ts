@@ -194,7 +194,7 @@ export const SwarmManage = Schema.Struct({
   removeSharedWorktrees: Schema.optional(
     Schema.Boolean.annotate({
       description:
-        "With force: true, also remove worktrees still used by other unsettled threads or other swarms' peers. Deletes their folder, including ignored files. Default false.",
+        "With force: true, also remove worktrees still used by other unsettled threads or other swarms' peers. Deletes their folder, including ignored files. Those threads are not stopped and lose any uncommitted work. Default false.",
     }),
   ),
 });
