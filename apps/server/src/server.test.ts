@@ -14,6 +14,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
 import { HttpClient, HttpClientRequest, HttpClientResponse, HttpServer } from "effect/http";
 import { RpcClient, RpcSerialization } from "effect/rpc";
 import { Socket } from "effect/socket";
@@ -32,7 +33,7 @@ import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 const watchFallback = <S>(service: Context.Reference<S>) => ({
   name: service.key,
   spy: vi.spyOn(service, "defaultValue"),
-  resolve: () => Context.getReferenceUnsafe(Context.empty(), service),
+  resolve: () => Context.get(Context.empty(), service),
 });
 
 it.live("the server's production wiring starts and serves a WebSocket client", () =>
@@ -105,7 +106,7 @@ it.live("the server's production wiring starts and serves a WebSocket client", (
       RpcClient.layerProtocolSocket().pipe(
         Layer.provide(
           Socket.layerWebSocket(
-            `ws://${origin}/ws?orchestrationProtocol=${ORCHESTRATION_PROTOCOL_VERSION}&wsTicket=${encodeURIComponent(ticket)}`,
+            `ws://${origin}/ws?orchestrationProtocol=${ORCHESTRATION_PROTOCOL_VERSION}&wsTicket=${encodeURIComponent(Redacted.value(ticket))}`,
           ),
         ),
         Layer.provide(RpcSerialization.layerJson),
