@@ -45,7 +45,27 @@ const MAX_CONSOLE_MESSAGES = 20;
 const MAX_CONSOLE_TEXT_CHARS = 500;
 const VIEWPORT_HEIGHT = 800;
 const MAX_CAPTURE_HEIGHT = 4_000;
-const CAPTURE_TIMEOUT = "20 seconds";
+const BROWSER_LAUNCH_TIMEOUT = "20 seconds";
+const PAGE_LOAD_TIMEOUT = "60 seconds";
+const PAGE_SETTLE_TIMEOUT = "20 seconds";
+const SCREENSHOT_TIMEOUT = "20 seconds";
+
+const withPhaseTimeout = <A, E, R>(
+  phase: string,
+  duration: `${number} seconds`,
+  effect: Effect.Effect<A, E, R>,
+) =>
+  effect.pipe(
+    Effect.timeoutOrElse({
+      duration,
+      orElse: () =>
+        Effect.fail(
+          new HtmlRenderBrowserError({
+            reason: `${phase} timed out after ${duration}`,
+          }),
+        ),
+    }),
+  );
 // Chrome blocks file access; images arrive inlined. Browser-only .localhost permits secure contexts and HTTP resources.
 // publicProxy blocks local networks; pinning the main frame and forbidding popups keeps captures on the page.
 const PAGE_ORIGIN = "http://t3-page.localhost";
@@ -484,7 +504,7 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
       sessionId,
     );
 
-    const load = Effect.fnUntraced(function* (body: Uint8Array, urlFragment: string) {
+    const loadDocument = Effect.fnUntraced(function* (body: Uint8Array, urlFragment: string) {
       const loaded = yield* Deferred.make<void, BrowserFailure>();
       events.body = body;
       events.loaded = loaded;
@@ -498,6 +518,9 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
         return yield* new HtmlRenderBrowserError({ reason: "the page could not be opened" });
       }
       yield* Deferred.await(loaded);
+    });
+
+    const settleAndMeasure = Effect.fnUntraced(function* () {
       yield* send(
         "Runtime.evaluate",
         { expression: SETTLE_EXPRESSION, awaitPromise: true },
@@ -512,6 +535,9 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
       );
       return Math.max(0, Math.ceil(measured.result.value));
     });
+
+    const load = (body: Uint8Array, urlFragment: string) =>
+      loadDocument(body, urlFragment).pipe(Effect.andThen(settleAndMeasure()));
 
     const screenshot = (height: number) =>
       send(
@@ -541,7 +567,7 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
       Effect.ignore,
     );
 
-    return { load, screenshot, consoleMessages, close };
+    return { load, loadDocument, settleAndMeasure, screenshot, consoleMessages, close };
   });
 
   // Each capture opens one page per browser, so this note belongs to that page alone.
@@ -569,6 +595,49 @@ const scratchDirectory = Effect.gen(function* () {
   );
 });
 
+interface CapturePage {
+  readonly loadDocument: (
+    body: Uint8Array,
+    urlFragment: string,
+  ) => Effect.Effect<void, BrowserFailure>;
+  readonly settleAndMeasure: () => Effect.Effect<number, BrowserFailure>;
+  readonly screenshot: (height: number) => Effect.Effect<string, BrowserFailure>;
+  readonly consoleMessages: () => ReadonlyArray<ConsoleMessage>;
+  readonly fakeIpNote: () => ReadonlyArray<ConsoleMessage>;
+}
+
+/** Exported for tests to exercise each timeout phase without launching Chrome. */
+export const runHtmlCapture = Effect.fnUntraced(function* <R>(input: {
+  readonly html: string;
+  readonly urlFragment: string;
+  readonly open: Effect.Effect<CapturePage, BrowserFailure, R>;
+}) {
+  const page = yield* withPhaseTimeout("launching the browser", BROWSER_LAUNCH_TIMEOUT, input.open);
+  const body = pageBody(input.html);
+  yield* withPhaseTimeout(
+    "loading the page",
+    PAGE_LOAD_TIMEOUT,
+    page.loadDocument(body, input.urlFragment),
+  );
+  const contentHeight = yield* withPhaseTimeout(
+    "waiting for fonts and layout",
+    PAGE_SETTLE_TIMEOUT,
+    page.settleAndMeasure(),
+  );
+  const capturedHeight = Math.max(1, Math.min(contentHeight, MAX_CAPTURE_HEIGHT));
+  const png = yield* withPhaseTimeout(
+    "capturing the screenshot",
+    SCREENSHOT_TIMEOUT,
+    page.screenshot(capturedHeight),
+  );
+  return {
+    png,
+    contentHeight,
+    capturedHeight,
+    consoleMessages: [...page.consoleMessages(), ...page.fakeIpNote()],
+  };
+});
+
 export const captureHtmlScreenshot = Effect.fn("headlessChrome.captureHtmlScreenshot")(
   function* (input: {
     readonly executable: string;
@@ -579,33 +648,22 @@ export const captureHtmlScreenshot = Effect.fn("headlessChrome.captureHtmlScreen
     readonly appearance: ThemeAppearance;
   }) {
     const path = yield* Path.Path;
-    const directory = yield* scratchDirectory;
-    const browser = yield* launchBrowser({
-      executable: input.executable,
-      noSandbox: input.noSandbox,
-      profileDirectory: path.join(directory, "profile"),
+    return yield* runHtmlCapture({
+      html: input.html,
+      urlFragment: input.urlFragment,
+      open: Effect.gen(function* () {
+        const directory = yield* scratchDirectory;
+        const browser = yield* launchBrowser({
+          executable: input.executable,
+          noSandbox: input.noSandbox,
+          profileDirectory: path.join(directory, "profile"),
+        });
+        const page = yield* browser.openPage(input.width, input.appearance);
+        return { ...page, fakeIpNote: browser.fakeIpNote };
+      }),
     });
-    const page = yield* browser.openPage(input.width, input.appearance);
-    const contentHeight = yield* page.load(pageBody(input.html), input.urlFragment);
-    const capturedHeight = Math.max(1, Math.min(contentHeight, MAX_CAPTURE_HEIGHT));
-    const png = yield* page.screenshot(capturedHeight);
-    return {
-      png,
-      contentHeight,
-      capturedHeight,
-      consoleMessages: [...page.consoleMessages(), ...browser.fakeIpNote()],
-    };
   },
   Effect.scoped,
-  Effect.timeoutOrElse({
-    duration: CAPTURE_TIMEOUT,
-    orElse: () =>
-      Effect.fail(
-        new HtmlRenderBrowserError({
-          reason: `the page did not finish loading within ${CAPTURE_TIMEOUT}`,
-        }),
-      ),
-  }),
 );
 
 /** Fresh load per width, since pages may lay out only at load. */

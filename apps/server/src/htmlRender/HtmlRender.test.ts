@@ -7,16 +7,19 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as Effect from "effect/Effect";
 import * as Base64 from "effect/encoding/Base64";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as TestClock from "effect/testing/TestClock";
 import * as NodeDgram from "node:dgram";
 import * as NodeHttp from "node:http";
 import * as NodeURL from "node:url";
 
 import { resolveAttachmentPathById } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as HeadlessChrome from "./headlessChrome.ts";
 import * as HtmlRender from "./HtmlRender.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
@@ -630,5 +633,94 @@ describe("HtmlRender", () => {
       const uncHtml = `<img src="file:///\\server/share/a.png">`;
       expect(yield* htmlRender.prepare(uncHtml, true)).toContain(uncHtml);
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("gives browser launch, page load, layout settle, and screenshot separate budgets", () =>
+    Effect.gen(function* () {
+      const fiber = yield* HeadlessChrome.runHtmlCapture({
+        html: "<!doctype html><p>Heavy page</p>",
+        urlFragment: "",
+        open: Effect.sleep("15 seconds").pipe(
+          Effect.as({
+            loadDocument: () => Effect.sleep("25 seconds"),
+            settleAndMeasure: () => Effect.sleep("15 seconds").pipe(Effect.as(640)),
+            screenshot: () => Effect.sleep("15 seconds").pipe(Effect.as("cG5n")),
+            consoleMessages: () => [],
+            fakeIpNote: () => [],
+          }),
+        ),
+      }).pipe(Effect.forkChild({ startImmediately: true }));
+
+      yield* TestClock.adjust("15 seconds");
+      yield* TestClock.adjust("25 seconds");
+      yield* TestClock.adjust("15 seconds");
+      yield* TestClock.adjust("15 seconds");
+
+      expect(yield* Fiber.join(fiber)).toEqual({
+        png: "cG5n",
+        contentHeight: 640,
+        capturedHeight: 640,
+        consoleMessages: [],
+      });
+    }),
+  );
+
+  it.effect("names the phase that timed out during HTML preview capture", () =>
+    Effect.gen(function* () {
+      const cases = [
+        {
+          phase: "launching the browser",
+          duration: "20 seconds",
+          open: Effect.never,
+        },
+        {
+          phase: "loading the page",
+          duration: "60 seconds",
+          open: Effect.succeed({
+            loadDocument: () => Effect.never,
+            settleAndMeasure: () => Effect.succeed(640),
+            screenshot: () => Effect.succeed("cG5n"),
+            consoleMessages: () => [],
+            fakeIpNote: () => [],
+          }),
+        },
+        {
+          phase: "waiting for fonts and layout",
+          duration: "20 seconds",
+          open: Effect.succeed({
+            loadDocument: () => Effect.void,
+            settleAndMeasure: () => Effect.never,
+            screenshot: () => Effect.succeed("cG5n"),
+            consoleMessages: () => [],
+            fakeIpNote: () => [],
+          }),
+        },
+        {
+          phase: "capturing the screenshot",
+          duration: "20 seconds",
+          open: Effect.succeed({
+            loadDocument: () => Effect.void,
+            settleAndMeasure: () => Effect.succeed(640),
+            screenshot: () => Effect.never,
+            consoleMessages: () => [],
+            fakeIpNote: () => [],
+          }),
+        },
+      ] as const;
+
+      for (const entry of cases) {
+        const fiber = yield* HeadlessChrome.runHtmlCapture({
+          html: "<!doctype html><p>Slow</p>",
+          urlFragment: "",
+          open: entry.open,
+        }).pipe(Effect.flip, Effect.forkChild({ startImmediately: true }));
+
+        yield* TestClock.adjust(entry.duration);
+
+        const error = yield* Fiber.join(fiber);
+        expect(error).toBeInstanceOf(HeadlessChrome.HtmlRenderBrowserError);
+        expect(error.reason).toBe(`${entry.phase} timed out after ${entry.duration}`);
+      }
+    }),
   );
 });
