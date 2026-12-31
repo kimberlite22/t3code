@@ -21,6 +21,11 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as SwarmLink from "../peer/SwarmLink.ts";
 import * as Support from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderTurnStartFixtures from "../../testkit/ProviderTurnStartFixtures.ts";
 import * as Providers from "../provider/testUtils/providerRegistryMock.ts";
@@ -1796,18 +1801,164 @@ it.live(
         );
         expect(refusedWithoutForce.message).toBe(refusedNested.message);
         expect(yield* fs.exists(localEnv)).toBe(true);
+        const refusedSettle = yield* Effect.flip(
+          service.manage("user", {
+            action: "settle",
+            swarmId,
+            force: true,
+            removeSharedWorktrees: false,
+          }),
+        );
+        expect(refusedSettle.message).toBe(refusedNested.message);
+        expect(yield* fs.exists(localEnv)).toBe(true);
+        const settled = yield* service.manage("user", {
+          action: "settle",
+          swarmId,
+          force: true,
+          removeSharedWorktrees: true,
+        });
+        expect(settled.swarm.status).toBe("settled");
+        expect(settled.notice).toContain(worktree);
+        expect(settled.notice).toContain(nestedPeer.threadId);
+        const board = yield* service.read(scope, { swarmId, afterSeq: 0 });
+        expect(board.messages.at(-1)?.text).toContain(worktree);
+        expect(board.messages.at(-1)?.text).toContain(nestedPeer.threadId);
+        expect(yield* fs.exists(worktree)).toBe(false);
         yield* threads.dispatch({
           type: "thread.delete",
           threadId: nestedPeer.threadId,
           commandId: CommandId.make("delete-nested-peer"),
         });
-        yield* fs.remove(localEnv);
-        expect((yield* service.manage("user", { action: "settle", swarmId })).swarm.status).toBe(
-          "settled",
-        );
-        expect(yield* fs.exists(worktree)).toBe(false);
       }).pipe(Effect.provide(services));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("forwards removeSharedWorktrees and removed worktree details through SwarmLink", () =>
+  Effect.gen(function* () {
+    const ownerEnv = EnvironmentId.make("env-owner");
+    const remoteEnv = EnvironmentId.make("env-remote");
+    const sharedThreadId = ThreadId.make("thread-shared-blocker");
+    const remoteWorktree = "/tmp/shared-remote-wt";
+    const remoteBranch = branchName("sw-1", "dev");
+    const received: Array<{ force: boolean; removeSharedWorktrees: boolean }> = [];
+    const seenBodies: Array<Record<string, unknown>> = [];
+    const swarm = {
+      swarmId: "sw-1",
+      projectId: ProjectId.make("proj-1"),
+      coordinatorThreadId: ThreadId.make("coord-1"),
+      title: "Linked",
+      baseBranch: "main",
+      baseCommit: "a".repeat(40),
+      status: "active" as const,
+      createdAt: "2026-12-30T00:00:00.000Z",
+      settledAt: null,
+      stallTimeoutSeconds: 600,
+    };
+    const peer = {
+      swarmId: "sw-1",
+      name: "dev",
+      threadId: ThreadId.make("peer-1"),
+      brief: "Work",
+      spawnedBy: "coordinator",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      model: "model",
+      options: [],
+      environmentId: remoteEnv,
+      workspaceMode: "worktree" as const,
+      worktreePath: remoteWorktree,
+      branch: remoteBranch,
+      state: "waiting" as const,
+      lastError: null,
+      lastReadSeq: 0,
+      joinedAt: "2026-12-30T00:00:00.000Z",
+      killedAt: null,
+      tokens: { input: 0, output: 0, total: 0, status: "complete" as const },
+      quota: null,
+    };
+    const remoteLocal = {
+      here: remoteEnv,
+      stored: () =>
+        Effect.succeed({
+          id: peer.threadId,
+          projectId: swarm.projectId,
+          worktreePath: remoteWorktree,
+          branch: remoteBranch,
+          deletedAt: null,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          linkOrigin: { sessionId: "link-session" },
+        }),
+      inspect: () =>
+        Effect.succeed({
+          name: peer.name,
+          worktreePath: remoteWorktree,
+          branch: remoteBranch,
+          working: true,
+          dirty: false,
+          unmerged: false,
+        }),
+      isWorking: () => Effect.succeed(false),
+      remove: (_s: unknown, _p: unknown, force: boolean, removeSharedWorktrees = false) =>
+        Effect.gen(function* () {
+          received.push({ force, removeSharedWorktrees });
+          if (!(force && removeSharedWorktrees))
+            return yield* invalid(
+              `Worktree is still used by thread(s) ${sharedThreadId}. Worktree retained.`,
+            );
+          return { worktreePath: remoteWorktree, sharedThreadIds: [sharedThreadId] };
+        }),
+    } as unknown as Parameters<typeof SwarmLink.makeBridge>[0];
+    const remoteBridge = yield* SwarmLink.makeBridge(remoteLocal).pipe(
+      Effect.provideService(PeerLinks.PeerLinks, {
+        disabled: undefined,
+        resolve: () => Effect.die("unused"),
+      } as unknown as PeerLinks.PeerLinks["Service"]),
+      Effect.provideService(PeerMcpClient.PeerMcpClient, PeerMcpClient.PeerMcpClient.of({
+        call: () => Effect.die("unused"),
+      })),
+      Effect.provideService(HttpClient.HttpClient, HttpClient.make(() => Effect.die("unused"))),
+    );
+    const http = HttpClient.make((request) =>
+      Effect.gen(function* () {
+        const raw =
+          request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        seenBodies.push(parsed);
+        const answer = yield* remoteBridge
+          .handle("link-session", "full-access", parsed)
+          .pipe(Effect.catch((error) => Effect.succeed({ error: error.message })));
+        return HttpClientResponse.fromWeb(
+          request,
+          new Response(JSON.stringify(answer), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+        );
+      }),
+    );
+    const ownerBridge = yield* SwarmLink.makeBridge({ here: ownerEnv } as unknown as Parameters<
+      typeof SwarmLink.makeBridge
+    >[0]).pipe(
+      Effect.provideService(PeerLinks.PeerLinks, {
+        disabled: undefined,
+        resolve: () => Effect.succeed({ url: "http://remote.test", token: "tok" }),
+      } as unknown as PeerLinks.PeerLinks["Service"]),
+      Effect.provideService(PeerMcpClient.PeerMcpClient, PeerMcpClient.PeerMcpClient.of({
+        call: () => Effect.die("unused"),
+      })),
+      Effect.provideService(HttpClient.HttpClient, http),
+    );
+    const refused = yield* Effect.flip(ownerBridge.host.remove(swarm, peer, true, false));
+    expect(refused.message).toContain("still stopping");
+    expect(seenBodies[0]).not.toHaveProperty("removeSharedWorktrees");
+    const removed = yield* ownerBridge.host.remove(swarm, peer, true, true);
+    expect(seenBodies[1]?.["removeSharedWorktrees"]).toBe(true);
+    expect(received).toEqual([{ force: true, removeSharedWorktrees: true }]);
+    expect(removed).toEqual({
+      worktreePath: remoteWorktree,
+      sharedThreadIds: [sharedThreadId],
+    });
+  }).pipe(Effect.provide(NodeCrypto.layerSecureRandom)),
 );
 
 it.effect("isolates corrupt swarm rows during tick so healthy swarms still wake", () =>

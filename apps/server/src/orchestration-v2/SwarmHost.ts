@@ -523,6 +523,7 @@ export const makeLocalHost = Effect.gen(function* () {
     );
     yield* git.removeWorktree({ cwd, path: p.worktreePath, force });
     if (!dirty) yield* deleteBranch(s, p.name).pipe(Effect.ignore({ log: "Debug" }));
+    return { worktreePath: p.worktreePath, sharedThreadIds: blockers };
   }, Effect.mapError(asFailure));
   const archiveThread = Effect.fn("SwarmHost.archiveThread")(function* (threadId: ThreadId) {
     const t = yield* threads.getThreadShell(threadId);
@@ -538,6 +539,9 @@ export const makeLocalHost = Effect.gen(function* () {
     const limits = yield* shell(s.coordinatorThreadId);
     yield* archiveThread(p.threadId).pipe(Effect.provideService(DispatchModeLimit, limits));
   });
+  const isWorking = Effect.fn("SwarmHost.isWorking")(function* (threadId: ThreadId) {
+    return yield* working(yield* threads.getThreadShell(threadId));
+  }, Effect.mapError(asFailure));
   return {
     here,
     base,
@@ -550,6 +554,7 @@ export const makeLocalHost = Effect.gen(function* () {
     send,
     stop,
     inspect,
+    isWorking,
     remove,
     archive,
     archiveThread,

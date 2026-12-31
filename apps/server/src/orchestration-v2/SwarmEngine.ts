@@ -45,6 +45,10 @@ export type Snapshot = Pick<SwarmPeer, "worktreePath" | "branch" | "tokens" | "q
   latestAssistantText: string | null;
 };
 type Operation<A> = Effect.Effect<A, OrchestratorMcpFailure>;
+export interface RemovedWorktree {
+  readonly worktreePath: string;
+  readonly sharedThreadIds: ReadonlyArray<ThreadId>;
+}
 export interface Host {
   here: EnvironmentId;
   base: (
@@ -87,7 +91,7 @@ export interface Host {
     p: SwarmPeer,
     force: boolean,
     removeSharedWorktrees?: boolean,
-  ) => Operation<void>;
+  ) => Operation<RemovedWorktree | void>;
   archive: (s: Swarm, p: SwarmPeer) => Operation<void>;
 }
 export const invalid = (message: string) =>
@@ -1151,15 +1155,22 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
           }),
         );
     }
+    const removedWorktrees: Array<{
+      readonly peer: string;
+      readonly worktreePath: string;
+      readonly sharedThreadIds: ReadonlyArray<ThreadId>;
+    }> = [];
     for (const { peer: p, row } of yield* members(id)) {
       if (p.workspaceMode !== "worktree" || row.worktree_removed) continue;
-      if (p.worktreePath && !missing.has(p.name))
-        yield* host.remove(s, p, force, removeSharedWorktrees);
-      // Nothing is checked out, but a merged branch can be left behind.
-      else
-        yield* host
-          .remove(s, p, force, removeSharedWorktrees)
-          .pipe(Effect.ignore({ log: "Debug", message: "Swarm branch cleanup skipped." }));
+      const removed =
+        p.worktreePath && !missing.has(p.name)
+          ? yield* host.remove(s, p, force, removeSharedWorktrees)
+          : // Nothing is checked out, but a merged branch can be left behind.
+            yield* host.remove(s, p, force, removeSharedWorktrees).pipe(
+              Effect.ignore({ log: "Debug", message: "Swarm branch cleanup skipped." }),
+              Effect.as(undefined),
+            );
+      if (removed) removedWorktrees.push({ peer: p.name, ...removed });
       if (p.worktreePath)
         yield* update(p.name, (p) =>
           lock(id)(
@@ -1171,6 +1182,16 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
           ),
         );
     }
+    const removalNote =
+      removedWorktrees.length === 0
+        ? undefined
+        : removedWorktrees
+            .map((entry) =>
+              entry.sharedThreadIds.length > 0
+                ? `Removed worktree ${entry.worktreePath} (peer ${entry.peer}; also used by thread(s) ${entry.sharedThreadIds.join(", ")}).`
+                : `Removed worktree ${entry.worktreePath} (peer ${entry.peer}).`,
+            )
+            .join(" ");
     // Before the swarm is marked settled, so a restart in between archives the rest on retry.
     for (const p of summary.peers)
       yield* host
@@ -1186,13 +1207,15 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
             yield* append(s, {
               author: who,
               kind: "system",
-              text: `Settled. Tokens ${encode(summary.tokens)}\n${summary.peers.map((p) => p.name + " " + p.providerInstanceId + " " + encode({ tokens: p.tokens, accountQuota: p.quota })).join("\n")}`,
+              text:
+                `Settled. Tokens ${encode(summary.tokens)}\n${summary.peers.map((p) => p.name + " " + p.providerInstanceId + " " + encode({ tokens: p.tokens, accountQuota: p.quota })).join("\n")}` +
+                (removalNote ? `\n${removalNote}` : ""),
             });
           }),
         )
         .pipe(Effect.mapError(dbFailure)),
     );
-    return {};
+    return removalNote ? { notice: removalNote } : {};
   });
   const manage = Effect.fn("Swarm.manage")(function* (
     actor: Actor,
@@ -1257,7 +1280,11 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
           ),
         );
         if (result.stranded) return { ...(yield* details(id)), ...result };
-        break;
+        yield* notify(id);
+        return {
+          ...(yield* details(id)),
+          ...(result.notice ? { notice: result.notice } : {}),
+        };
       }
     }
     yield* notify(id);
