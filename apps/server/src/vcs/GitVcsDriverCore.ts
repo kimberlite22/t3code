@@ -3372,6 +3372,23 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     Effect.orElseSucceed(() => null),
   );
 
+  const refreshStatusUpstreamForRemote = Effect.fn("refreshStatusUpstreamForRemote")(function* (
+    cwd: string,
+    gitCommonDir: string,
+    remoteName: string,
+  ) {
+    if (Duration.isZero(yield* automaticFetchInterval)) return;
+    yield* Cache.get(
+      statusRemoteRefreshCache,
+      new StatusRemoteRefreshCacheKey({ gitCommonDir, remoteName }),
+    ).pipe(Effect.ignore);
+    if (!(yield* GitVcsDriver.AwaitStatusFetch)) return;
+    // The cache returns after five seconds while the fetch keeps running.
+    const pending = statusFetches.get(`${gitCommonDir}\0${remoteName}`);
+    if (pending) yield* Fiber.await(pending.fiber);
+    return remoteName;
+  });
+
   // Returns the upstream remote name it read, or undefined when it did not read one.
   const refreshStatusUpstreamIfStale = Effect.fn("refreshStatusUpstreamIfStale")(function* (
     cwd: string,
@@ -3398,14 +3415,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     // Empty means no upstream; `.` means the upstream is a local branch.
     if (remoteName.length === 0 || remoteName === ".") return remoteName;
     const gitCommonDir = yield* resolveGitCommonDir(cwd);
-    yield* Cache.get(
-      statusRemoteRefreshCache,
-      new StatusRemoteRefreshCacheKey({ gitCommonDir, remoteName }),
-    ).pipe(Effect.ignore);
-    if (!(yield* GitVcsDriver.AwaitStatusFetch)) return;
-    // The cache returns after five seconds while the fetch keeps running.
-    const pending = statusFetches.get(`${gitCommonDir}\0${remoteName}`);
-    if (pending) yield* Fiber.await(pending.fiber);
+    yield* refreshStatusUpstreamForRemote(cwd, gitCommonDir, remoteName);
     return remoteName;
   });
 
@@ -4507,11 +4517,20 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         explicitBaseAlias !== null && (yield* readRefOid(explicitBaseAlias)) !== null,
         configRows.filter(([key]) => !key.startsWith("branch.") || isCurrentBranchKey(key)),
       ]).pipe(Effect.flatMap(sha256Hex));
+      const configuredUpstreamRemote = trimAsciiWhitespace(
+        branchConfig.get(`${branchPrefix}remote`) ?? "",
+      );
       return {
         stamp,
         remoteBase,
         gitCommonDir,
         refsGeneration,
+        upstreamRemoteName:
+          upstreamRef !== null &&
+          configuredUpstreamRemote !== "" &&
+          configuredUpstreamRemote !== "."
+            ? configuredUpstreamRemote
+            : null,
         details: {
           isRepo: true,
           branch,
@@ -4533,14 +4552,19 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     "GitVcsDriver.readStatusPoll",
   )(
     function* (cwd, branch, refreshUpstream) {
-      if (refreshUpstream) {
-        yield* refreshStatusUpstreamIfStale(
-          cwd,
-          branch === null ? "" : `refs/heads/${branch}`,
-        ).pipe(Effect.ignoreCause({ log: true }));
-      }
-      const inputs = yield* readStatusInputs(cwd, branch);
+      let inputs = yield* readStatusInputs(cwd, branch);
       if (inputs === null) return null;
+      if (refreshUpstream && inputs.upstreamRemoteName !== null) {
+        yield* refreshStatusUpstreamForRemote(
+          cwd,
+          inputs.gitCommonDir,
+          inputs.upstreamRemoteName,
+        ).pipe(Effect.ignoreCause({ log: true }));
+        if (currentListRefsGeneration(inputs.gitCommonDir) !== inputs.refsGeneration) {
+          const reread = yield* readStatusInputs(cwd, branch);
+          if (reread !== null) inputs = reread;
+        }
+      }
       const { details, remoteBase } = inputs;
       const needsBaseCount =
         remoteBase !== null && (!details.hasUpstream || !details.isDefaultBranch);
