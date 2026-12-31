@@ -161,6 +161,7 @@ it.each([["merge", "Could not merge back"]])(
           environmentId={environmentId}
           threadId={threadId}
           showLineage
+          showChecks
           showSideChats
         />
       </ToastProvider>,
@@ -215,6 +216,7 @@ it("waits for the title lookup before showing a transfer whose thread has no she
       environmentId={environmentId}
       threadId={threadId}
       showLineage
+      showChecks
       showSideChats
     />
   );
@@ -266,6 +268,7 @@ it("opens an idle child beside the thread, and in its place with the modifier", 
       environmentId={environmentId}
       threadId={projection.thread.id}
       showLineage
+      showChecks
       showSideChats
     />,
   );
@@ -299,6 +302,7 @@ it("lays a right-to-left parent thread title out right to left", async () => {
       environmentId={environmentId}
       threadId={threadId}
       showLineage
+      showChecks
       showSideChats
     />,
   );
@@ -316,6 +320,7 @@ it("lays a right-to-left title out right to left in the Lineage row tooltip", as
       environmentId={environmentId}
       threadId={threadId}
       showLineage
+      showChecks
       showSideChats
     />,
   );
@@ -373,6 +378,7 @@ it("shows a queued follow-up to a linked-environment thread in that thread's one
       environmentId={environmentId}
       threadId={projection.thread.id}
       showLineage
+      showChecks
       showSideChats
     />,
   );

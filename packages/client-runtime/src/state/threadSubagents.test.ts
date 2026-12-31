@@ -338,6 +338,49 @@ describe("resolveSubagentStopTarget", () => {
 describe("deriveThreadSubagentsOverview", () => {
   const parentId = ThreadId.make("thread-1");
 
+  it("keeps reviewers and Wingman out of the subagents and their counts", () => {
+    const review = {
+      roundId: "round",
+      reviewerId: "reviewer",
+      fromRunId: RunId.make("run-1"),
+      runId: RunId.make("run-1"),
+      round: 1,
+      maxRounds: 3,
+    };
+    const overview = deriveThreadSubagentsOverview({
+      currentThreadId: parentId,
+      projection: {
+        runs: [finishedRun],
+        subagents: [
+          subagent({ id: "worker", status: "completed" }),
+          subagent({ id: "reviewer", review: { ...review, verdict: "approved" } }),
+          subagent({ id: "look", status: "completed", wingman: { verdict: "on_track" } }),
+        ],
+      },
+      // Another reviewer, whose thread arrived before the record that says what it is.
+      shells: [
+        {
+          id: ThreadId.make("reviewer-2"),
+          status: "running",
+          activityRunStatus: "running",
+          creationSource: "server",
+          lineage: {
+            rootThreadId: parentId,
+            parentThreadId: parentId,
+            relationshipToParent: "subagent",
+          },
+        },
+      ] as unknown as ReadonlyArray<OrchestrationV2ThreadShell>,
+    });
+    const ids = (rows: typeof overview.rows) => rows.map((row) => row.subagent?.id);
+    expect(ids(overview.rows)).toEqual(["worker"]);
+    expect(overview.totalCount).toBe(1);
+    expect(overview.liveCount).toBe(0);
+    expect(ids(overview.checks.review)).toEqual(["reviewer"]);
+    expect(ids(overview.checks.wingman)).toEqual(["look"]);
+    expect(overview.liveCheckCount).toBe(1);
+  });
+
   it("materializes only active and focus-turn rows when includeEarlier is false while preserving exact counts", () => {
     const runs = [run("run-1", "completed"), run("run-2", "running")];
     const subagents: OrchestrationV2Subagent[] = [];

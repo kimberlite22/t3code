@@ -1065,8 +1065,13 @@ describe("deriveProactiveSubagentsKey", () => {
           },
         ],
         childSubagentShells: [
-          { id: memberId, status: "running", activityRunStatus: "running" },
-          { id: ThreadId.make("grandchild-idle"), status: "completed", activityRunStatus: null },
+          { id: memberId, status: "running", activityRunStatus: "running", creationSource: "mcp" },
+          {
+            id: ThreadId.make("grandchild-idle"),
+            status: "completed",
+            activityRunStatus: null,
+            creationSource: "mcp",
+          },
         ],
       }),
     ).toEqual({ key: "wf-1", activeKey: "wf-1" });
@@ -1080,6 +1085,7 @@ describe("deriveProactiveSubagentsKey", () => {
             id: ThreadId.make("grandchild-active"),
             status: "running",
             activityRunStatus: "running",
+            creationSource: "mcp",
           },
         ],
       }),

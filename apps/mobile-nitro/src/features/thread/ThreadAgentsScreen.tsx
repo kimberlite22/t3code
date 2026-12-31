@@ -1,6 +1,7 @@
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { subagentCheck } from "@t3tools/client-runtime/state/subagent-display";
 import {
   deriveWorkflowGroups,
   projectedSubagentsToRuntime,
@@ -15,6 +16,7 @@ import {
   type ThreadSubagentOverviewRow,
 } from "@t3tools/client-runtime/state/thread-subagents";
 import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
+import { CHECKER_TEXTS, CHECKERS } from "@t3tools/client-runtime/thread-checkers";
 import type {
   EnvironmentId,
   OrchestrationProjectShell,
@@ -64,6 +66,7 @@ import {
   MetaElapsed,
   MetaSeparator,
   MetaText,
+  resolveSubagentProviderFromLookup,
   SubagentMetadataSegments,
   type SubagentProviderLookup,
   SubagentStatusDot,
@@ -355,6 +358,11 @@ function AgentRowBody(props: {
         ? { environmentId, threadId: row.childThreadId }
         : null;
   const presentation = resolveSubagentRowPresentation(displaySubagent, target !== null, m);
+  const check = subagentCheck(
+    row.subagent,
+    resolveSubagentProviderFromLookup(tree.providerLookup, displaySubagent).provider,
+    m,
+  );
 
   return (
     <TreeRow
@@ -362,11 +370,11 @@ function AgentRowBody(props: {
       branch={props.branch}
       stem={props.stem}
       leading={<SubagentStatusDot tone={presentation.tone} />}
-      title={presentation.title}
+      title={check?.title ?? presentation.title}
       meta={
         <>
           <MetaText medium color={toneColor(theme, presentation.tone)}>
-            {presentation.statusLabel}
+            {check?.verdict ?? presentation.statusLabel}
           </MetaText>
           <MetaElapsed
             timing={{
@@ -381,17 +389,21 @@ function AgentRowBody(props: {
               <MetaText shrink>{m(msg`on ${{ label: presentation.runsOn }}`)}</MetaText>
             </>
           )}
-          <MetaSeparator />
-          <SubagentMetadataSegments
-            environmentId={environmentId}
-            subagent={displaySubagent}
-            hoisted={{
-              providerLookup: tree.providerLookup,
-              parentShell: tree.shellsById.get(row.parentThreadId) ?? tree.parentShell,
-              childShell: row.childShell,
-              projectsById: tree.projectsById,
-            }}
-          />
+          {check === null ? (
+            <>
+              <MetaSeparator />
+              <SubagentMetadataSegments
+                environmentId={environmentId}
+                subagent={displaySubagent}
+                hoisted={{
+                  providerLookup: tree.providerLookup,
+                  parentShell: tree.shellsById.get(row.parentThreadId) ?? tree.parentShell,
+                  childShell: row.childShell,
+                  projectsById: tree.projectsById,
+                }}
+              />
+            </>
+          ) : null}
         </>
       }
       footer={
@@ -408,6 +420,25 @@ function AgentRowBody(props: {
       onPress={target === null ? undefined : () => tree.onOpen(target, presentation.title)}
       stop={props.stop}
     />
+  );
+}
+
+function AgentCard(props: {
+  readonly nodes: ReadonlyArray<AgentNode>;
+  readonly tree: AgentTreeContext;
+}) {
+  const theme = useTheme();
+  return (
+    <TreeCard>
+      {props.nodes.map((node, index) => (
+        <View key={node.row.key}>
+          {index === 0 ? null : (
+            <View layout={{ height: 1 }} style={{ background: theme.separator }} />
+          )}
+          <AgentSubtree node={node} level={0} branch={null} tree={props.tree} />
+        </View>
+      ))}
+    </TreeCard>
   );
 }
 
@@ -552,8 +583,10 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
     onOpen: open,
   };
   const swarms = useCoordinatedSwarms(threadRef);
+  const checkers = CHECKERS.filter((checker) => overview.checks[checker].length > 0);
   const running =
     overview.liveCount +
+    overview.liveCheckCount +
     swarms.reduce(
       (total, swarm) =>
         swarm.status === "active"
@@ -580,7 +613,7 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
         {swarms.length === 0 ? null : (
           <ThreadSwarmPeers environmentId={threadRef.environmentId} swarms={swarms} onOpen={open} />
         )}
-        {sections.length === 0 && swarms.length === 0 ? (
+        {sections.length === 0 && checkers.length === 0 && swarms.length === 0 ? (
           <Text
             key="empty"
             fontSize={14}
@@ -607,19 +640,18 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
                 }
               />
             ) : (
-              <TreeCard key={section.nodes[0]!.row.key}>
-                {section.nodes.map((node, index) => (
-                  <View key={node.row.key}>
-                    {index === 0 ? null : (
-                      <View layout={{ height: 1 }} style={{ background: theme.separator }} />
-                    )}
-                    <AgentSubtree node={node} level={0} branch={null} tree={tree} />
-                  </View>
-                ))}
-              </TreeCard>
+              <AgentCard key={section.nodes[0]!.row.key} nodes={section.nodes} tree={tree} />
             ),
           )
         )}
+        {checkers.map((checker) => (
+          <View key={checker} layout={{ gap: 8 }}>
+            <Text fontSize={13} fontWeight="medium" color={theme.foreground}>
+              {m(CHECKER_TEXTS[checker].menu)}
+            </Text>
+            <AgentCard nodes={nestAgentRows(overview.checks[checker])} tree={tree} />
+          </View>
+        ))}
       </ScrollPage>
     </View>
   );

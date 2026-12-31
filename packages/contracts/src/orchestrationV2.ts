@@ -56,7 +56,7 @@ import {
   AgentReviewTask,
   AgentReviewThread,
 } from "./agentReview.ts";
-import { WingmanLookInput, WingmanLookResult, WingmanThread } from "./wingman.ts";
+import { WingmanLookInput, WingmanLookResult, WingmanLookTask, WingmanThread } from "./wingman.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import { AssetImageDimensions } from "./assets.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
@@ -1388,6 +1388,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
   completionDelivery: Schema.optional(OrchestrationV2DelegatedCompletionTaskDelivery),
   /** Set on a reviewer of this thread's work. */
   review: Schema.optional(AgentReviewTask),
+  /** Set on Wingman's agent. */
+  wingman: Schema.optional(WingmanLookTask),
   // The run whose unfinished task was cancelled, committed with its Stop.
   cancelledRunId: Schema.optional(RunId),
   status: Schema.Literals([

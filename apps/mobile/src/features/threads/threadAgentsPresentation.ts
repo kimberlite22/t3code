@@ -86,6 +86,7 @@ export function resolveSubagentRowPresentation(
     | "result"
     | "childThreadId"
     | "remoteChild"
+    | "review"
   >,
   canOpenRemote = false,
   resolve: MessageResolver = mSource,

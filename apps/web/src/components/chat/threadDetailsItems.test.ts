@@ -46,6 +46,7 @@ describe("thread details items", () => {
     { id: "gitActions", split: "repositories", items: { gitActions: true, repositories: false } },
     { id: "environment", split: "workspace", items: {} },
     { id: "environment", split: "workspace", items: { environment: true } },
+    { id: "lineage", split: "checks", items: {} },
   ] as const)("changes $id without its split-off $split: $items", ({ id, split, items }) => {
     const settings = { threadDetailsItems: items, threadDetailsUsageEnabled: false };
     const before = resolveThreadDetailsVisibility(settings);

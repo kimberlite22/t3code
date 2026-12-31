@@ -28,6 +28,7 @@ export const THREAD_DETAILS_ITEMS = [
     label: msg({ context: "thread details item: parent and child agents" })`Lineage`,
     defaultVisible: true,
   },
+  { id: "checks", label: msg("Reviews and Wingman"), defaultVisible: true },
   { id: "threadUsage", label: msg("Thread usage"), defaultVisible: true },
   { id: "mcp", label: msg("MCP"), defaultVisible: true },
   { id: "sideChats", label: msg("Side chats"), defaultVisible: true },
@@ -51,12 +52,16 @@ type ThreadDetailsItemSettings = Pick<
 >;
 
 // Items split out of an older one start as that one was set, until changed here.
-const SPLIT_FROM = { repositories: "gitActions", workspace: "environment" } as const;
+const SPLIT_FROM = {
+  repositories: "gitActions",
+  workspace: "environment",
+  checks: "lineage",
+} as const;
 
 // People who turned on the retired Labs toggle keep Context until they change it here.
 function defaultVisible(item: ThreadDetailsItem, settings: ThreadDetailsItemSettings) {
   if (item.id === "context") return settings.threadDetailsUsageEnabled;
-  if (item.id === "repositories" || item.id === "workspace")
+  if (item.id === "repositories" || item.id === "workspace" || item.id === "checks")
     return settings.threadDetailsItems[SPLIT_FROM[item.id]] ?? item.defaultVisible;
   return item.defaultVisible;
 }
@@ -109,7 +114,7 @@ export const THREAD_DETAILS_BLOCKS = [
     label: msg({ context: "thread details item: running dev servers" })`Servers`,
   },
   { id: "automations", group: null, label: msg("Automations") },
-  { id: "relationships", group: null, label: msg("Lineage and side chats") },
+  { id: "relationships", group: null, label: msg("Lineage, reviews and side chats") },
   { id: "threadUsage", group: null, label: msg("Thread usage") },
   { id: "usage", group: null, label: msg("Usage limits") },
   { id: "mcp", group: null, label: msg("MCP") },

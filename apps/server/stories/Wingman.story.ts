@@ -240,6 +240,15 @@ describe("Spec: Wingman", () => {
       Story.turnInterrupts(worker),
       Story.turnStarts(worker, /Add a cache[^]*The cache has no code yet/),
       Story.runs(worker, ["interrupted", "running"]),
+      Story.projection(worker, (p) =>
+        assert.deepEqual(
+          p.subagents.map(({ wingman, result }) => [wingman?.verdict, result]),
+          [
+            ["drifted", "Rewrites the logger."],
+            ["stuck", "Still on the logger."],
+          ],
+        ),
+      ),
     );
   });
 

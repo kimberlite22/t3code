@@ -11,6 +11,7 @@ import {
   formatSubagentDisplayTitle,
   resolveSubagentMetadata,
   subagentCardDetail,
+  subagentCheck,
   subagentDetailPreview,
   summarizeSubagentStatuses,
 } from "@t3tools/client-runtime/state/subagent-display";
@@ -25,6 +26,7 @@ import {
   type ThreadSubagentOverviewRow,
 } from "@t3tools/client-runtime/state/thread-subagents";
 import { subagentRequest, threadFamilyRead } from "@t3tools/client-runtime/state/threads";
+import { CHECKER_TEXTS, CHECKERS } from "@t3tools/client-runtime/thread-checkers";
 import {
   AuthOrchestrationOperateScope,
   type OrchestrationV2Subagent,
@@ -190,6 +192,7 @@ function RowActionButton(props: {
 
 function SubagentRowTrailing(props: {
   readonly status: ThreadSubagentOverviewRow["status"];
+  readonly verdict?: string | null | undefined;
   readonly active: boolean;
   readonly attention?: string | null;
   readonly timing: ReturnType<typeof toSubagentElapsedInput>;
@@ -197,6 +200,7 @@ function SubagentRowTrailing(props: {
   const m = useMessages();
   const failed = props.status === "failed";
   const hasElapsed = deriveSubagentElapsedMs(props.timing, 0) !== null;
+  if (props.verdict) return <span className="text-muted-foreground">{props.verdict}</span>;
   const showLabel =
     props.active || failed || props.status === "waiting" || Boolean(props.attention) || !hasElapsed;
   return (
@@ -487,7 +491,8 @@ function SubagentRowItem(props: {
     },
     m,
   );
-  const modelLabel = metadata.modelSlug !== null ? metadata.modelLabel : null;
+  const check = subagentCheck(subagent, provider, m);
+  const modelLabel = metadata.modelSlug !== null && check === null ? metadata.modelLabel : null;
   const branchLabel =
     childShell?.branch && childShell.branch !== ctx.currentThread?.branch
       ? childShell.branch
@@ -647,7 +652,7 @@ function SubagentRowItem(props: {
             </span>
           )
         }
-        title={title}
+        title={check?.title ?? title}
         titleBadge={
           <>
             {openDot(childThreadId)}
@@ -662,6 +667,7 @@ function SubagentRowItem(props: {
         trailing={
           <SubagentRowTrailing
             status={shownStatus}
+            verdict={check?.verdict}
             active={active}
             attention={attention}
             timing={timing}
@@ -752,13 +758,17 @@ function SubagentRowItem(props: {
                   label={
                     stopTarget.kind === "workflow"
                       ? gt`Stop entire workflow`
-                      : gt`Stop subagent ${{ threadTitle: title }}`
+                      : check === null
+                        ? gt`Stop subagent ${{ threadTitle: title }}`
+                        : gt`Stop ${{ name: title }}`
                   }
                   tooltip={
                     stopTarget.kind === "workflow" ? (
                       <T>Stop entire workflow</T>
-                    ) : (
+                    ) : check === null ? (
                       <T>Stop subagent</T>
+                    ) : (
+                      <T>Stop</T>
                     )
                   }
                   disabled={ctx.stoppingId !== null}
@@ -908,7 +918,8 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
     }
   };
 
-  if (overview.rows.length === 0) {
+  const checkers = CHECKERS.filter((checker) => overview.checks[checker].length > 0);
+  if (overview.rows.length === 0 && checkers.length === 0) {
     const loadingEmpty =
       familyReadState === "pending" ||
       (familyReadState !== "failed" &&
@@ -988,11 +999,28 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
         <div data-testid="thread-subagents-panel" className="flex h-full min-h-0 flex-col">
           <ScrollArea scrollFade className="min-h-0 flex-1">
             <div className="flex flex-col p-1.5">
-              <ul aria-label={gt`Subagents`} className="m-0 flex list-none flex-col p-0">
-                {overview.rows.map((row) => (
-                  <SubagentRowItem key={row.key} row={row} />
-                ))}
-              </ul>
+              {overview.rows.length > 0 ? (
+                <ul aria-label={gt`Subagents`} className="m-0 flex list-none flex-col p-0">
+                  {overview.rows.map((row) => (
+                    <SubagentRowItem key={row.key} row={row} />
+                  ))}
+                </ul>
+              ) : null}
+              {checkers.map((checker) => (
+                <section key={checker} aria-labelledby={`subagents-panel-${checker}`}>
+                  <h3
+                    id={`subagents-panel-${checker}`}
+                    className="px-2 pt-3 pb-1 text-xs font-medium text-muted-foreground"
+                  >
+                    {m(CHECKER_TEXTS[checker].menu)}
+                  </h3>
+                  <ul className="m-0 flex list-none flex-col p-0">
+                    {overview.checks[checker].map((row) => (
+                      <SubagentRowItem key={row.key} row={row} />
+                    ))}
+                  </ul>
+                </section>
+              ))}
               {familyReadState === "failed" ? (
                 <div className="mt-2 flex items-center justify-between gap-2 border-t border-border/60 px-2 pt-2 text-xs text-muted-foreground">
                   <span className="min-w-0 truncate">
@@ -1010,19 +1038,21 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
             </div>
           </ScrollArea>
 
-          <footer className="flex items-center justify-between border-t border-border/60 px-2.5 py-1.5 text-2xs text-muted-foreground">
-            <span className="min-w-0 truncate tabular-nums">
-              {summarizeSubagentStatuses(overview.statuses, m)}
-              {" · "}
-              {gt`${plural(
-                { count: overview.totalCount },
-                {
-                  one: part`${{ count: overview.totalCount }} subagent`,
-                  other: part`${{ count: overview.totalCount }} subagents`,
-                },
-              )}`}
-            </span>
-          </footer>
+          {overview.totalCount === 0 ? null : (
+            <footer className="flex items-center justify-between border-t border-border/60 px-2.5 py-1.5 text-2xs text-muted-foreground">
+              <span className="min-w-0 truncate tabular-nums">
+                {summarizeSubagentStatuses(overview.statuses, m)}
+                {" · "}
+                {gt`${plural(
+                  { count: overview.totalCount },
+                  {
+                    one: part`${{ count: overview.totalCount }} subagent`,
+                    other: part`${{ count: overview.totalCount }} subagents`,
+                  },
+                )}`}
+              </span>
+            </footer>
+          )}
         </div>
       </PanelCtx>
     </TooltipProvider>

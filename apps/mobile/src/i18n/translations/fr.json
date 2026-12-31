@@ -8214,6 +8214,12 @@
   "d842d00ea0b81447": "Branche",
   "b92ed6e2a1ff7185": "Worktree",
   "4e224d52b9ff3685": "Espace de travail",
+  "7b80e1e77966b8ef": "Approuvé",
+  "fe5f0bde6271de8a": "Sur la bonne voie",
+  "3dd2e5a4a920638a": "A dévié",
+  "de15e621519104a0": "Bloqué",
+  "1196576a75708771": [["model"], ", cycle ", ["round"]],
+  "6b4d89273b4e91fb": "Aucun verdict",
   "63288c286cbe98fd": [
     [
       "count",

@@ -9,8 +9,14 @@ import {
   type ThreadSubagentOverviewRow,
   type ThreadTurnSubagents,
 } from "@t3tools/client-runtime/state/thread-subagents";
+import { subagentCheck } from "@t3tools/client-runtime/state/subagent-display";
 import type { SubagentWorkflowGroup } from "@t3tools/client-runtime/state/subagentRuntime";
 import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
+import {
+  CHECKER_TEXTS,
+  CHECKERS,
+  type ThreadChecker,
+} from "@t3tools/client-runtime/thread-checkers";
 import {
   isOrchestrationV2WorkActive,
   type EnvironmentId,
@@ -50,6 +56,7 @@ import {
 import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
 import {
   buildSubagentProviderLookup,
+  resolveSubagentProviderFromLookup,
   SubagentMetadataSegments,
   type SubagentProviderLookup,
 } from "./SubagentRow";
@@ -76,6 +83,12 @@ type AgentNode = {
 type TrunkLine = { readonly level: number; readonly active: boolean };
 
 type AgentsListItem =
+  | {
+      readonly kind: "heading";
+      readonly key: string;
+      readonly checker: ThreadChecker;
+      readonly gapBefore: boolean;
+    }
   | {
       readonly kind: "agent";
       readonly key: string;
@@ -337,7 +350,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
     ),
   ];
   const reach = useLinkedThreadReach(target.environmentId, reachSubagents);
-  const hasLiveAgent = overview.liveCount > 0;
+  const liveAgentCount = overview.liveCount + overview.liveCheckCount;
   const swarms = useCoordinatedSwarms(target);
   const workingPeers = swarms.reduce(
     (total, swarm) =>
@@ -405,7 +418,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   const tree: AgentTreeContext = {
     environmentId: target.environmentId,
     reach,
-    tickSeconds: hasLiveAgent,
+    tickSeconds: liveAgentCount > 0,
     providerLookup,
     parentShell,
     shellsById,
@@ -414,6 +427,14 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
   };
 
   const listItems: AgentsListItem[] = flattenOverviewToListItems(overview.rows, false);
+  for (const checker of CHECKERS) {
+    const rows = overview.checks[checker];
+    if (rows.length === 0) continue;
+    listItems.push(
+      { kind: "heading", key: `heading:${checker}`, checker, gapBefore: listItems.length > 0 },
+      ...flattenOverviewToListItems(rows, false),
+    );
+  }
 
   const content = (
     <LegendList
@@ -448,6 +469,17 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
         paddingBottom: Math.max(insets.bottom, 16) + 8,
       }}
       renderItem={({ item }) => {
+        if (item.kind === "heading") {
+          return (
+            <Text
+              textRole="label"
+              className={cn("pb-2 font-t3-medium", item.gapBefore && "pt-6")}
+              accessibilityRole="header"
+            >
+              {messages(CHECKER_TEXTS[item.checker].menu)}
+            </Text>
+          );
+        }
         if (item.kind === "workflow") {
           return (
             <View style={item.gapBefore ? { marginTop: 16 } : undefined}>
@@ -497,7 +529,7 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
     />
   );
 
-  const count = overview.liveCount + workingPeers;
+  const count = liveAgentCount + workingPeers;
   const subtitle =
     count > 0
       ? gt`${plural({ count }, { one: part`${{ count }} running`, other: part`${{ count }} running` })}`
@@ -656,6 +688,11 @@ function AgentRowBody(props: {
         ? { environmentId: tree.environmentId, threadId: row.childThreadId }
         : null;
   const presentation = resolveSubagentRowPresentation(displaySubagent, target !== null, messages);
+  const check = subagentCheck(
+    row.subagent,
+    resolveSubagentProviderFromLookup(tree.providerLookup, displaySubagent).provider,
+    messages,
+  );
 
   return (
     <TreeRow
@@ -664,14 +701,14 @@ function AgentRowBody(props: {
       stem={props.stem}
       trunkLines={props.trunkLines}
       leading={<SubagentStatusDot tone={presentation.tone} placement="sheet" halo />}
-      title={presentation.title}
+      title={check?.title ?? presentation.title}
       meta={
         <>
           <Text
             textRole="label"
             className={cn("shrink-0 font-t3-medium", SUBAGENT_TONE_TEXT_CLASS[presentation.tone])}
           >
-            {presentation.statusLabel}
+            {check?.verdict ?? presentation.statusLabel}
           </Text>
           <AgentElapsed row={row} tickSeconds={tree.tickSeconds} />
           {presentation.runsOn !== null ? (
@@ -684,17 +721,21 @@ function AgentRowBody(props: {
               </Text>
             </>
           ) : null}
-          <MetaSeparator />
-          <SubagentMetadataSegments
-            environmentId={tree.environmentId}
-            subagent={displaySubagent}
-            hoisted={{
-              providerLookup: tree.providerLookup,
-              parentShell: tree.shellsById.get(row.parentThreadId) ?? tree.parentShell,
-              childShell: row.childShell,
-              projectsById: tree.projectsById,
-            }}
-          />
+          {check === null ? (
+            <>
+              <MetaSeparator />
+              <SubagentMetadataSegments
+                environmentId={tree.environmentId}
+                subagent={displaySubagent}
+                hoisted={{
+                  providerLookup: tree.providerLookup,
+                  parentShell: tree.shellsById.get(row.parentThreadId) ?? tree.parentShell,
+                  childShell: row.childShell,
+                  projectsById: tree.projectsById,
+                }}
+              />
+            </>
+          ) : null}
         </>
       }
       footer={

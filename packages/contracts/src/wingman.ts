@@ -77,6 +77,14 @@ export type WingmanThread = typeof WingmanThread.Type;
 export const WingmanVerdict = Schema.Literals(["on_track", "drifted", "stuck"]);
 export type WingmanVerdict = typeof WingmanVerdict.Type;
 
+/** A look by an agent, as the task the thread lists. Its result is the summary. */
+export const WingmanLookTask = Schema.Struct({
+  verdict: Schema.optional(WingmanVerdict),
+  /** What it wants the working agent told. */
+  message: Schema.optional(Schema.String),
+});
+export type WingmanLookTask = typeof WingmanLookTask.Type;
+
 export const WingmanLookInput = Schema.Struct({
   threadId: ThreadId,
   /** Also turns Wingman on for the thread with this setup. Then an idle thread is fine. */
