@@ -10,6 +10,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -30,12 +31,17 @@ const STORAGE_SAMPLE_MIN_AGE_MS = 30_000;
 const STORAGE_SAMPLE_MAX_WINDOW_MS = 2 * 60 * 60_000;
 const PROVIDERS_SCAN_INTERVAL_MS = 15 * 60_000;
 
-interface StorageSizeSample {
-  readonly at: number;
-  readonly stateDatabaseBytes: number;
-  readonly providersBytes: number;
-  readonly providersScannedAt: number;
-}
+const StorageSizeSample = Schema.Struct({
+  at: Schema.Number,
+  stateDatabaseBytes: Schema.Number,
+  providersBytes: Schema.Number,
+  providersScannedAt: Schema.Number,
+});
+type StorageSizeSample = typeof StorageSizeSample.Type;
+
+const encodeStorageSizeSamples = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Array(StorageSizeSample)),
+);
 
 const isStorageSizeSample = (value: unknown): value is StorageSizeSample =>
   typeof value === "object" &&
@@ -223,7 +229,7 @@ const make = Effect.gen(function* () {
       samples.push(sample);
       if (samples.length > STORAGE_SAMPLE_MAX)
         samples.splice(0, samples.length - STORAGE_SAMPLE_MAX);
-      yield* fs.writeFileString(samplesPath, JSON.stringify(samples)).pipe(Effect.ignore);
+      yield* fs.writeFileString(samplesPath, encodeStorageSizeSamples(samples)).pipe(Effect.ignore);
     }
     const next: DatabaseStorageStatus = {
       databaseBytes,
