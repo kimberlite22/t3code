@@ -49,10 +49,7 @@ import {
 import { modelName, pickedForChecker } from "./checkerModel.ts";
 import { checkpointRefForScopeOrdinal, turnStartRef } from "./CheckpointService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import {
-  cancelledBeforeStart,
-  restartContinuationBlockReason,
-} from "./RestartBackgroundNote.ts";
+import { cancelledBeforeStart, restartContinuationBlockReason } from "./RestartBackgroundNote.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 
 /** Turns read per check, and so the most a single review covers. */
@@ -607,16 +604,14 @@ const make = Effect.gen(function* () {
                 ? Effect.void
                 : reactions.run(
                     threadId,
-                    locks
-                      .withLock(threadId, advance(threadId))
-                      .pipe(
-                        Effect.catchCause((cause) =>
-                          Effect.logWarning("advancing a thread's review failed", {
-                            threadId,
-                            cause,
-                          }),
-                        ),
+                    locks.withLock(threadId, advance(threadId)).pipe(
+                      Effect.catchCause((cause) =>
+                        Effect.logWarning("advancing a thread's review failed", {
+                          threadId,
+                          cause,
+                        }),
                       ),
+                    ),
                   );
             },
           ).pipe(
@@ -625,9 +620,7 @@ const make = Effect.gen(function* () {
             ),
           );
         }).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("agent review startup failed", { cause }),
-          ),
+          Effect.catchCause((cause) => Effect.logWarning("agent review startup failed", { cause })),
         ),
       );
     },
