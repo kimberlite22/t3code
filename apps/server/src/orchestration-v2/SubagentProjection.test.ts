@@ -101,6 +101,7 @@ function taskFixture() {
 it("starts a subagent child with none of the parent's issue links", () => {
   const parent: OrchestrationV2AppThread = {
     ...makeParentThread(),
+    agentReviewRequestId: "parent-review-request",
     issues: [
       {
         tracker: IssueTrackerKind.make("github"),
@@ -129,6 +130,7 @@ it("starts a subagent child with none of the parent's issue links", () => {
     creationSource: "mcp",
   });
   assert.deepStrictEqual(child.issues ?? [], []);
+  assert.strictEqual(child.agentReviewRequestId, undefined);
 });
 
 it("truncates long subagent titles at a grapheme boundary", () => {

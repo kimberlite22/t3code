@@ -14013,6 +14013,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ORDER BY r.ordinal DESC LIMIT 1
                 )
             )
+          UNION
+          SELECT t.thread_id
+          FROM orchestration_v2_projection_threads AS t
+          WHERE t.deleted_at IS NULL
+            AND t.archived_at IS NULL
+            AND json_valid(t.payload_json)
+            AND COALESCE(json_extract(t.payload_json, '$.settledOverride'), '') <> 'settled'
+            AND (
+              json_extract(t.payload_json, '$.snoozedUntil') IS NULL
+              OR julianday(json_extract(t.payload_json, '$.snoozedUntil'))
+                <= julianday(${nowIso})
+            )
+            AND json_extract(t.payload_json, '$.agentReviewRequestId') IS NOT NULL
         `;
         const [latest] = yield* sql<{ readonly sequence: number | null }>`
           SELECT MAX(sequence) AS sequence FROM orchestration_events
