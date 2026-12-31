@@ -1212,3 +1212,127 @@ it.effect("list --worktree queries owning threads and prints links in JSON and t
     ),
   ),
 );
+
+it.effect(
+  "send passes --key as clientRequestId without answering pending questions, omits it otherwise, and rejects invalid keys",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-send-key-" });
+      yield* persistServerRuntimeState({
+        path: path.join(baseDir, "userdata", "server-runtime.json"),
+        state: yield* makePersistedServerRuntimeState({
+          config: { host: "127.0.0.1", devUrl: undefined },
+          port: 3_773,
+        }),
+      });
+      const calls: Array<{ readonly tool: string; readonly args: unknown }> = [];
+      const expectedMessageId = `message:mcp:${encodeURIComponent(`cli:thread-send:${threadId}`)}:thread-send:retry-1`;
+      let responseMessageId = expectedMessageId;
+      const withSession = provideToolSession((tool, args) => {
+        calls.push({ tool, args });
+        if (tool === "t3_pending_request") {
+          const action = (args as { readonly action: string }).action;
+          return Effect.succeed({
+            structuredContent:
+              action === "list"
+                ? { requestIds: ["request-1"] }
+                : action === "read"
+                  ? { requestId: "request-1", questions: [{ id: "q1", options: [] }] }
+                  : { sequence: 1 },
+          });
+        }
+        if (tool === "t3_thread_send") {
+          return Effect.succeed({
+            structuredContent: {
+              threadId,
+              messageId: responseMessageId,
+              runId,
+              status: "queued",
+              delivery: "queued",
+            },
+          });
+        }
+        return Effect.die(`unexpected ${tool} call`);
+      });
+      const send = (extra: ReadonlyArray<string>) =>
+        Command.runWith(threadCommand, { version: "0.0.0" })([
+          "send",
+          threadId,
+          "hello",
+          ...extra,
+          "--base-dir",
+          baseDir,
+        ]).pipe(withSession);
+
+      yield* send(["--key", "retry-1"]);
+      yield* send(["--key", "  retry-1  "]);
+      assert.deepStrictEqual(yield* TestConsole.errorLines, []);
+      assert.deepStrictEqual(calls, [
+        {
+          tool: "t3_thread_send",
+          args: { threadId, message: "hello", mode: "queue", clientRequestId: "retry-1" },
+        },
+        {
+          tool: "t3_thread_send",
+          args: { threadId, message: "hello", mode: "queue", clientRequestId: "retry-1" },
+        },
+      ]);
+
+      for (const [value, detail] of [
+        ["", "--key cannot be blank."],
+        ["   ", "--key cannot be blank."],
+        ["a".repeat(257), "--key must be 1 to 256 characters with valid Unicode."],
+        ["\ud800", "--key must be 1 to 256 characters with valid Unicode."],
+      ] as const) {
+        const error = yield* Effect.flip(send(["--key", value]));
+        assert.strictEqual(error.message, detail);
+      }
+      assert.strictEqual(calls.length, 2);
+
+      // An older server drops the signed namespace claim, so messageId reveals duplicate risk.
+      responseMessageId = `message:mcp:${encodeURIComponent("client:older-session")}:thread-send:retry-1`;
+      yield* send(["--key", "retry-1", "--json"]);
+      assert.deepStrictEqual(JSON.parse(String((yield* TestConsole.logLines).at(-1))), {
+        threadId,
+        messageId: responseMessageId,
+        runId,
+        status: "queued",
+        delivery: "queued",
+      });
+      assert.include(
+        yield* TestConsole.errorLines,
+        "Warning: The message was sent, but this T3 server doesn't support --key yet, so sending it again may deliver it twice.",
+      );
+
+      // Unkeyed sends still answer a pending question instead of queuing behind it.
+      yield* send([]);
+      assert.deepStrictEqual(calls.slice(3), [
+        { tool: "t3_pending_request", args: { action: "list", threadId } },
+        {
+          tool: "t3_pending_request",
+          args: { action: "read", threadId, requestId: "request-1" },
+        },
+        {
+          tool: "t3_pending_request",
+          args: {
+            action: "respond",
+            threadId,
+            requestId: "request-1",
+            answers: { q1: "hello" },
+          },
+        },
+      ]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          NetService.layer,
+          ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+        ),
+      ),
+    ),
+);

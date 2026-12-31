@@ -5,6 +5,7 @@ import {
   type EnvironmentOrchestrationWorktreeThreadsResponse,
   ModelSelection,
   NonNegativeInt,
+  OrchestratorMcpClientRequestId,
   OrchestratorMcpFailure,
   OrchestratorMcpThreadListResult,
   OrchestratorMcpThreadPullRequest,
@@ -358,6 +359,7 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
     readonly baseDir: Option.Option<string>;
     readonly json: boolean;
     readonly clientLabel?: string;
+    readonly requestNamespace?: string;
   },
   run: (tools: ThreadTools) => Effect.Effect<A, E, R>,
 ) {
@@ -378,6 +380,9 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
         // the project's default mode, never at this ceiling by default.
         access: "full-access",
         peerLink: false,
+        ...(flags.requestNamespace === undefined
+          ? {}
+          : { requestNamespace: flags.requestNamespace }),
         client: { deviceType: "bot" },
       }),
       (session) =>
@@ -1408,28 +1413,64 @@ const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(func
   return requestId;
 });
 
+const keyFlag = Flag.String("key").pipe(
+  Flag.withDescription(
+    "Names this queued message: repeating the same key on this thread reuses the same send instead of queuing a second one, and never answers a pending question or approval.",
+  ),
+  Flag.optional,
+);
+const decodeClientRequestId = Schema.decodeUnknownEffect(OrchestratorMcpClientRequestId);
+const readKeyFlag = Effect.fn("cli.thread.readKeyFlag")(function* (key: Option.Option<string>) {
+  if (Option.isNone(key)) return undefined;
+  if (key.value.trim() === "") {
+    return yield* new ThreadUsageError({ detail: "--key cannot be blank." });
+  }
+  return yield* decodeClientRequestId(key.value).pipe(
+    Effect.mapError(
+      (cause) =>
+        new ThreadUsageError({
+          detail: "--key must be 1 to 256 characters with valid Unicode.",
+          cause,
+        }),
+    ),
+  );
+});
+
+const cliSendMessageId = (requestNamespace: string, requestKey: string) =>
+  `message:mcp:${encodeURIComponent(requestNamespace)}:thread-send:${encodeURIComponent(requestKey)}`;
+const UNAPPLIED_KEY_WARNING =
+  "Warning: The message was sent, but this T3 server doesn't support --key yet, so sending it again may deliver it twice.";
+
 const threadSendCommand = Command.make("send", {
   ...projectLocationFlags,
   thread: threadArgument,
   message: messageArgument,
+  key: keyFlag,
   outputSchema: outputSchemaFlag,
   wait: waitFlag,
   json: jsonFlag,
 }).pipe(
   Command.withDescription(
-    "Send a message to a thread. A busy thread gets it as its next turn; nothing is interrupted. A thread waiting on a question gets it as the answer.",
+    "Send a message to a thread. A busy thread gets it as its next turn; nothing is interrupted. Without --key, a thread waiting on a question gets the message as the answer.",
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
       const threadId = yield* decodeThreadId(flags.thread);
       const message = yield* readMessageArgument(flags.message);
       const output = yield* readOutputSchema(flags.outputSchema);
+      const clientRequestId = yield* readKeyFlag(flags.key);
+      const requestNamespace =
+        clientRequestId === undefined ? undefined : `cli:thread-send:${threadId}`;
       yield* withThreadTools(
-        flags,
+        requestNamespace === undefined ? flags : { ...flags, requestNamespace },
         Effect.fn("cli.thread.send")(function* (tools) {
           // Work already running when this is sent is not this message's to wait for.
           const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;
-          const requestId = yield* answerPendingQuestion(tools, threadId, message);
+          // Keyed sends are idempotent queued messages and must never answer a pending question.
+          const requestId =
+            clientRequestId === undefined
+              ? yield* answerPendingQuestion(tools, threadId, message)
+              : null;
           if (requestId !== null) {
             if (flags.wait) {
               const { thread } = yield* tools.call(
@@ -1448,9 +1489,22 @@ const threadSendCommand = Command.make("send", {
           }
           const sent = yield* tools.call(
             "t3_thread_send",
-            { threadId, message, mode: "queue", ...output },
+            {
+              threadId,
+              message,
+              mode: "queue",
+              ...output,
+              ...(clientRequestId === undefined ? {} : { clientRequestId }),
+            },
             OrchestratorMcpThreadSendResult,
           );
+          if (
+            clientRequestId !== undefined &&
+            requestNamespace !== undefined &&
+            sent.messageId !== cliSendMessageId(requestNamespace, clientRequestId)
+          ) {
+            yield* Console.error(UNAPPLIED_KEY_WARNING);
+          }
           if (flags.wait) {
             return yield* finishRun(tools, {
               threadId,

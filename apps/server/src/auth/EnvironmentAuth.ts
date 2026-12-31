@@ -106,6 +106,7 @@ export interface McpClientSession {
   readonly peerLink: boolean;
   /** When a peer link's session ends unless it is used again; the linking side keeps this. */
   readonly linkExpiresAt?: DateTime.Utc;
+  readonly requestNamespace?: string;
 }
 
 /** What Connections calls a client session: its label, or its browser and system. */
@@ -682,6 +683,7 @@ export class EnvironmentAuth extends Context.Service<
       readonly label: string;
       readonly access: AuthMcpClientAccess;
       readonly peerLink: boolean;
+      readonly requestNamespace?: string;
       readonly client: AuthClientMetadata;
       /**
        * `otherSessionRevocationCount` read before the sign-in was approved. The session is
@@ -1747,6 +1749,9 @@ export const make = Effect.gen(function* () {
               ? (session.runtimeModeCeiling ?? "approval-required")
               : "read-only",
             peerLink: session.peerLink === true,
+            ...(session.requestNamespace === undefined
+              ? {}
+              : { requestNamespace: session.requestNamespace }),
           } satisfies McpClientSession;
           if (session.peerLink !== true || session.expiresAt === undefined) return client;
           return {
@@ -1786,6 +1791,9 @@ export const make = Effect.gen(function* () {
         ttl: MCP_CLIENT_SESSION_TTL,
         ...(input.access === "read-only" ? {} : { runtimeModeCeiling: input.access }),
         peerLink: input.peerLink,
+        ...(input.requestNamespace === undefined
+          ? {}
+          : { requestNamespace: input.requestNamespace }),
         client: { ...input.client, label: input.label, deviceType: "bot" },
       })
       .pipe(

@@ -5298,6 +5298,223 @@ describe("OrchestratorMcpService thread stop", () => {
   );
 
   it.effect(
+    "keyed CLI queued send replays the real receipt across sessions without answering pending requests",
+    () =>
+      Effect.gen(function* () {
+        const sendThreadId = ThreadId.make("thread:mcp-cli-send-key");
+        const cwd = yield* checkpointWorkspace("mcp-cli-send-key");
+        const activeSession = yield* Ref.make<
+          | {
+              readonly id: ProviderSessionId;
+              readonly events: Queue.Queue<ProviderAdapter.ProviderAdapterEvent>;
+            }
+          | undefined
+        >(undefined);
+        const adapterWithRequests = (
+          base: ProviderAdapter.ProviderAdapter["Service"],
+        ): ProviderAdapter.ProviderAdapter["Service"] => ({
+          ...base,
+          openSession: (input) =>
+            base.openSession(input).pipe(
+              Effect.flatMap((session) =>
+                Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>().pipe(
+                  Effect.flatMap((events) =>
+                    Ref.set(activeSession, { id: input.providerSessionId, events }).pipe(
+                      Effect.as({
+                        ...session,
+                        events: Stream.merge(session.events, Stream.fromQueue(events)),
+                      }),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        });
+        const layerTest = layerIsolatedMcpEnvironment({
+          name: "mcp-cli-send-key",
+          adapters: [adapterWithRequests(liveAdapter(cwd))],
+        });
+        const cliScope = (sessionId: string, requestNamespace?: string): McpInvocationScope => ({
+          environmentId: defaultEnvDescriptor.environmentId,
+          requestNamespace: requestNamespace ?? `client:${sessionId}`,
+          thread: undefined,
+          client: { sessionId, label: "t3 thread cli", access: "full-access" },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        });
+
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const now = yield* DateTime.now;
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("create:cli-send-key"),
+            threadId: sendThreadId,
+            projectId: ProjectId.make("project:mcp-cli-send-key"),
+            title: "CLI send key",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const running = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "provider-turn.updated" &&
+                event.threadId === sendThreadId &&
+                event.payload.status === "running",
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped,
+          );
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("start:cli-send-key"),
+            threadId: sendThreadId,
+            messageId: MessageId.make("message:start:cli-send-key"),
+            text: "initial work",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* worker.drain();
+          yield* Fiber.join(running);
+
+          const beforeRequests = yield* orchestrator.getThreadProjection(sendThreadId);
+          const activeRun = beforeRequests.runs.find((run) => run.status === "running")!;
+          const activeTurn = beforeRequests.providerTurns.find(
+            (turn) => turn.status === "running",
+          )!;
+          const session = yield* Ref.get(activeSession);
+          if (session === undefined) {
+            return yield* Effect.die("expected active provider session");
+          }
+          const questionId = RuntimeRequestId.make("request:cli-send-question");
+          const approvalId = RuntimeRequestId.make("request:cli-send-approval");
+          const pendingReady = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "runtime-request.updated" &&
+                event.threadId === sendThreadId &&
+                event.payload.status === "pending",
+            ),
+            Stream.take(2),
+            Stream.runDrain,
+            Effect.forkScoped,
+          );
+          yield* Effect.forEach(
+            [
+              {
+                type: "runtime_request.updated",
+                driver,
+                threadId: sendThreadId,
+                runtimeRequest: makeRuntimeRequest({
+                  id: questionId,
+                  nodeId: activeRun.rootNodeId!,
+                  providerTurnId: activeTurn.id,
+                  kind: "user_input",
+                  status: "pending",
+                  responseCapability: { type: "live", providerSessionId: session.id },
+                  createdAt: now,
+                }),
+              },
+              {
+                type: "runtime_request.updated",
+                driver,
+                threadId: sendThreadId,
+                runtimeRequest: makeRuntimeRequest({
+                  id: approvalId,
+                  nodeId: activeRun.rootNodeId!,
+                  providerTurnId: activeTurn.id,
+                  kind: "command",
+                  status: "pending",
+                  responseCapability: { type: "live", providerSessionId: session.id },
+                  createdAt: now,
+                }),
+              },
+            ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>,
+            (event) => Queue.offer(session.events, event),
+            { discard: true },
+          );
+          yield* worker.drain();
+          yield* Fiber.join(pendingReady);
+
+          const cliNamespace = `cli:thread-send:${sendThreadId}`;
+          const firstKeyed = yield* service.sendToThread(cliScope("cli-1", cliNamespace), {
+            threadId: sendThreadId,
+            message: "queued with key",
+            mode: "queue",
+            clientRequestId: "retry-1",
+          });
+          // Simulate a lost response: a fresh CLI session retries with the same namespace and key.
+          const secondKeyed = yield* service.sendToThread(cliScope("cli-2", cliNamespace), {
+            threadId: sendThreadId,
+            message: "queued with key",
+            mode: "queue",
+            clientRequestId: "retry-1",
+          });
+          assert.equal(firstKeyed.delivery, "queued");
+          assert.equal(secondKeyed.delivery, "queued");
+          assert.equal(secondKeyed.messageId, firstKeyed.messageId);
+          assert.equal(secondKeyed.runId, firstKeyed.runId);
+
+          const expectedCommandId = OrchestratorMcpService.stableCommandId({
+            scope: cliScope("cli-1", cliNamespace),
+            requestKey: "retry-1",
+            operation: "thread-send",
+          });
+          const receipt = yield* receipts.getByCommandId(expectedCommandId);
+          if (Option.isNone(receipt)) {
+            return yield* Effect.die("expected accepted command receipt");
+          }
+          assert.equal(receipt.value.status, "accepted");
+          assert.equal(receipt.value.threadId, sendThreadId);
+
+          const firstPlain = yield* service.sendToThread(cliScope("cli-3"), {
+            threadId: sendThreadId,
+            message: "plain message",
+            mode: "queue",
+          });
+          const secondPlain = yield* service.sendToThread(cliScope("cli-4"), {
+            threadId: sendThreadId,
+            message: "plain message",
+            mode: "queue",
+          });
+          assert.notEqual(firstPlain.messageId, secondPlain.messageId);
+          assert.notEqual(firstPlain.runId, secondPlain.runId);
+
+          const after = yield* orchestrator.getThreadProjection(sendThreadId);
+          assert.equal(
+            after.messages.filter((message) => message.text === "queued with key").length,
+            1,
+          );
+          assert.equal(
+            after.runs.filter((run) => run.userMessageId === firstKeyed.messageId).length,
+            1,
+          );
+          assert.equal(
+            after.messages.filter((message) => message.text === "plain message").length,
+            2,
+          );
+          for (const id of [questionId, approvalId]) {
+            const pending = after.runtimeRequests.find((request) => request.id === id);
+            assert.isDefined(pending);
+            assert.equal(pending.status, "pending");
+            assert.isNull(pending.resolvedAt);
+          }
+        }).pipe(Effect.provide(layerTest));
+      }),
+  );
+
+  it.effect(
     "task_cancel cancels a parent-queued follow-up and task_status accepts the listed id only from the owner",
     () =>
       Effect.gen(function* () {
