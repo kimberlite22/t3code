@@ -1619,6 +1619,30 @@ describe("composerDraftStore modelSelection", () => {
     },
   );
 
+  it("restores a released model pick only when no other model was picked meanwhile", () => {
+    const store = useComposerDraftStore.getState();
+    const first = modelSelection(CODEX_DRIVER, "gpt-5.5", { fastMode: false });
+    store.setPrompt(threadRef, "keep this follow-up");
+    store.setModelSelection(threadRef, first, { explicit: true });
+    const released = draftFor(threadId, TEST_ENVIRONMENT_ID)!.modelSelectionByProvider[
+      CODEX_INSTANCE
+    ]!;
+    store.releaseModelSelection(threadRef, released);
+
+    store.restoreModelSelection(threadRef, released);
+    expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.modelSelectionExplicit).toBe(true);
+    expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.modelSelectionByProvider[CODEX_INSTANCE]).toBe(
+      released,
+    );
+
+    store.releaseModelSelection(threadRef, released);
+    const replacement = modelSelection(CODEX_DRIVER, "gpt-5.4");
+    store.setModelSelection(threadRef, replacement, { explicit: true });
+    const current = draftFor(threadId, TEST_ENVIRONMENT_ID)!;
+    store.restoreModelSelection(threadRef, released);
+    expect(draftFor(threadId, TEST_ENVIRONMENT_ID)).toBe(current);
+  });
+
   it("releases an inactive thread pick only after its queued model becomes durable", () => {
     const store = useComposerDraftStore.getState();
     const pick = modelSelection(CODEX_DRIVER, "gpt-5.5", { fastMode: false });

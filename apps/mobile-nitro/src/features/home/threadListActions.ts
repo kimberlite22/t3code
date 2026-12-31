@@ -47,8 +47,10 @@ import {
   threadDropBusyAtom,
 } from "../../state/threadOrder.ts";
 import {
+  composerSettingsAtom,
   environmentThreadShells,
   releaseSavedModelPick,
+  restoreSavedModelPick,
   showLatestThreadRows,
   steadyNavigationThreadShellsAtom,
   steadyShellsHoldingAtom,
@@ -696,6 +698,15 @@ export async function autoReview(
   /** The composer's model pick when it is not saved on the thread yet. */
   picked?: ModelSelection,
 ): Promise<boolean> {
+  const ref = { environmentId, threadId };
+  const released =
+    review.mode !== "off" &&
+    picked !== undefined &&
+    appAtomRegistry.get(composerSettingsAtom(ref)).modelSelection === picked
+      ? picked
+      : undefined;
+  // Release before awaiting so a follow-up sent immediately uses the agent's model.
+  if (released !== undefined) releaseSavedModelPick(ref, released);
   const result =
     review.mode === "off"
       ? await runAtomCommand(
@@ -718,6 +729,7 @@ export async function autoReview(
           { reportFailure: false },
         );
   if (result._tag === "Failure") {
+    if (released !== undefined) restoreSavedModelPick(ref, released);
     alert(
       m(msg("Failed to change reviews")),
       failureText(result.cause, m(msg("The thread could not be changed."))),
@@ -725,9 +737,8 @@ export async function autoReview(
     return false;
   }
   const outcome = "startsWhenIdle" in result.value ? result.value : "off";
-  if (picked !== undefined && outcome !== "off" && outcome.picked !== undefined) {
-    // The pick reviews now, so the composer goes back to the agent's model.
-    releaseSavedModelPick({ environmentId, threadId }, picked);
+  if (released !== undefined && outcome !== "off" && outcome.picked === undefined) {
+    restoreSavedModelPick(ref, released);
   }
   alert(autoReviewMessage(outcome, m), "");
   return true;

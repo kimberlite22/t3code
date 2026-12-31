@@ -16,7 +16,11 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { threadEnvironment } from "../../state/threads";
-import { releaseComposerDraftModelSelection } from "../../state/use-composer-drafts";
+import {
+  getComposerDraftSnapshot,
+  releaseComposerDraftModelSelection,
+  restoreComposerDraftModelSelection,
+} from "../../state/use-composer-drafts";
 
 /** Gives a thread its review setup. Resolves false when nothing changed, after saying why. */
 export async function runAutoReview(
@@ -27,6 +31,15 @@ export async function runAutoReview(
   picked?: ModelSelection,
 ): Promise<boolean> {
   const quiet = { reportFailure: false };
+  const draftKey = scopedThreadKey(environmentId, threadId);
+  const released =
+    review.mode !== "off" &&
+    picked !== undefined &&
+    getComposerDraftSnapshot(draftKey).modelSelection === picked
+      ? picked
+      : undefined;
+  // Release before awaiting so a follow-up sent immediately uses the agent's model.
+  if (released !== undefined) releaseComposerDraftModelSelection(draftKey, released);
   const result =
     review.mode === "off"
       ? await runAtomCommand(
@@ -50,13 +63,13 @@ export async function runAutoReview(
         );
   if (result._tag === "Success") {
     const outcome = "startsWhenIdle" in result.value ? result.value : "off";
-    if (picked !== undefined && outcome !== "off" && outcome.picked !== undefined) {
-      // The pick reviews now, so the composer goes back to the agent's model.
-      releaseComposerDraftModelSelection(scopedThreadKey(environmentId, threadId), picked);
+    if (released !== undefined && outcome !== "off" && outcome.picked === undefined) {
+      restoreComposerDraftModelSelection(draftKey, released);
     }
     Dialog.alert(autoReviewMessage(outcome, m));
     return true;
   }
+  if (released !== undefined) restoreComposerDraftModelSelection(draftKey, released);
   Dialog.alert(
     m(msg("Failed to change reviews")),
     errorDisplayMessage(squashAtomCommandFailure(result), m) ??
