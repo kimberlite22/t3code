@@ -371,4 +371,62 @@ it.layer(layerTest)("threads the user hides from agents", (it) => {
       );
     }),
   );
+
+  it.effect(
+    "hides delegatedFrom from agents on linked remote delegations while preserving it internally",
+    () =>
+      Effect.gen(function* () {
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const remoteParentId = ThreadId.make("thread:remote-secret-parent");
+        const linkedHiddenClient: McpInvocationContext.McpInvocationScope = {
+          environmentId,
+          requestNamespace: "client:linked-hidden",
+          thread: undefined,
+          client: {
+            sessionId: "linked-session",
+            label: "Laptop",
+            access: "full-access",
+            linked: true,
+            sourceHidden: true,
+          },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 0,
+        };
+        const { threadId: remoteTaskId } = yield* succeed<{ threadId: ThreadId }>(
+          linkedHiddenClient,
+          "t3_thread_launch",
+          {
+            projectId,
+            title: "Delegated task",
+            modelSelection,
+            message: "Run remotely.",
+            delegatedFrom: {
+              environmentId: EnvironmentId.make("env-remote"),
+              threadId: remoteParentId,
+              title: "Another thread",
+            },
+          },
+        );
+        const stored = yield* projections.getThreadProjection(remoteTaskId);
+        assert.deepEqual(stored.thread.delegatedFrom, {
+          environmentId: EnvironmentId.make("env-remote"),
+          threadId: remoteParentId,
+          title: "Another thread",
+        });
+        assert.equal(stored.thread.delegatedFromHidden, true);
+        assert.equal(stored.thread.createdBy, "user");
+        assert.equal(stored.thread.creationSource, "web");
+
+        for (const scope of [agentIn(remoteTaskId), externalClient]) {
+          const read = yield* succeed<unknown>(scope, "t3_thread_read", { threadId: remoteTaskId });
+          assert.notInclude(JSON.stringify(read), remoteParentId);
+          assert.notInclude(JSON.stringify(read), "delegatedFrom");
+          const listed = yield* succeed<unknown>(scope, "t3_thread_list", {
+            allProjects: true,
+            includeSubagents: true,
+          });
+          assert.notInclude(JSON.stringify(listed), remoteParentId);
+        }
+      }),
+  );
 });

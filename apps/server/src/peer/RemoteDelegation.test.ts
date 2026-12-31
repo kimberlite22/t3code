@@ -114,6 +114,8 @@ interface BoxThread {
   readonly linkOrigin: Ref.Ref<{ readonly sessionId: string; readonly label: string } | null>;
   /** The parent the launch names, so the thread there can link back to it. */
   readonly delegatedFrom: Ref.Ref<ThreadLaunch.ThreadLaunchInput["delegatedFrom"] | null>;
+  /** Whether the launch marked its remote parent hidden from agents. */
+  readonly delegatedFromHidden: Ref.Ref<boolean>;
   /** The model and modes it was launched with. */
   readonly launchedWith: Ref.Ref<LaunchedWith | null>;
   /** The first message the thread there was launched with. */
@@ -172,6 +174,7 @@ const makeBoxThread = Effect.gen(function* () {
       null,
     ),
     delegatedFrom: yield* Ref.make<ThreadLaunch.ThreadLaunchInput["delegatedFrom"] | null>(null),
+    delegatedFromHidden: yield* Ref.make(false),
     launchedWith: yield* Ref.make<LaunchedWith | null>(null),
     message: yield* Ref.make<string | null>(null),
     status: yield* Ref.make<OrchestrationV2Run["status"]>("running"),
@@ -726,6 +729,9 @@ const boxToolkitLayer = (thread: BoxThread) => {
               Ref.set(thread.launched, input.threadId!).pipe(
                 Effect.andThen(Ref.set(thread.linkOrigin, input.linkOrigin ?? null)),
                 Effect.andThen(Ref.set(thread.delegatedFrom, input.delegatedFrom ?? null)),
+                Effect.andThen(
+                  Ref.set(thread.delegatedFromHidden, input.delegatedFromHidden === true),
+                ),
                 Effect.andThen(Ref.set(thread.message, input.initialMessage?.text ?? null)),
                 Effect.andThen(
                   Ref.set(thread.launchedWith, {
@@ -2695,7 +2701,7 @@ it.effect("refuses delegate_task branch on linked environments with a clear reas
 );
 
 it.effect(
-  "a hidden parent delegates remotely without leaking delegatedFrom and still wakes on completion",
+  "a hidden parent keeps remote delegatedFrom hidden from agents and still wakes on completion",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -2709,7 +2715,12 @@ it.effect(
         yield* Ref.set(b.sourceHiddenHeaders, []);
 
         const delegated = yield* delegateToBox(a);
-        expect(yield* Ref.get(thread.delegatedFrom)).toBeNull();
+        expect(yield* Ref.get(thread.delegatedFrom)).toEqual({
+          environmentId: laptop.environmentId,
+          threadId: parentThreadId,
+          title: "Another thread",
+        });
+        expect(yield* Ref.get(thread.delegatedFromHidden)).toBe(true);
         expect(yield* Ref.get(b.sourceHiddenHeaders)).toContain("1");
         expect(delegated.link).toBe(
           `[Delegated task](t3-thread://v2/${box.environmentId}/${delegated.remoteChild.threadId})`,

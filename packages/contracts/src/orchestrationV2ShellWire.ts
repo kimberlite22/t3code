@@ -73,6 +73,7 @@ export const THREAD_SHELL_WIRE_POLICY = {
   historyOrigin: "keep",
   linkOrigin: "keep",
   delegatedFrom: "keep",
+  delegatedFromHidden: "keep",
   workflowRun: "keep",
   swarm: "keep",
   handoff: "keep",

@@ -107,6 +107,7 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
       // Nor is a fork a step of the run or a peer of the swarm its source was in, or part of its move.
       const {
         delegatedFrom: _delegatedFrom,
+        delegatedFromHidden: _delegatedFromHidden,
         workflowRun: _workflowRun,
         swarm: _swarm,
         handoff: _handoff,

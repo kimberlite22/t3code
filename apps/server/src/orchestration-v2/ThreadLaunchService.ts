@@ -150,6 +150,8 @@ export interface ThreadLaunchInput {
   readonly linkOrigin?: OrchestrationV2LinkOrigin;
   /** The parent there, when that environment's agent delegated this as a task. */
   readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
+  /** The remote parent in `delegatedFrom` is hidden from agents on its peer. */
+  readonly delegatedFromHidden?: true;
   /** The workflow run this thread is an agent step of. */
   readonly workflowRun?: OrchestrationV2WorkflowOrigin;
   /** The message swarm this thread is a peer of. */
@@ -1852,6 +1854,7 @@ const make = Effect.gen(function* () {
                 : { importedNativeThread: input.importedNativeThread }),
               ...(input.linkOrigin === undefined ? {} : { linkOrigin: input.linkOrigin }),
               ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
+              ...(input.delegatedFromHidden === true ? { delegatedFromHidden: true as const } : {}),
               ...(input.workflowRun === undefined ? {} : { workflowRun: input.workflowRun }),
               ...(input.swarm === undefined ? {} : { swarm: input.swarm }),
               createdBy: input.createdBy,

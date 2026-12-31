@@ -4880,7 +4880,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // Only stamped work names a remote parent, so a client cannot claim one.
       ...(command.linkOrigin === undefined || command.delegatedFrom === undefined
         ? {}
-        : { delegatedFrom: command.delegatedFrom }),
+        : {
+            delegatedFrom: command.delegatedFrom,
+            ...(command.delegatedFromHidden === true ? { delegatedFromHidden: true } : {}),
+          }),
       ...(command.workflowRun === undefined ? {} : { workflowRun: command.workflowRun }),
       ...(swarm === undefined ? {} : { swarm }),
       lineage: {

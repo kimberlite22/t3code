@@ -68,6 +68,7 @@ export function makeSubagentChildThread(input: {
   // Nor does a subagent take part in its parent's move, or join its group.
   const {
     delegatedFrom: _delegatedFrom,
+    delegatedFromHidden: _delegatedFromHidden,
     handoff: _handoff,
     group: _group,
     // The user hides one thread, and a hidden subagent could not be read by its own parent.

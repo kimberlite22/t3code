@@ -1181,7 +1181,7 @@ const LIVE_LISTED_THREAD_STATUSES: ReadonlySet<OrchestratorMcpThreadListItem["st
 /** Where a thread came from, without naming a thread the user hides from this caller. */
 function threadOrigin(
   scope: McpInvocationScope,
-  thread: Pick<OrchestrationV2ThreadShell, "lineage" | "delegatedFrom">,
+  thread: Pick<OrchestrationV2ThreadShell, "lineage" | "delegatedFrom" | "delegatedFromHidden">,
   hidden: ReadonlySet<ThreadId>,
 ): Pick<
   OrchestratorMcpThreadListItem,
@@ -1194,6 +1194,7 @@ function threadOrigin(
       ? { parentThreadId: null, relationshipToParent: null }
       : { parentThreadId, relationshipToParent }),
     ...(delegatedFrom == null ||
+    thread.delegatedFromHidden === true ||
     (delegatedFrom.environmentId === scope.environmentId && hidden.has(delegatedFrom.threadId))
       ? {}
       : { delegatedFrom }),

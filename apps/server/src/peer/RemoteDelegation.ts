@@ -398,16 +398,13 @@ const make = Effect.gen(function* () {
             : {}),
           message: task,
           clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
-          // Visible parents link the remote child back to themselves; hidden parents leave no trace.
-          ...(parentHidden
-            ? {}
-            : {
-                delegatedFrom: {
-                  environmentId: hereId,
-                  threadId: parent.thread.id,
-                  title: parent.thread.title,
-                },
-              }),
+          // Keep delegatedFrom for usage reporting, auto-settling, and user-sidebar nesting;
+          // the peer hides it from agents via T3-Source-Hidden, and older peers see a generic title.
+          delegatedFrom: {
+            environmentId: hereId,
+            threadId: parent.thread.id,
+            title: parentHidden ? "Another thread" : parent.thread.title,
+          },
         })
         .pipe(
           Effect.catchIf(
