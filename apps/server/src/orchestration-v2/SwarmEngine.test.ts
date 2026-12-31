@@ -1440,6 +1440,11 @@ it.live(
         { baseBranch: "main", baseCommit },
       );
       expect(yield* inspect).toMatchObject({ dirty: false, unmerged: false });
+      yield* fs.writeFileString(path.join(cwd, ".git", "info", "exclude"), ".env\n");
+      yield* fs.writeFileString(path.join(worktreePath, ".env"), "SECRET=1\n");
+      expect((yield* inspect).dirty).toBe(true);
+      yield* fs.remove(path.join(worktreePath, ".env"));
+      expect((yield* inspect).dirty).toBe(false);
       yield* fs.writeFileString(path.join(worktreePath, "new.txt"), "work");
       expect((yield* inspect).dirty).toBe(true);
       yield* run(worktreePath, "add", "new.txt");

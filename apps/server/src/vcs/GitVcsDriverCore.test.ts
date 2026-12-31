@@ -9106,9 +9106,9 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             pathService.join(worktreePath, "node_modules"),
           ).toSorted();
 
-          // Force so the test reaches folder deletion past the .env.local ignored-files guard.
+          // Storage cleanup's default: ignored files do not count as local changes.
           const result = yield* Effect.result(
-            driver.removeWorktree({ cwd, path: worktreePath, force: true }),
+            driver.removeWorktree({ cwd, path: worktreePath, allowIgnored: true }),
           );
           NodeFS.chmodSync(blocked, 0o755);
 
@@ -9288,7 +9288,11 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         Effect.gen(function* () {
           const cwd = yield* makeTmpDir();
           const { initialBranch } = yield* initRepoWithCommit(cwd);
-          yield* writeTextFile(cwd, ".gitignore", ".env\nnode_modules/\nbuild/\n*.tsbuildinfo\n");
+          yield* writeTextFile(
+            cwd,
+            ".gitignore",
+            ".env\nnode_modules/\nbuild/\nout/\n*.tsbuildinfo\n",
+          );
           yield* git(cwd, ["add", ".gitignore"]);
           yield* git(cwd, ["commit", "-m", "ignore local data"]);
           const pathService = yield* Path.Path;
@@ -9306,20 +9310,23 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           yield* writeTextFile(worktreePath, ".env", "SECRET=1\n");
           yield* writeTextFile(worktreePath, "node_modules/pkg/index.js", "x\n");
           yield* writeTextFile(worktreePath, "build/out.txt", "output\n");
+          yield* writeTextFile(worktreePath, "out/bundle.js", "bundle\n");
           yield* writeTextFile(worktreePath, "tsconfig.tsbuildinfo", "{}\n");
 
           const refused = yield* Effect.result(driver.removeWorktree({ cwd, path: worktreePath }));
           assert.isTrue(Result.isFailure(refused));
           if (Result.isFailure(refused)) {
             assert.include(refused.failure.detail, ".env");
+            assert.include(refused.failure.detail, "build/");
+            assert.include(refused.failure.detail, "out/");
+            assert.include(refused.failure.detail, "force: true");
+            assert.notInclude(refused.failure.detail, "--force");
             assert.notInclude(refused.failure.detail, "node_modules");
-            assert.notInclude(refused.failure.detail, "build/");
             assert.notInclude(refused.failure.detail, "tsbuildinfo");
           }
           assert.isTrue(NodeFS.existsSync(pathService.join(worktreePath, ".env")));
 
-          NodeFS.unlinkSync(pathService.join(worktreePath, ".env"));
-          yield* driver.removeWorktree({ cwd, path: worktreePath });
+          yield* driver.removeWorktree({ cwd, path: worktreePath, allowIgnored: true });
           assert.isFalse(NodeFS.existsSync(worktreePath));
         }),
     );

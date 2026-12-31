@@ -21,6 +21,7 @@ import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import { ProjectService } from "../project/ProjectService.ts";
 import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
+import { checkUnexpectedIgnoredFiles } from "../vcs/worktreeRemoval.ts";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import { ACTIVE_RUN_STATUSES, ThreadManagementService } from "./ThreadManagementService.ts";
 import { ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
@@ -628,6 +629,13 @@ export const inspectWorktree = Effect.fn("SwarmHost.inspectWorktree")(function* 
     operation: "Swarm.status",
     args: ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"],
   });
+  const ignored = status.stdout
+    ? { truncated: false, files: [] }
+    : yield* checkUnexpectedIgnoredFiles({
+        operation: "Swarm.ignored",
+        cwd: worktreePath,
+        execute: git.execute,
+      });
   const ahead = yield* git.execute({
     cwd: worktreePath,
     operation: "Swarm.unmerged",
@@ -640,5 +648,9 @@ export const inspectWorktree = Effect.fn("SwarmHost.inspectWorktree")(function* 
       base.commitSha,
     ],
   });
-  return { ...check, dirty: !!status.stdout, unmerged: !!ahead.stdout };
+  return {
+    ...check,
+    dirty: Boolean(status.stdout) || ignored.truncated || ignored.files.length > 0,
+    unmerged: !!ahead.stdout,
+  };
 }, Effect.mapError(asFailure));

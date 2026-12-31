@@ -31,8 +31,6 @@ const KNOWN_BUILD_OUTPUT_ENTRIES = new Set([
   ".ruff_cache",
   "__pycache__",
   "dist",
-  "build",
-  "out",
   "target",
   "coverage",
 ]);
@@ -43,6 +41,38 @@ function isKnownBuildOutput(entryPath: string): boolean {
   const base = slash === -1 ? trimmed : trimmed.slice(slash + 1);
   return KNOWN_BUILD_OUTPUT_ENTRIES.has(base) || base.endsWith(".tsbuildinfo");
 }
+
+export const checkUnexpectedIgnoredFiles = Effect.fn("WorktreeRemoval.checkUnexpectedIgnoredFiles")(
+  function* (input: {
+    readonly operation: string;
+    readonly cwd: string;
+    readonly execute: GitVcsDriver.GitVcsDriver["Service"]["execute"];
+    readonly env?: Readonly<Record<string, string>>;
+  }) {
+    const ignored = yield* input.execute({
+      operation: input.operation,
+      cwd: input.cwd,
+      args: [
+        "status",
+        "--porcelain",
+        "-z",
+        "--ignored=matching",
+        "--untracked-files=normal",
+        "--ignore-submodules=none",
+      ],
+      maxOutputBytes: STATUS_CHECK_MAX_BYTES,
+      appendTruncationMarker: true,
+      timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS,
+      ...(input.env === undefined ? {} : { env: input.env }),
+    });
+    const files = ignored.stdout
+      .split("\0")
+      .filter((entry) => entry.startsWith("!! "))
+      .map((entry) => entry.slice(3))
+      .filter((entryPath) => entryPath !== "" && !isKnownBuildOutput(entryPath));
+    return { truncated: ignored.stdoutTruncated, files };
+  },
+);
 const CREATION_LOCK_REASON =
   /^t3-create-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 // Git's own removal and the checks that mirror it share one bound.
@@ -139,6 +169,7 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
   readonly worktreePath: string;
   readonly force: boolean;
   readonly allowUntracked?: boolean;
+  readonly allowIgnored?: boolean;
   readonly execute: GitVcsDriver.GitVcsDriver["Service"]["execute"];
   readonly run: (args: ReadonlyArray<string>, cwd: string) => Effect.Effect<A, E, R>;
 }) {
@@ -328,35 +359,22 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
       return yield* refuse(
         `'${worktreePath}' contains modified or untracked files, use --force to delete it`,
       );
-    const ignored = yield* input.execute({
-      operation: input.operation,
-      cwd: worktreePath,
-      args: [
-        "status",
-        "--porcelain",
-        "-z",
-        "--ignored=matching",
-        "--untracked-files=no",
-        "--ignore-submodules=none",
-      ],
-      maxOutputBytes: STATUS_CHECK_MAX_BYTES,
-      appendTruncationMarker: true,
-      timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS,
-      env: boundEnv,
-    });
-    if (ignored.stdoutTruncated)
-      return yield* refuse(
-        `'${worktreePath}' has ignored files that could not all be listed, use --force to delete it`,
-      );
-    const unexpectedIgnored = ignored.stdout
-      .split("\0")
-      .filter((entry) => entry.startsWith("!! "))
-      .map((entry) => entry.slice(3))
-      .filter((entryPath) => entryPath !== "" && !isKnownBuildOutput(entryPath));
-    if (unexpectedIgnored.length > 0)
-      return yield* refuse(
-        `'${worktreePath}' contains ignored files (${unexpectedIgnored.join(", ")}), use --force to delete it`,
-      );
+    if (!input.allowIgnored) {
+      const ignored = yield* checkUnexpectedIgnoredFiles({
+        operation: input.operation,
+        cwd: worktreePath,
+        execute: input.execute,
+        env: boundEnv,
+      });
+      if (ignored.truncated)
+        return yield* refuse(
+          `'${worktreePath}' has ignored files that could not all be listed; pass force: true to delete it.`,
+        );
+      if (ignored.files.length > 0)
+        return yield* refuse(
+          `'${worktreePath}' contains ignored files (${ignored.files.join(", ")}); pass force: true to delete it.`,
+        );
+    }
   }
 
   const failedToDelete = (cause: unknown) => refuse(`failed to delete '${worktreePath}'`, cause);
