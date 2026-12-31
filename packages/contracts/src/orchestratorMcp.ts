@@ -222,6 +222,12 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
         "'shared' (default): parent checkout. 'worktree': new prepared checkout from the parent commit, for a separate checkout or PR per child. Uncommitted edits stay out. In another project: its own folder, or a checkout from its default branch.",
     }),
   ),
+  branch: Schema.optional(
+    GitRefName.annotate({
+      description:
+        "Branch name when isolation is 'worktree'. Collisions still receive a unique suffix.",
+    }),
+  ),
   mode: Schema.optional(
     Schema.Literals(["async", "wait"]).annotate({
       description:
@@ -313,6 +319,12 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   executedModel: Schema.optional(OrchestratorMcpExecutedModel),
   options: Schema.optional(Schema.Array(ProviderOptionSelection)),
   summary: Schema.NullOr(Schema.String),
+  earlierMessages: Schema.optional(
+    Schema.Array(Schema.String).annotate({
+      description:
+        "Last non-empty assistant message from each earlier run of this task before `summary` in chronological order, present only when there is at least one.",
+    }),
+  ),
   resultContextTransferId: Schema.NullOr(ContextTransferId),
   hasPendingQuestion: Schema.Boolean.annotate({
     description:

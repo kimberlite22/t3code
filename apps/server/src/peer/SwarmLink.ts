@@ -43,6 +43,7 @@ const Request = Schema.Struct({
   peer: SwarmPeer,
   operation: Schema.Literals(["watch", "inspect", "remove", "snapshot", "archive"]),
   force: Schema.optional(Schema.Boolean),
+  removeSharedWorktrees: Schema.optional(Schema.Boolean),
   reply: Schema.optional(SwarmReply),
 });
 const decode = Schema.decodeUnknownEffect(Request);
@@ -68,6 +69,8 @@ const response = HttpClientResponse.schemaBodyJson(
     snapshot: Schema.optional(Snapshot),
     check: Schema.optional(SwarmStranded),
     pending: Schema.optional(Pending),
+    removedWorktreePath: Schema.optional(Schema.String),
+    sharedThreadIds: Schema.optional(Schema.Array(ThreadId)),
     error: Schema.optional(Schema.String),
   }),
 );
@@ -119,9 +122,9 @@ export const makeBridge = Effect.fn("SwarmLink.make")(function* (local: Local) {
     access: Parameters<typeof assertTargetWithinLimits>[0]["runtimeMode"],
     body: unknown,
   ) {
-    const { swarm, peer, reply, operation, force } = yield* decode(body).pipe(
-      Effect.mapError(() => invalid("Invalid link request.")),
-    );
+    const { swarm, peer, reply, operation, force, removeSharedWorktrees } = yield* decode(
+      body,
+    ).pipe(Effect.mapError(() => invalid("Invalid link request.")));
     if (peer.environmentId !== local.here || peer.swarmId !== swarm.swarmId)
       return yield* invalid("This thread does not belong to this link.");
     // A deleted peer still answers for its worktree, so its swarm can settle.
@@ -157,14 +160,26 @@ export const makeBridge = Effect.fn("SwarmLink.make")(function* (local: Local) {
       )
         return yield* invalid("Linked checkout changed. Worktree retained.");
       const check = yield* local.inspect(s, p);
-      if (check.working)
+      // local.inspect folds blocking threads into working; let local.remove handle blockers on override.
+      const peerWorking =
+        force === true && removeSharedWorktrees === true
+          ? yield* local.isWorking(p.threadId)
+          : check.working;
+      if (peerWorking)
         return yield* invalid(
           "Linked peer is still stopping. Worktree retained. Retry after it stops.",
         );
       if (!force && (check.dirty || check.unmerged))
         return yield* invalid("Linked worktree has new work. Worktree retained.");
-      yield* local.remove(s, p, force === true);
-      return {};
+      const removed = yield* local.remove(s, p, force === true, removeSharedWorktrees === true);
+      return removed === undefined
+        ? {}
+        : {
+            removedWorktreePath: removed.worktreePath,
+            ...(removed.sharedThreadIds.length > 0
+              ? { sharedThreadIds: removed.sharedThreadIds }
+              : {}),
+          };
     }
     if (operation === "archive") {
       yield* local.archiveThread(t.id).pipe(
@@ -290,10 +305,25 @@ export const makeBridge = Effect.fn("SwarmLink.make")(function* (local: Local) {
       const { check } = yield* exchange({ operation: "inspect", swarm, peer });
       return check ?? (yield* invalid("No linked worktree report."));
     }),
-    remove: (swarm, peer, force) =>
+    remove: (swarm, peer, force, removeSharedWorktrees = false) =>
       peer.environmentId === local.here
-        ? local.remove(swarm, peer, force)
-        : exchange({ operation: "remove", swarm, peer, force }).pipe(Effect.asVoid),
+        ? local.remove(swarm, peer, force, removeSharedWorktrees)
+        : exchange({
+            operation: "remove",
+            swarm,
+            peer,
+            force,
+            ...(removeSharedWorktrees ? { removeSharedWorktrees } : {}),
+          }).pipe(
+            Effect.map((reply) =>
+              reply.removedWorktreePath === undefined
+                ? undefined
+                : {
+                    worktreePath: reply.removedWorktreePath,
+                    sharedThreadIds: reply.sharedThreadIds ?? [],
+                  },
+            ),
+          ),
     archive: (swarm, peer) =>
       peer.environmentId === local.here
         ? local.archive(swarm, peer)
