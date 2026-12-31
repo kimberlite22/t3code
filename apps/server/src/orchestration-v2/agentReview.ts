@@ -50,6 +50,7 @@ export function reviewOutcome(
   if (round.some((task) => isOrchestrationV2WorkActive(task.status) || task.status === "idle")) {
     return "running";
   }
+  if (round.length < (round[0]?.review.plannedReviewers ?? 0)) return "failed";
   const verdicts = round.flatMap((task) => task.review.verdict ?? []);
   if (verdicts.length === 0) {
     return round.some((task) => task.status === "cancelled" || task.status === "interrupted")
@@ -361,8 +362,10 @@ export function findingsMessage(
 
 export const reportMessage = (round: ReadonlyArray<ReviewerTask>, outcome: ReviewOutcome) =>
   [
-    outcome === "failed"
-      ? "The review ended without a verdict. This work was not reviewed."
-      : "The review asked for changes. The agent was not told.",
+    round.length < (round[0]?.review.plannedReviewers ?? 0)
+      ? `Only ${round.length} of ${round[0]?.review.plannedReviewers} reviewers started. The review is incomplete.`
+      : outcome === "failed"
+        ? "The review ended without a verdict. This work was not reviewed."
+        : "The review asked for changes. The agent was not told.",
     reviewerSections(round),
   ].join("\n\n");

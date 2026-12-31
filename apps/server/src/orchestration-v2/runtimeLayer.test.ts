@@ -5499,6 +5499,7 @@ it.layer(layerAgentReviewTest)("AgentReviewService restart recovery", (it) => {
       readonly agentReview?: { readonly mode: "on" | "off" };
       readonly disableContinue?: true;
       readonly autoReviewer?: true;
+      readonly plannedReviewers?: number;
     },
   ) {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -5607,6 +5608,9 @@ it.layer(layerAgentReviewTest)("AgentReviewService restart recovery", (it) => {
         review: {
           roundId,
           reviewerId: "reviewer-1",
+          ...(options.plannedReviewers === undefined
+            ? {}
+            : { plannedReviewers: options.plannedReviewers }),
           fromRunId: parentRun.id,
           runId: parentRun.id,
           round: 1,
@@ -5641,6 +5645,8 @@ it.layer(layerAgentReviewTest)("AgentReviewService restart recovery", (it) => {
       const realThreads = yield* ThreadManagementService.ThreadManagementService;
       const now = yield* DateTime.now;
       const eligible = yield* seedReviewed("eligible", { verdict: "changes_requested" });
+      const partial = yield* seedReviewed("partial", { verdict: "approved", plannedReviewers: 2 });
+      const approved = yield* seedReviewed("approved", { verdict: "approved" });
       const autoOn = yield* seedReviewed("auto-on", {
         agentReview: { mode: "on" },
         autoReviewer: true,
@@ -5742,6 +5748,8 @@ it.layer(layerAgentReviewTest)("AgentReviewService restart recovery", (it) => {
       const { threadIds: initialListed } =
         yield* projections.listPendingReviewCoordinationThreadIds(yield* DateTime.now);
       assert.isTrue(initialListed.includes(eligible.threadId));
+      assert.isTrue(initialListed.includes(partial.threadId));
+      assert.isFalse(initialListed.includes(approved.threadId));
       assert.isTrue(initialListed.includes(autoOn.threadId));
       assert.isTrue(initialListed.includes(disabled.threadId));
       assert.isTrue(initialListed.includes(restartPending.threadId));
@@ -5787,8 +5795,21 @@ it.layer(layerAgentReviewTest)("AgentReviewService restart recovery", (it) => {
         );
       });
       yield* runStart(
-        [...skipped.map((entry) => entry.threadId), autoOn.threadId, eligible.threadId],
+        [
+          ...skipped.map((entry) => entry.threadId),
+          autoOn.threadId,
+          partial.threadId,
+          eligible.threadId,
+        ],
         eligible.threadId,
+      );
+      const partialAfter = yield* orchestrator.getThreadProjection(partial.threadId);
+      assert.isDefined(partialAfter.thread.attention);
+      assert.lengthOf(partialAfter.subagents, 1);
+      assert.isFalse(
+        (yield* projections.listPendingReviewCoordinationThreadIds(
+          yield* DateTime.now,
+        )).threadIds.includes(partial.threadId),
       );
       const eligibleAfterFirst = yield* orchestrator.getThreadProjection(eligible.threadId);
       assert.lengthOf(
