@@ -108,6 +108,7 @@ import * as Stream from "effect/Stream";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
+  earlierSubagentMessages,
   subagentResultForRun,
   subagentStopNotice,
   delegatedTaskProgress,
@@ -133,6 +134,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import { freeBranchName } from "../workspace/TaskFolders.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
@@ -1272,12 +1274,15 @@ function threadDetail(
   nowMs: number,
   firstPage: boolean,
   hidden: ReadonlySet<ThreadId>,
+  includeUsage = true,
 ): OrchestratorMcpThreadDetail {
   const pendingQuestionRequestIds = liveQuestionRequestIds(projection);
   const backgroundWork = threadBackgroundWork(shell, hidden);
   const pendingBackgroundTasks = backgroundWork.pendingBackgroundTasks ?? [];
   return {
-    ...(projection.threadTokens === undefined ? {} : { threadTokens: projection.threadTokens }),
+    ...(includeUsage && projection.threadTokens !== undefined
+      ? { threadTokens: projection.threadTokens }
+      : {}),
     threadId: projection.thread.id,
     projectId: projection.thread.projectId,
     title: projection.thread.title,
@@ -1343,10 +1348,11 @@ function runExecutedModel(
 function threadRun(
   projection: Pick<OrchestrationV2ThreadProjection, "providerTurns">,
   run: OrchestrationV2Run,
+  includeUsage = true,
 ): OrchestratorMcpThreadRun {
   const executedModel = runExecutedModel(projection, run);
   return {
-    ...(run.usage === undefined ? {} : { usage: run.usage }),
+    ...(includeUsage && run.usage !== undefined ? { usage: run.usage } : {}),
     runId: run.id,
     ordinal: run.ordinal,
     status: run.status,
@@ -2475,36 +2481,82 @@ const make = Effect.gen(function* () {
     const runsNeedingText = [summaryRun, latestSummaryRun].filter(
       (run): run is OrchestrationV2Run => run !== undefined,
     );
-    // Only the task's own result looks back for its report, and only among its own runs.
+    // Only the task's own result looks back for its report and earlier messages.
+    const includeEarlierMessages = isTerminalTaskStatus(status) && taskResultRun !== undefined;
     const reportRuns =
-      task.result === null &&
       taskResultRun !== undefined &&
-      runsNeedingText.some((run) => run.id === taskResultRun.id)
+      (runsNeedingText.some((run) => run.id === taskResultRun.id) || includeEarlierMessages)
         ? delegatedTaskReportRuns(childControls, taskResultRun)
         : [];
-    const resultRunIds = [...new Set([...runsNeedingText, ...reportRuns].map((run) => run.id))];
-    const resultRecords =
-      resultRunIds.length === 0
-        ? { messages: [], turnItems: [] }
-        : yield* threadManagement
-            .getThreadRecords(task.childThreadId, ["messages", "turnItems"], {
-              messageRoles: ["assistant"],
-              messageRunIds: resultRunIds,
-              turnItemRunIds: resultRunIds,
-              turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
-            })
-            .pipe(Effect.mapError(threadManagementFailure));
+    const resultRuns = includeEarlierMessages
+      ? [...runsNeedingText, ...reportRuns, taskResultRun]
+      : [...runsNeedingText, ...reportRuns];
+    const resultRunIds = [...new Set(resultRuns.map((run) => run.id))];
+    const emptyMessages: OrchestrationV2ThreadProjection["messages"] = [];
+    const emptyTurnItems: ReadonlyArray<OrchestrationV2TurnItem> = [];
+    let resultRecords: {
+      readonly messages: OrchestrationV2ThreadProjection["messages"];
+      readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
+    };
+    if (resultRunIds.length === 0) {
+      resultRecords = { messages: emptyMessages, turnItems: emptyTurnItems };
+    } else if (runsNeedingText.length > 0) {
+      resultRecords = yield* threadManagement
+        .getThreadRecords(task.childThreadId, ["messages", "turnItems"], {
+          messageRoles: ["assistant"],
+          messageRunIds: resultRunIds,
+          turnItemRunIds: resultRunIds,
+          turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
+        })
+        .pipe(Effect.mapError(threadManagementFailure));
+    } else {
+      const messageRecords = yield* threadManagement
+        .getThreadRecords(task.childThreadId, ["messages"], {
+          messageRoles: ["assistant"],
+          messageRunIds: resultRunIds,
+        })
+        .pipe(Effect.mapError(threadManagementFailure));
+      const nonEmptyAssistantCount = messageRecords.messages.filter(
+        (message) =>
+          message.role === "assistant" &&
+          message.runId !== null &&
+          resultRunIds.includes(message.runId) &&
+          message.text.trim().length > 0,
+      ).length;
+      // Skip turnItems for stored single-message results unless a failure item can split them.
+      const needsEarlierTurnItems =
+        includeEarlierMessages &&
+        (nonEmptyAssistantCount > 1 ||
+          (taskResultRun?.status === "failed" && nonEmptyAssistantCount > 0));
+      if (!needsEarlierTurnItems) {
+        resultRecords = { messages: messageRecords.messages, turnItems: emptyTurnItems };
+      } else {
+        const turnItemRecords = yield* threadManagement
+          .getThreadRecords(task.childThreadId, ["turnItems"], {
+            turnItemRunIds: resultRunIds,
+            turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
+          })
+          .pipe(Effect.mapError(threadManagementFailure));
+        resultRecords = {
+          messages: messageRecords.messages,
+          turnItems: turnItemRecords.turnItems,
+        };
+      }
+    }
+    const resultProjection = {
+      providerTurns: childControls.providerTurns,
+      messages: [...childControls.messages, ...resultRecords.messages],
+      turnItems: resultRecords.turnItems,
+    };
     const resultText = (run: OrchestrationV2Run) =>
       subagentResultForRun(
-        {
-          providerTurns: childControls.providerTurns,
-          messages: [...childControls.messages, ...resultRecords.messages],
-          turnItems: resultRecords.turnItems,
-          runs: run.id === taskResultRun?.id ? reportRuns : [],
-        },
+        { ...resultProjection, runs: run.id === taskResultRun?.id ? reportRuns : [] },
         run,
       ).text;
     const derivedResult = summaryRun === undefined ? task.result : resultText(summaryRun);
+    const earlierMessages = includeEarlierMessages
+      ? earlierSubagentMessages({ ...resultProjection, runs: reportRuns }, taskResultRun)
+      : [];
     const latestTerminalSummary =
       latestSummaryRun === undefined ? null : resultText(latestSummaryRun);
     const resultTransfers = childControls.contextTransfers.filter(
@@ -2580,6 +2632,7 @@ const make = Effect.gen(function* () {
       executedModel: runExecutedModel(childControls, executionRun),
       options: modelSelection.options ?? [],
       summary: derivedResult,
+      ...(earlierMessages.length > 0 ? { earlierMessages } : {}),
       resultContextTransferId,
       latestTerminalRunId: terminalRun?.id ?? null,
       latestTerminalStatus:
@@ -3681,16 +3734,27 @@ const make = Effect.gen(function* () {
           : { repositories };
       });
       if (
-        input.isolation === "worktree" &&
-        !isRetryOfAcceptedDelegation &&
-        (yield* threadLaunch.isNonGitProject(childProjectId))
+        input.branch !== undefined &&
+        input.isolation !== "worktree" &&
+        !isRetryOfAcceptedDelegation
       ) {
+        return yield* failure(
+          "invalid_request",
+          "branch can only be used with isolation 'worktree'.",
+        );
+      }
+      const nonGitProject =
+        input.isolation === "worktree" && !isRetryOfAcceptedDelegation
+          ? yield* threadLaunch.isNonGitProject(childProjectId)
+          : false;
+      if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation && nonGitProject) {
         const repositories = yield* childRepositories();
         // A plain project folder has no commit of its own: each repository starts from the
         // parent's branch where it has it, and `HEAD` leaves it on its default branch.
         workspaceStrategy = {
           type: "worktree",
           baseRef: sourceBranch ?? "HEAD",
+          ...(input.branch === undefined ? {} : { branch: input.branch }),
           ...repositories,
         };
       } else if (
@@ -3705,6 +3769,7 @@ const make = Effect.gen(function* () {
         workspaceStrategy = {
           type: "worktree",
           baseRef: (yield* refExists(workspaceRoot, defaultRef)) ? defaultRef : "HEAD",
+          ...(input.branch === undefined ? {} : { branch: input.branch }),
           startFromOrigin: true,
           ...(yield* childRepositories()),
         };
@@ -3749,10 +3814,42 @@ const make = Effect.gen(function* () {
         workspaceStrategy = {
           type: "worktree",
           baseRef: branchAtBase ? branch : base.commitSha,
+          ...(input.branch === undefined ? {} : { branch: input.branch }),
           startFromOrigin: false,
           // Past its cap the launch's default selection takes no nested repository. A parent in a
           // worktree keeps the launch default: its saved selection may name untracked folders.
           ...(parent.thread.worktreePath === null ? yield* childRepositories() : {}),
+        };
+      }
+      if (
+        input.branch !== undefined &&
+        workspaceStrategy?.type === "worktree" &&
+        !isRetryOfAcceptedDelegation
+      ) {
+        const branchRoots = new Set<string>();
+        if (!nonGitProject) {
+          const projectRoot =
+            otherProject?.workspaceRoot ?? (yield* requireProject(childProjectId)).workspaceRoot;
+          branchRoots.add(projectRoot);
+        }
+        for (const repository of workspaceStrategy.repositories ?? []) {
+          branchRoots.add(repository.path);
+        }
+        const branchLists = yield* Effect.forEach(
+          [...branchRoots],
+          (cwd) =>
+            gitDriver
+              .listLocalBranchNames(cwd)
+              .pipe(
+                Effect.mapError(() =>
+                  failure("invalid_request", "Could not list branches for the target checkout."),
+                ),
+              ),
+          { concurrency: 4 },
+        );
+        workspaceStrategy = {
+          ...workspaceStrategy,
+          branch: freeBranchName(input.branch, branchLists),
         };
       }
       if (otherProject !== undefined && workspaceStrategy !== undefined) {
@@ -4474,6 +4571,7 @@ const make = Effect.gen(function* () {
         input.afterPosition === undefined &&
         input.itemId === undefined &&
         (input.beforePosition === undefined || input.beforePosition >= timeline.totalItems);
+      const includeUsage = input.includeUsage ?? true;
       const thread = threadDetail(
         scope,
         target,
@@ -4483,6 +4581,7 @@ const make = Effect.gen(function* () {
         yield* Clock.currentTimeMillis,
         firstPage,
         hidden,
+        includeUsage,
       );
       const effectiveRunLimit = input.runLimit ?? (firstPage ? DEFAULT_THREAD_RUN_LIMIT : 0);
       const recentRuns =
@@ -4491,7 +4590,7 @@ const make = Effect.gen(function* () {
           : target.runs
               .toSorted((left, right) => right.ordinal - left.ordinal)
               .slice(0, effectiveRunLimit)
-              .map((run) => threadRun(target, run));
+              .map((run) => threadRun(target, run, includeUsage));
       const { items, start } = timelineItemsWithinBudget(
         {
           thread,

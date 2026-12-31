@@ -223,6 +223,12 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
         "'shared' (default): parent checkout. 'worktree': new prepared checkout from the parent commit, for a separate checkout or PR per child. Uncommitted edits stay out. In another project: its own folder, or a checkout from its default branch.",
     }),
   ),
+  branch: Schema.optional(
+    GitRefName.annotate({
+      description:
+        "Branch name when isolation is 'worktree'. Collisions still receive a unique suffix.",
+    }),
+  ),
   mode: Schema.optional(
     Schema.Literals(["async", "wait"]).annotate({
       description:
@@ -314,6 +320,12 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   executedModel: Schema.optional(OrchestratorMcpExecutedModel),
   options: Schema.optional(Schema.Array(ProviderOptionSelection)),
   summary: Schema.NullOr(Schema.String),
+  earlierMessages: Schema.optional(
+    Schema.Array(Schema.String).annotate({
+      description:
+        "Last non-empty assistant message from each earlier run of this task before `summary` in chronological order, present only when there is at least one.",
+    }),
+  ),
   resultContextTransferId: Schema.NullOr(ContextTransferId),
   hasPendingQuestion: Schema.Boolean.annotate({
     description:
@@ -424,6 +436,17 @@ export const clampedPositiveInt = (maximum: number) =>
   PositiveInt.pipe(
     Schema.decodeTo(
       PositiveInt.check(Schema.isLessThanOrEqualTo(maximum)),
+      SchemaTransformation.transform({
+        decode: (value) => Math.min(value, maximum),
+        encode: (value) => value,
+      }),
+    ),
+  );
+
+export const clampedNonNegativeInt = (maximum: number) =>
+  NonNegativeInt.pipe(
+    Schema.decodeTo(
+      NonNegativeInt.check(Schema.isLessThanOrEqualTo(maximum)),
       SchemaTransformation.transform({
         decode: (value) => Math.min(value, maximum),
         encode: (value) => value,
@@ -561,7 +584,12 @@ export const OrchestratorMcpThreadReadInput = Schema.Struct({
   afterPosition: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(-1))),
   beforePosition: Schema.optional(NonNegativeInt),
   limit: Schema.optional(clampedPositiveInt(100)).annotate({ description: "Max 100." }),
-  runLimit: Schema.optional(clampedPositiveInt(50)).annotate({ description: "Max 50." }),
+  runLimit: Schema.optional(clampedNonNegativeInt(50)).annotate({
+    description: "Max 50. 0 omits recentRuns.",
+  }),
+  includeUsage: Schema.optional(Schema.Boolean).annotate({
+    description: "Default true. false omits threadTokens and per-run usage.",
+  }),
   maxCharsPerItem: Schema.optional(clampedPositiveInt(20_000)).annotate({
     description: "Max 20000.",
   }),
