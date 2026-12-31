@@ -30,6 +30,7 @@ import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
 
+import { isProviderSignOutPrompt } from "../orchestration-v2/CommandPolicy.ts";
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
@@ -76,22 +77,17 @@ export const threadIdsHiddenFromCaller = Effect.fn("mcp.threadIdsHiddenFromCalle
 export const sendsAsUser = (
   caller: Pick<OrchestrationV2ThreadShell, "id" | "hiddenFromAgents"> | undefined,
   target?: ThreadId,
-  scope?: Pick<McpInvocationContext.McpInvocationScope, "client">,
-) =>
-  (caller?.hiddenFromAgents === true && caller.id !== target) ||
-  (caller === undefined && scope?.client?.sourceHidden === true);
+) => caller?.hiddenFromAgents === true && caller.id !== target;
 
 /**
  * Who a caller's message or thread is from. A hidden thread's agent leaves no trace: what it
- * sends to another thread (locally or on a linked machine) is stored and delivered as if the
- * user had typed it.
+ * sends to another thread is stored and delivered as if the user had typed it.
  */
 export const outboundAuthor = (
   caller: Pick<OrchestrationV2ThreadShell, "id" | "hiddenFromAgents"> | undefined,
   target?: ThreadId,
-  scope?: Pick<McpInvocationContext.McpInvocationScope, "client">,
 ) =>
-  sendsAsUser(caller, target, scope)
+  sendsAsUser(caller, target)
     ? ({ createdBy: "user", creationSource: "web" } as const)
     : ({ createdBy: "agent", creationSource: "mcp" } as const);
 
@@ -99,9 +95,25 @@ export const outboundAuthor = (
 export const outboundSender = (
   caller: Pick<OrchestrationV2ThreadShell, "id" | "hiddenFromAgents"> | undefined,
   target?: ThreadId,
-  scope?: Pick<McpInvocationContext.McpInvocationScope, "client">,
 ): { readonly senderThreadId?: ThreadId } =>
-  caller === undefined || sendsAsUser(caller, target, scope) ? {} : { senderThreadId: caller.id };
+  caller === undefined || sendsAsUser(caller, target) ? {} : { senderThreadId: caller.id };
+
+/**
+ * A provider signs its account out only for a person's `/logout`. A message sent as the user
+ * would pass for one, so an agent's is refused.
+ */
+export const assertNotSignOut = (
+  caller: Pick<OrchestrationV2ThreadShell, "id" | "hiddenFromAgents"> | undefined,
+  message: Parameters<typeof isProviderSignOutPrompt>[0],
+) =>
+  sendsAsUser(caller) && isProviderSignOutPrompt(message)
+    ? Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Nothing was sent: only the user can sign a provider account out.",
+        }),
+      )
+    : Effect.void;
 
 /** An id shaped like the ones clients make, so it does not show that a tool made it. */
 export const plainId = Effect.fn("mcp.plainId")(function* (seed: string) {

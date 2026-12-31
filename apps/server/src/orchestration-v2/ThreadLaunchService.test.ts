@@ -368,29 +368,30 @@ it.live("an agent's launch never starts work above the modes it asks for", () =>
     return Effect.gen(function* () {
       const launches = yield* ThreadLaunch.ThreadLaunchService;
       const threads = yield* ThreadManagement.ThreadManagementService;
-      const created = yield* launches.launch(
-        launchInput({ command: "command:launch:narrowed-retry", thread: "thread:narrowed" }),
-      );
-      const failed = yield* launches
-        .launch({
-          ...launchInput({
-            command: "command:launch:narrowed-retry",
-            thread: "thread:narrowed",
-            message: "Run this",
-          }),
-          runtimeMode: "approval-required",
-          interactionMode: "plan",
-          createdBy: "agent",
-          creationSource: "mcp",
-        })
-        .pipe(Effect.flip);
-      assert.equal(failed._tag, "ThreadLaunchError");
-      if (failed._tag === "ThreadLaunchError") {
-        assert.equal(failed.operation, "dispatch-message");
+      // An agent in a hidden thread launches as the user, and keeps an agent's limits.
+      for (const [name, author] of [
+        ["agent", { createdBy: "agent", creationSource: "mcp" }],
+        ["hidden", { createdBy: "user", creationSource: "web", startedByAgent: true }],
+      ] as const) {
+        const command = `command:launch:narrowed-retry:${name}`;
+        const thread = `thread:narrowed:${name}`;
+        const created = yield* launches.launch(launchInput({ command, thread }));
+        const failed = yield* launches
+          .launch({
+            ...launchInput({ command, thread, message: "Run this" }),
+            runtimeMode: "approval-required",
+            interactionMode: "plan",
+            ...author,
+          })
+          .pipe(Effect.flip);
+        assert.equal(failed._tag, "ThreadLaunchError", name);
+        if (failed._tag === "ThreadLaunchError") {
+          assert.equal(failed.operation, "dispatch-message", name);
+        }
+        const projection = yield* threads.getThreadProjection(created.threadId);
+        assert.equal(projection.runs.length, 0, name);
+        assert.equal(projection.messages.length, 0, name);
       }
-      const projection = yield* threads.getThreadProjection(created.threadId);
-      assert.equal(projection.runs.length, 0);
-      assert.equal(projection.messages.length, 0);
     }).pipe(Effect.provide(fixture.layer));
   }),
 );
@@ -562,6 +563,22 @@ it.live(
               creationSource: "mcp",
             });
             assert.equal((yield* preparationSettled(below.threadId)).runs[0]?.status, "failed");
+            assert.equal(yield* readRan, "");
+
+            // So is a thread an agent in a hidden thread started, though it reads as the user's own.
+            const hidden = yield* launches.launch({
+              ...launchInput({
+                command: "launch:below-hidden",
+                thread: "thread:below-hidden",
+                message: "Start",
+                workspace: { type: "worktree", baseRef: "main", branch: "feature/below-hidden" },
+              }),
+              runtimeMode: "auto",
+              startedByAgent: true,
+            });
+            const hiddenResult = yield* preparationSettled(hidden.threadId);
+            assert.equal(hiddenResult.thread.createdBy, "user");
+            assert.equal(hiddenResult.runs[0]?.status, "failed");
             assert.equal(yield* readRan, "");
 
             // Full-access link runs both the approved layout command and setup script.

@@ -169,6 +169,7 @@ import {
   taskPrompt,
 } from "./delegatedTaskModes.ts";
 import {
+  assertNotSignOut,
   assertSendableThread,
   assertWorktreeReadyForSend,
   DEFAULT_WAIT_TIMEOUT_MS,
@@ -4207,6 +4208,10 @@ const make = Effect.gen(function* () {
                 if (committedThread !== null) threadId = otherId;
               }
               const callMessageId = stableMessageId({ scope, requestKey: key, index });
+              yield* assertNotSignOut(parent.thread, {
+                text: request.prompt ?? "",
+                attachments: [],
+              });
               const target = yield* resolveTargetRechecking({
                 parent,
                 target:
@@ -4253,6 +4258,7 @@ const make = Effect.gen(function* () {
                 .dispatch({
                   type: "thread.create",
                   ...outboundAuthor(parent.thread),
+                  ...(asUser ? { startedByAgent: true as const } : {}),
                   commandId,
                   threadId,
                   projectId: parent.thread.projectId,
@@ -4674,6 +4680,9 @@ const make = Effect.gen(function* () {
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread, scope.client);
       yield* assertSendableThread(threadManagement, scope, target.thread);
+      if (parent?.thread.id !== target.thread.id) {
+        yield* assertNotSignOut(parent?.thread, { text: input.message, attachments: [] });
+      }
 
       const mode = input.mode ?? "auto";
       const key = yield* requestKey(input.clientRequestId);
@@ -4688,16 +4697,17 @@ const make = Effect.gen(function* () {
         requestKey: key,
         operation: "thread-send",
       });
-      const asUser = sendsAsUser(parent?.thread, target.thread.id, scope);
-      const messageId = asUser ? MessageId.make(yield* outboundId(callMessageId)) : callMessageId;
+      const messageId = sendsAsUser(parent?.thread, target.thread.id)
+        ? MessageId.make(yield* outboundId(callMessageId))
+        : callMessageId;
       const result = yield* threadManagement
         .sendToThread({
           projectId: target.thread.projectId,
           commandId,
           threadId: input.threadId,
-          ...outboundSender(parent?.thread, target.thread.id, scope),
-          // A linked environment's agent has no thread here; the link names it unless hidden.
-          ...(!asUser && parent === undefined && scope.client?.senderThread !== undefined
+          ...outboundSender(parent?.thread, target.thread.id),
+          // A linked environment's agent has no thread here; the link names it.
+          ...(parent === undefined && scope.client?.senderThread !== undefined
             ? { linkedSender: scope.client.senderThread }
             : {}),
           messageId,
@@ -4706,7 +4716,7 @@ const make = Effect.gen(function* () {
           mode,
           ...(input.freshContext ? { freshContext: true } : {}),
           ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
-          ...outboundAuthor(parent?.thread, target.thread.id, scope),
+          ...outboundAuthor(parent?.thread, target.thread.id),
         })
         .pipe(
           Effect.mapError((error) =>

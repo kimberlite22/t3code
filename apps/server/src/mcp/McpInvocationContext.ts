@@ -55,7 +55,7 @@ export interface McpClientCaller {
   readonly narrowedTo?: ClientModes | undefined;
   /** A linked environment's thread this request is made for (`T3-Sender-Thread`). */
   readonly senderThread?: OrchestrationV2LinkedSender | undefined;
-  /** Whether the source calling thread is hidden from agents (`T3-Source-Hidden`). */
+  /** Whether the moved or delegating thread is hidden from agents on the source (`T3-Source-Hidden`). */
   readonly sourceHidden?: boolean | undefined;
   /** An outside client's thread links go through this hosted app, as Copy thread's do. */
   readonly hostedAppUrl?: string | undefined;
@@ -86,9 +86,9 @@ export const SENDER_THREAD_HEADER = "t3-sender-thread";
 export const QUESTION_CURSOR_HEADER = "t3-question-cursor";
 
 /**
- * `T3-Source-Hidden: 1` tells a linked peer that the calling thread is hidden from
- * agents, so handoff imports stay hidden and outbound sends/launches read as the user's
- * own. Read only from a linked client.
+ * `T3-Source-Hidden: 1` tells a linked peer that a moved thread, or the parent of a delegated
+ * task, is hidden from agents, without placing the flag in a tool's input. It never makes a
+ * call read as the user's own. Read only from a linked client.
  */
 export const SOURCE_HIDDEN_HEADER = "t3-source-hidden";
 
