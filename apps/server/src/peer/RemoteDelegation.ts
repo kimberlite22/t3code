@@ -285,6 +285,15 @@ const make = Effect.gen(function* () {
 
   const delegate: RemoteDelegation["Service"]["delegate"] = Effect.fn("RemoteDelegation.delegate")(
     function* (scope, input) {
+      if (input.branch !== undefined) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            input.isolation !== "worktree"
+              ? "branch can only be used with isolation 'worktree'."
+              : "branch is not supported on linked environments in delegate_task. Omit branch, or use t3_thread_launch with environmentId and workspaceStrategy.branch.",
+        });
+      }
       const parent = yield* threads.getThreadRecords(scope.thread.threadId, ["runs"]).pipe(
         Effect.mapError(
           () =>
