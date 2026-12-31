@@ -208,7 +208,10 @@ const make = Effect.gen(function* () {
       arguments: args,
       limits,
       ...(sender === undefined ? {} : { sender }),
-      ...(caller?.hiddenFromAgents === true ? { sourceHidden: true } : {}),
+      ...(caller?.hiddenFromAgents === true &&
+      (toolName === "t3_thread_import" || args.delegatedFrom !== undefined)
+        ? { sourceHidden: true }
+        : {}),
       success: success as Schema.Decoder<A>,
     });
   });

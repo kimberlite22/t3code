@@ -299,7 +299,7 @@ const withSenderThread = (
     : { ...invocation, client: { ...invocation.client, senderThread: decoded.value } };
 };
 
-/** Marks forwarded calls from a thread hidden from agents on its source peer. */
+/** Marks a handoff import or delegated task from a thread hidden from agents on its source peer. */
 const withSourceHidden = (
   invocation: McpInvocationContext.McpInvocationScope,
   request: HttpServerRequest.HttpServerRequest,

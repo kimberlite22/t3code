@@ -4887,6 +4887,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }),
       ...(command.workflowRun === undefined ? {} : { workflowRun: command.workflowRun }),
       ...(swarm === undefined ? {} : { swarm }),
+      ...(command.startedByAgent === true ? { startedByAgent: true } : {}),
       lineage: {
         parentThreadId: coordinatorThreadId,
         relationshipToParent: null,

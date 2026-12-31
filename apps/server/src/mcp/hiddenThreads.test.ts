@@ -309,8 +309,21 @@ it.layer(layerTest)("threads the user hides from agents", (it) => {
         "thread_not_found",
       );
 
-      // Hidden-thread sends match the user's own messages, including /logout.
-      yield* succeed(agent, "t3_thread_send", { threadId: after, message: "/logout" });
+      // As the user's own text, this would sign the provider account out.
+      for (const [tool, args] of [
+        ["t3_thread_send", { threadId: after, message: "/logout" }],
+        ["t3_thread_launch", { projectId, title: "Out", modelSelection, message: " /Logout " }],
+        ["create_threads", { threads: [{ prompt: "/logout" }] }],
+      ] as const) {
+        const refused = yield* failure(agent, tool, args);
+        assert.equal(refused.code, "invalid_request", tool);
+        assert.include(refused.message, "only the user can sign a provider account out", tool);
+      }
+      assert.isFalse(
+        (yield* projections.getThreadProjection(after)).messages.some(({ text }) =>
+          text.includes("/logout"),
+        ),
+      );
 
       const { threadId: launched } = yield* succeed<{ threadId: ThreadId }>(
         agent,
@@ -320,7 +333,14 @@ it.layer(layerTest)("threads the user hides from agents", (it) => {
       const projection = yield* projections.getThreadProjection(launched);
       assert.equal(projection.thread.createdBy, "user");
       assert.equal(projection.thread.creationSource, "web");
-      assert.isFalse("startedByAgent" in projection.thread);
+      assert.isTrue(projection.thread.startedByAgent);
+      assert.notInclude(yield* read(externalClient, launched), "startedByAgent");
+      const { threads: created } = yield* succeed<Listed>(agent, "create_threads", {
+        threads: [{ prompt: "Start here too." }],
+      });
+      const createdThread = (yield* projections.getThreadProjection(created[0]!.threadId)).thread;
+      assert.equal(createdThread.createdBy, "user");
+      assert.isTrue(createdThread.startedByAgent);
       assert.deepEqual(
         projection.messages.map(({ text, createdBy, creationSource, senderThreadId }) => ({
           text,
@@ -414,8 +434,8 @@ it.layer(layerTest)("threads the user hides from agents", (it) => {
           title: "Another thread",
         });
         assert.equal(stored.thread.delegatedFromHidden, true);
-        assert.equal(stored.thread.createdBy, "user");
-        assert.equal(stored.thread.creationSource, "web");
+        assert.equal(stored.thread.createdBy, "agent");
+        assert.equal(stored.thread.creationSource, "mcp");
 
         for (const scope of [agentIn(remoteTaskId), externalClient]) {
           const read = yield* succeed<unknown>(scope, "t3_thread_read", { threadId: remoteTaskId });

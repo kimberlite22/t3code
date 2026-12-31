@@ -115,6 +115,7 @@ export function withCreationProvenance(
         reviewPullRequest: _reviewPullRequest,
         workflowRun: _workflowRun,
         swarm: _swarm,
+        startedByAgent: _startedByAgent,
         ...rest
       } = command;
       return { ...rest, ...provenance };

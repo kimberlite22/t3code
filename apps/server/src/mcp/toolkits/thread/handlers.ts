@@ -298,7 +298,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       (input) =>
         Effect.gen(function* () {
           const sourcePoint = input.sourcePoint ?? { type: "latest_stable" as const };
-          const { scope, threads, projection, caller } = yield* readThread(input.threadId);
+          const { threads, projection, caller } = yield* readThread(input.threadId);
           const commandId = yield* newCommandId();
           if (input.action === "merge_back") {
             const targetThreadId = yield* required(input.targetThreadId, "targetThreadId");
@@ -310,13 +310,13 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                 sourceThreadId: projection.thread.id,
                 targetThreadId,
                 sourcePoint,
-                ...outboundAuthor(caller, targetThreadId, scope),
+                ...outboundAuthor(caller, targetThreadId),
               })
               .pipe(Effect.mapError(dispatchFailure));
             return { sequence: result.sequence, targetThreadId };
           }
           const targetThreadId = ThreadId.make(
-            sendsAsUser(caller, undefined, scope)
+            sendsAsUser(caller)
               ? yield* (yield* SecureRandom.SecureRandom).uuidV4()
               : `${commandId}:fork`,
           );
@@ -329,7 +329,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               targetThreadId,
               sourcePoint,
               ...(title === undefined ? {} : { title }),
-              ...outboundAuthor(caller, undefined, scope),
+              ...outboundAuthor(caller),
             })
             .pipe(Effect.mapError(dispatchFailure));
           return { sequence: result.sequence, targetThreadId };
@@ -404,7 +404,6 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           requestId,
         });
         const questionIds = new Set(item.questions.map((question) => question.id));
-        const asUser = sendsAsUser(caller, projection.thread.id, scope);
         const result = yield* threads
           .dispatch({
             type: "runtime-request.respond",
@@ -412,9 +411,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             commandId: yield* newCommandId(),
             requestId,
             answers: normalizeAnswerKeys(answers, questionIds),
-            ...outboundAuthor(caller, projection.thread.id, scope),
-            ...outboundSender(caller, projection.thread.id, scope),
-            ...(!asUser && caller === undefined && scope.client?.senderThread !== undefined
+            ...outboundAuthor(caller, projection.thread.id),
+            ...outboundSender(caller, projection.thread.id),
+            ...(caller === undefined && scope.client?.senderThread !== undefined
               ? { linkedSender: scope.client.senderThread }
               : {}),
           })

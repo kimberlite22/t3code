@@ -156,6 +156,8 @@ export interface ThreadLaunchInput {
   readonly workflowRun?: OrchestrationV2WorkflowOrigin;
   /** The message swarm this thread is a peer of. */
   readonly swarm?: OrchestrationV2SwarmOrigin;
+  /** An agent asked for this launch, whoever `createdBy` names. */
+  readonly startedByAgent?: true;
 }
 
 type PreparationInput = Pick<
@@ -541,10 +543,10 @@ const make = Effect.gen(function* () {
 
   // Who sent a run's message asked for the run; preparing it again asks for the same run.
   const askedByAgent = (
-    thread: Pick<OrchestrationV2ThreadProjection["thread"], "createdBy">,
+    thread: Pick<OrchestrationV2ThreadProjection["thread"], "createdBy" | "startedByAgent">,
     message: OrchestrationV2ThreadProjection["messages"][number] | undefined,
   ): Pick<PreparationInput, "askedByAgent"> =>
-    (message?.createdBy ?? thread.createdBy) === "agent"
+    (message?.createdBy ?? thread.createdBy) === "agent" || thread.startedByAgent === true
       ? { askedByAgent: { threadId: message?.senderThreadId } }
       : {};
 
@@ -1917,7 +1919,7 @@ const make = Effect.gen(function* () {
               // launch with the same key, created with broader modes. The orchestrator
               // refuses the message under the thread's lock; the user's own clients
               // launch into their own drafts, whatever modes those hold.
-              input.createdBy === "agent"
+              input.createdBy === "agent" || input.startedByAgent === true
                 ? Effect.provideService(DispatchModeLimit, {
                     runtimeMode: input.runtimeMode,
                     interactionMode: input.interactionMode,
@@ -2012,7 +2014,7 @@ const make = Effect.gen(function* () {
                   .pipe(Effect.mapError(mapError(input, "update-thread", threadId)))).messages;
           const askedBy =
             current === null || acceptedRun === undefined || acceptedMessages === null
-              ? input.createdBy === "agent"
+              ? input.createdBy === "agent" || input.startedByAgent === true
                 ? { askedByAgent: { threadId: input.initialMessage?.senderThreadId } }
                 : {}
               : askedByAgent(

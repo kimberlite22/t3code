@@ -1034,7 +1034,7 @@ it.effect("refuses what a linked environment cannot take before anything leaves"
 );
 
 it.effect(
-  "carries T3-Source-Hidden on forwarded calls from a hidden thread and sends as the user",
+  "marks a hidden thread's import, and shows what it sends and launches as an agent's",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -1100,16 +1100,19 @@ it.effect(
         });
         expect(launchedFromHidden.isError).toBe(false);
 
-        expect(yield* Ref.get(b.sourceHiddenHeaders)).toEqual(["1", undefined, "1", "1"]);
+        expect(yield* Ref.get(b.sourceHiddenHeaders)).toEqual([
+          "1",
+          undefined,
+          undefined,
+          undefined,
+        ]);
         const recorded = yield* Ref.get(seen);
         expect(recorded.sends[0]?.linkedSender).toBeUndefined();
-        expect(recorded.sends[0]?.createdBy).toBe("user");
-        expect(recorded.sends[0]?.creationSource).toBe("web");
-        expect(recorded.sends[0]?.messageId).toMatch(/^[0-9a-f-]{36}$/);
-        expect(recorded.launches[0]?.createdBy).toBe("user");
-        expect(recorded.launches[0]?.creationSource).toBe("web");
+        expect(recorded.sends[0]?.createdBy).toBe("agent");
+        expect(recorded.sends[0]?.creationSource).toBe("mcp");
+        expect(recorded.launches[0]?.createdBy).toBe("agent");
+        expect(recorded.launches[0]?.creationSource).toBe("mcp");
         expect(recorded.launches[0]?.initialMessage?.linkedSender).toBeUndefined();
-        expect(recorded.launches[0]?.threadId).toMatch(/^[0-9a-f-]{36}$/);
 
         const readHidden = yield* a.call("thread:laptop-full", "t3_thread_read", {
           environmentId: box.environmentId,
