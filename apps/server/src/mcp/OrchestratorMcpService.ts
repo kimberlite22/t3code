@@ -119,9 +119,10 @@ import {
   DispatchModeLimit,
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
-import type {
-  ProjectionRecordField,
-  ProjectionRecordFilter,
+import {
+  ProjectionStoreV2,
+  type ProjectionRecordField,
+  type ProjectionRecordFilter,
 } from "../orchestration-v2/ProjectionStore.ts";
 import {
   delegatedTaskAwaitsWork,
@@ -3546,6 +3547,25 @@ const make = Effect.gen(function* () {
         }
       }
       const providers = withWorkspaceModels(providersToUse, cwd);
+      const projections = yield* Effect.serviceOption(ProjectionStoreV2);
+      const lastUsageLimitFailureByProvider = Option.isSome(projections)
+        ? yield* projections.value.getLastUsageLimitFailureAtByProvider().pipe(
+            Effect.map(
+              (rows) =>
+                new Map(
+                  rows.map((row) => [
+                    String(row.providerInstanceId),
+                    row.lastUsageLimitFailureAt,
+                  ]),
+                ),
+            ),
+            Effect.catch((cause) =>
+              Effect.logWarning("orchestrator-mcp.capabilities.usage-limit-failures-failed", {
+                cause,
+              }).pipe(Effect.as(new Map<string, string>())),
+            ),
+          )
+        : new Map<string, string>();
       const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
       const inherited = parent?.thread.modelSelection;
       const searchTerms =
@@ -3589,12 +3609,16 @@ const make = Effect.gen(function* () {
             (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
             isFavorite(model),
         });
+        const lastUsageLimitFailureAt = lastUsageLimitFailureByProvider.get(
+          String(provider.instanceId),
+        );
         return readCapabilityUsageLimits(provider, nowMs).pipe(
           Effect.map((usageLimits) => ({
             providerInstanceId: provider.instanceId,
             driverKind: provider.driver,
             displayName: provider.displayName ?? null,
             ...(usageLimits === undefined ? {} : { usageLimits }),
+            ...(lastUsageLimitFailureAt === undefined ? {} : { lastUsageLimitFailureAt }),
             models: listed.map((model) => {
               const options = model.capabilities?.optionDescriptors ?? [];
               return {

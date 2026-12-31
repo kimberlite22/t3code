@@ -832,6 +832,8 @@ export type OrchestratorMcpModelOption = typeof OrchestratorMcpModelOption.Type;
 
 export const OrchestratorMcpProviderCapability = Schema.Struct({
   usageLimits: Schema.optional(OrchestrationV2UsageLimits),
+  /** When a failed turn on this account last hit its usage limit. */
+  lastUsageLimitFailureAt: Schema.optional(IsoDateTime),
   providerInstanceId: ProviderInstanceId,
   driverKind: ProviderDriverKind,
   displayName: Schema.NullOr(Schema.String),

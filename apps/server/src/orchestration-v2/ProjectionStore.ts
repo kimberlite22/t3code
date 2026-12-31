@@ -985,6 +985,14 @@ export interface ProjectionStoreV2Shape {
   readonly getLimitRecoveryWakeAt: (
     now: DateTime.Utc,
   ) => Effect.Effect<number | null, ProjectionStoreV2Error>;
+  /** Latest failed usage-limit turn per provider instance. */
+  readonly getLastUsageLimitFailureAtByProvider: () => Effect.Effect<
+    ReadonlyArray<{
+      readonly providerInstanceId: ProviderInstanceId;
+      readonly lastUsageLimitFailureAt: string;
+    }>,
+    ProjectionStoreV2Error
+  >;
   readonly getSettlementCandidates: (
     threadId?: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ProjectionSettlementCandidate>, ProjectionStoreV2Error>;
@@ -7316,6 +7324,33 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       },
       Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
     );
+
+    const getLastUsageLimitFailureAtByProvider = Effect.fn(
+      "ProjectionStore.getLastUsageLimitFailureAtByProvider",
+    )(function* () {
+      const rows = yield* sql<{
+        readonly provider_instance_id: string;
+        readonly last_usage_limit_failure_at: string;
+      }>`
+        SELECT r.provider_instance_id AS provider_instance_id,
+          MAX(COALESCE(r.completed_at, r.requested_at)) AS last_usage_limit_failure_at
+        FROM orchestration_v2_projection_turn_items error
+        INDEXED BY orchestration_v2_projection_turn_items_usage_limit_idx
+        JOIN orchestration_v2_projection_runs r
+          ON r.thread_id = error.thread_id AND r.run_id = error.run_id
+        WHERE error.type = 'error' AND error.status = 'failed'
+          AND CASE WHEN json_valid(error.payload_json) THEN
+            json_extract(error.payload_json, '$.failure.class') = 'usage_limit'
+            ELSE 0 END
+          AND error.node_id IS json_extract(r.payload_json, '$.rootNodeId')
+          AND r.status = 'failed'
+        GROUP BY r.provider_instance_id
+      `;
+      return rows.map((row) => ({
+        providerInstanceId: ProviderInstanceId.make(row.provider_instance_id),
+        lastUsageLimitFailureAt: row.last_usage_limit_failure_at,
+      }));
+    });
 
     // SQLite needs the full predicate of the partial index even for a single status.
     const recoveryRuns = sql`
@@ -14532,6 +14567,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getProviderControlContext: readOnReader(getProviderControlContext),
       getLimitRecoveryCandidates: readOnReader(getLimitRecoveryCandidates),
       getLimitRecoveryWakeAt: readOnReader(getLimitRecoveryWakeAt),
+      getLastUsageLimitFailureAtByProvider: readOnReader(getLastUsageLimitFailureAtByProvider),
       countOverlappingThreads: readOnReader(countOverlappingThreads),
       getPendingRunUsage: readOnReader(getPendingRunUsage),
       getRecoveryThreadIds: readOnReader(getRecoveryThreadIds),
