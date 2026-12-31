@@ -1,4 +1,8 @@
-import { OrchestratorMcpFailure, type ThreadId } from "@t3tools/contracts";
+import {
+  OrchestratorMcpFailure,
+  type OrchestratorMcpThreadListResponse,
+  type ThreadId,
+} from "@t3tools/contracts";
 import { SwarmService } from "../../../orchestration-v2/SwarmService.ts";
 import { OrchestratorToolkit, OrchestratorSwarmToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
@@ -26,6 +30,20 @@ const groupsHidden = Effect.map(
   (scope) => scope.threadGroups !== true,
 );
 const withoutGroup = <T extends { readonly group?: unknown }>({ group: _, ...thread }: T) => thread;
+
+const compactPage = (
+  page: typeof OrchestratorMcpThreadListResponse.Type,
+): typeof OrchestratorMcpThreadListResponse.Type => ({
+  ...page,
+  threads: page.threads.map(({ threadId, title, link, status, updatedAt, latestResult }) => ({
+    threadId,
+    ...(latestResult === undefined ? {} : { latestResult }),
+    title,
+    link,
+    status,
+    updatedAt,
+  })),
+});
 
 const UNMATCHED_WAIT_CODES = {
   finished: "task_not_found_finished",
@@ -228,12 +246,20 @@ const handlers = {
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        return yield* service.listThreads(scope, input);
+        const page = yield* service.listThreads(scope, input);
+        return input.compact ? compactPage(page) : page;
       }),
     ),
-    (_input, _environmentId, listed) =>
+    (input, _environmentId, listed) =>
       Effect.map(groupsHidden, (hidden) =>
-        hidden ? { ...listed, threads: listed.threads.map(withoutGroup) } : listed,
+        input.compact
+          ? compactPage(listed)
+          : hidden
+            ? {
+                ...listed,
+                threads: listed.threads.map((row) => ("group" in row ? withoutGroup(row) : row)),
+              }
+            : listed,
       ),
   ),
   t3_thread_read: McpToolAccess.afterForwarding(

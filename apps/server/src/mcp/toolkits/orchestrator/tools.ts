@@ -39,7 +39,7 @@ import {
   OrchestratorMcpThreadInterruptInput,
   OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadListInput,
-  OrchestratorMcpThreadListResult,
+  OrchestratorMcpThreadListResponse,
   OrchestratorMcpThreadReadInput,
   OrchestratorMcpThreadReadResult,
   OrchestratorMcpThreadSendInput,
@@ -116,7 +116,7 @@ const DelegateTaskTool = Tool.make("delegate_task", {
 
 const TaskStatusTool = Tool.make("task_status", {
   description:
-    "Read your delegated task after its wake. `workState`: working, waiting_for_children, result_available. Live children keep it open. `summary`: final result. `usage`: tokens and observed account quota changes. Marks delivered.",
+    "Read your delegated task after its wake. `workState`: working, waiting_for_children, result_available. Live children keep it open. `summary`: final result. `earlierMessages`: last assistant message of each earlier run before `summary`, when present. `usage`: tokens and observed account quota changes. Marks delivered.",
   parameters: OrchestratorMcpTaskStatusInput,
   success: OrchestratorMcpDelegateTaskResult,
   failure: OrchestratorMcpFailure,
@@ -253,9 +253,9 @@ const CreateThreadsTool = Tool.make("create_threads", {
 
 const ThreadListTool = Tool.make("t3_thread_list", {
   description:
-    "Newest first by project or `allProjects`. Page with `cursor`. `clientRequestId` finds your active launch (a miss may be in flight).",
+    "Newest first. `delegatesOnly` lists your direct delegates across projects with latestResult delivery. `compact` keeps ID, link, title, status, time and latestResult. Page with `cursor`. `clientRequestId` finds active launches.",
   parameters: OrchestratorMcpThreadListInput,
-  success: OrchestratorMcpThreadListResult,
+  success: OrchestratorMcpThreadListResponse,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
