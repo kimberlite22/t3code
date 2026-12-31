@@ -539,9 +539,7 @@ it("follows the receiver follow-up's later runs and orders results by completion
   const effective = delegatedTaskEffectiveRuns([r17], {
     runs: [r17, r19, r20, r21, r22],
     messages,
-    providerThreads: [
-      { backgroundWorkReceivers: [{ ownerRunId: r17.id, receiverRunId: r19.id }] },
-    ],
+    providerThreads: [{ backgroundWorkReceivers: [{ ownerRunId: r17.id, receiverRunId: r19.id }] }],
   });
   assert.deepEqual(
     effective.map((run) => run.id),
@@ -554,9 +552,7 @@ it("follows the receiver follow-up's later runs and orders results by completion
   const ownerFirst = delegatedTaskEffectiveRuns([r20], {
     runs: [r19, r20],
     messages: [],
-    providerThreads: [
-      { backgroundWorkReceivers: [{ ownerRunId: r20.id, receiverRunId: r19.id }] },
-    ],
+    providerThreads: [{ backgroundWorkReceivers: [{ ownerRunId: r20.id, receiverRunId: r19.id }] }],
   });
   assert.equal(delegatedTaskResultRun(ownerFirst)?.id, r19.id);
 });

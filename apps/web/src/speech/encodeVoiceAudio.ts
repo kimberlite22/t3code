@@ -27,9 +27,7 @@ export interface EncodedVoiceRecording {
   readonly peaks: number[];
 }
 
-async function resolveSupportedOpusConfig(
-  bitrate: number,
-): Promise<OpusAudioEncoderConfig | null> {
+async function resolveSupportedOpusConfig(bitrate: number): Promise<OpusAudioEncoderConfig | null> {
   if (typeof AudioEncoder === "undefined" || typeof AudioData === "undefined") return null;
   const candidates: ReadonlyArray<OpusAudioEncoderConfig> = [
     {
@@ -82,10 +80,7 @@ async function encodeOpusOgg(
       }
       const data = new Uint8Array(chunk.byteLength);
       chunk.copyTo(data);
-      const samples48k = Math.max(
-        1,
-        Math.round(((chunk.duration ?? 20_000) * 48_000) / 1_000_000),
-      );
+      const samples48k = Math.max(1, Math.round(((chunk.duration ?? 20_000) * 48_000) / 1_000_000));
       packets.push({ data, samples48k });
     },
     error: (error) => {

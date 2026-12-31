@@ -387,7 +387,12 @@ describe("handoff budget", () => {
       const latest = user(4, "Continue");
       const selected = selectHistory({
         messages: [goal, olderSmall, newerLarge, ...progress, latest],
-        humanMessageIds: new Set([goal.itemId, olderSmall.itemId, newerLarge.itemId, latest.itemId]),
+        humanMessageIds: new Set([
+          goal.itemId,
+          olderSmall.itemId,
+          newerLarge.itemId,
+          latest.itemId,
+        ]),
         coverage: "runs 1-3",
         budget,
       });
