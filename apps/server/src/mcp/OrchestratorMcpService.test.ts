@@ -3380,7 +3380,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                   ThreadLaunchService.ThreadLaunchService.of({
                     ...real,
                     isNonGitProject: () => Effect.succeed(false),
-                    childWorktreeRepositories: () => Effect.succeed(undefined),
+                    childWorktreeRepositories: () => Effect.undefined,
                     checkWorktreeBase: ({ workspaceStrategy }) =>
                       Effect.sync(() => {
                         if (workspaceStrategy.type === "worktree") {
