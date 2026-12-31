@@ -910,6 +910,160 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
+  it.effect("extracts failed steps, truncation reasons, and line ranges from check logs", () =>
+    Effect.gen(function* () {
+      const logBody = [
+        "2026-12-30T10:00:01.1000000Z setup line",
+        "2026-12-30T10:00:02.2500000Z test failed",
+        "assertion detail",
+        "2026-12-30T10:00:03.1000000Z cleanup ok",
+        "",
+      ].join("\n");
+      mockedExecute.mockImplementation((call) => {
+        if (call.kind !== "rest") return Effect.succeed(output("{}"));
+        if (call.path.endsWith("actions/jobs/71/logs")) return Effect.succeed(output(logBody));
+        if (call.path.endsWith("actions/jobs/71")) {
+          return Effect.succeed(
+            output(
+              encodeJson({
+                run_id: 70,
+                steps: [
+                  {
+                    name: "Setup",
+                    number: 1,
+                    conclusion: "success",
+                    started_at: "2026-12-30T10:00:01Z",
+                    completed_at: "2026-12-30T10:00:01Z",
+                  },
+                  {
+                    name: "Test",
+                    number: 2,
+                    conclusion: "failure",
+                    started_at: "2026-12-30T10:00:02Z",
+                    completed_at: "2026-12-30T10:00:02Z",
+                  },
+                  {
+                    name: "Cleanup",
+                    number: 3,
+                    conclusion: "success",
+                    started_at: "2026-12-30T10:00:03Z",
+                    completed_at: "2026-12-30T10:00:03Z",
+                  },
+                ],
+              }),
+            ),
+          );
+        }
+        if (call.path.endsWith("actions/jobs/72/logs")) {
+          return Effect.succeed(output("cut body", true));
+        }
+        if (call.path.endsWith("actions/jobs/73/logs")) {
+          return Effect.succeed(output("x".repeat(40_000)));
+        }
+        if (call.path.endsWith("actions/jobs/74/logs")) {
+          const lines = Array.from(
+            { length: 1000 },
+            (_, index) => `line-${String(index + 1).padStart(4, "0")} ${"a".repeat(95)}`,
+          );
+          return Effect.succeed(output(`${lines.join("\n")}\n`));
+        }
+        return Effect.succeed(output("{}"));
+      });
+      const api = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const job = (id: number) => ({
+        name: `job ${id}`,
+        url: `https://github.com/octo/repo/actions/runs/70/job/${id}`,
+      });
+      const [tailed] = yield* api.readCheckLogs({
+        host: "github.com",
+        repository: "octo/repo",
+        checks: [job(71)],
+        tailLines: 1,
+      });
+      expect(tailed).toMatchObject({
+        log: "2026-12-30T10:00:03.1000000Z cleanup ok",
+        truncated: true,
+        truncationReason: "tail_lines",
+        totalLines: 4,
+        lineRange: { start: 4, end: 4 },
+        failedSteps: [
+          {
+            name: "Test",
+            number: 2,
+            conclusion: "failure",
+            log: "assertion detail",
+            truncated: true,
+          },
+        ],
+      });
+      const [ranged] = yield* api.readCheckLogs({
+        host: "github.com",
+        repository: "octo/repo",
+        checks: [job(71)],
+        tailLines: 1,
+        startLine: 2,
+        lineCount: 2,
+      });
+      expect(ranged).toMatchObject({
+        log: "2026-12-30T10:00:02.2500000Z test failed\nassertion detail",
+        truncated: true,
+        truncationReason: "tail_lines",
+        totalLines: 4,
+        lineRange: { start: 2, end: 3 },
+      });
+      const [bytesCut, charsCut] = yield* api.readCheckLogs({
+        host: "github.com",
+        repository: "octo/repo",
+        checks: [job(72), job(73)],
+        tailLines: 5,
+      });
+      expect(bytesCut).toMatchObject({
+        truncated: true,
+        truncationReason: "max_bytes",
+        totalLines: null,
+      });
+      expect(charsCut).toMatchObject({
+        truncated: true,
+        truncationReason: "max_chars",
+        totalLines: 1,
+      });
+      const [rangeCut] = yield* api.readCheckLogs({
+        host: "github.com",
+        repository: "octo/repo",
+        checks: [job(74)],
+        tailLines: 1000,
+        startLine: 1,
+        lineCount: 1000,
+      });
+      const rangeReturnedLines = (
+        rangeCut!.log!.endsWith("\n") ? rangeCut!.log!.slice(0, -1) : rangeCut!.log!
+      ).split("\n").length;
+      expect(rangeCut).toMatchObject({
+        truncated: true,
+        truncationReason: "max_chars",
+        totalLines: 1000,
+        lineRange: { start: 1, end: rangeReturnedLines },
+      });
+      expect(rangeCut!.lineRange!.end).toBeLessThan(1000);
+      const [tailCut] = yield* api.readCheckLogs({
+        host: "github.com",
+        repository: "octo/repo",
+        checks: [job(74)],
+        tailLines: 1000,
+      });
+      const tailReturnedLines = (
+        tailCut!.log!.startsWith("\n") ? tailCut!.log!.slice(1) : tailCut!.log!
+      ).split("\n").length;
+      expect(tailCut).toMatchObject({
+        truncated: true,
+        truncationReason: "max_chars",
+        totalLines: 1000,
+        lineRange: { start: 1000 - tailReturnedLines + 1, end: 1000 },
+      });
+      expect(tailCut!.lineRange!.start).toBeGreaterThan(1);
+    }),
+  );
+
   it.effect.each(["mixed", "merges", "unavailable"] as const)(
     "reads stats only for displayed non-merge commits (%s)",
     (kind) =>

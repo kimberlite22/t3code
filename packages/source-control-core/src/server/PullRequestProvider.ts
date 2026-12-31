@@ -220,12 +220,31 @@ export interface ProviderCheckReference {
 
 export type ProviderCheck = PullRequestCheck & ProviderCheckReference;
 
+export type CheckLogTruncationReason = "tail_lines" | "max_chars" | "max_bytes";
+
+export interface CheckLogLineRange {
+  readonly start: number;
+  readonly end: number;
+}
+
+export interface ProviderCheckFailedStep {
+  readonly name: string;
+  readonly number: number;
+  readonly conclusion: string;
+  readonly log: string | null;
+  readonly truncated: boolean;
+}
+
 export interface ProviderCheckLog {
   readonly name: string;
   readonly url: string | null;
   /** Null when the host holds no log for this check; `detail` says why. */
   readonly log: string | null;
   readonly truncated: boolean;
+  readonly truncationReason?: CheckLogTruncationReason | null;
+  readonly totalLines?: number | null;
+  readonly lineRange?: CheckLogLineRange | null;
+  readonly failedSteps?: ReadonlyArray<ProviderCheckFailedStep>;
   readonly detail: string | null;
 }
 
@@ -248,21 +267,139 @@ export function gitHubActionsJobId(url: string | null): string | null {
 /** Keeps one minified or progress-bar line from filling the agent's context. */
 const LOG_TAIL_MAX_CHARS = 32_000;
 
-/** The last `lines` lines of a log, where a failure usually is. */
-export function tailLogLines(
-  text: string,
-  lines: number,
-): { readonly log: string; readonly truncated: boolean } {
+export interface LogSliceOptions {
+  readonly tailLines: number;
+  readonly startLine?: number;
+  readonly lineCount?: number;
+}
+
+export interface LogSliceResult {
+  readonly log: string;
+  readonly truncated: boolean;
+  readonly truncationReason: CheckLogTruncationReason | null;
+  readonly totalLines: number;
+  readonly lineRange: CheckLogLineRange | null;
+}
+
+function countLogLines(body: string): number {
+  let count = 1;
+  let index = body.indexOf("\n");
+  while (index !== -1) {
+    count += 1;
+    index = body.indexOf("\n", index + 1);
+  }
+  return count;
+}
+
+function lineStartOffset(body: string, lineNumber: number): number {
+  let line = 1;
+  let offset = 0;
+  while (line < lineNumber) {
+    const next = body.indexOf("\n", offset);
+    if (next === -1) return body.length;
+    offset = next + 1;
+    line += 1;
+  }
+  return offset;
+}
+
+function lineEndOffset(body: string, startOffset: number, lineCount: number): number {
+  let offset = startOffset;
+  for (let i = 0; i < lineCount; i += 1) {
+    const next = body.indexOf("\n", offset);
+    if (next === -1) return body.length;
+    if (i === lineCount - 1) return next;
+    offset = next + 1;
+  }
+  return body.length;
+}
+
+/** Slices either a 1-indexed line range or the last `tailLines` lines within the char cap. */
+export function sliceLogLines(text: string, options: LogSliceOptions): LogSliceResult {
+  if (text === "") {
+    return { log: "", truncated: false, truncationReason: null, totalLines: 0, lineRange: null };
+  }
   const body = text.endsWith("\n") ? text.slice(0, -1) : text;
-  // Earlier lines cannot survive the character cap. Retain the preceding code unit
-  // so clipping still knows whether the first visible character splits a surrogate pair.
-  const window = lines > 0 && Number.isInteger(lines) ? body.slice(-LOG_TAIL_MAX_CHARS - 1) : body;
-  const all = window.split("\n");
-  const log = all.slice(-lines).join("\n");
-  if (log.length <= LOG_TAIL_MAX_CHARS) return { log, truncated: all.length > lines };
-  const start = log.length - LOG_TAIL_MAX_CHARS;
-  const splitsPair = /[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(log.slice(start - 1, start + 1));
-  return { log: log.slice(splitsPair ? start + 1 : start), truncated: true };
+  const totalLines = countLogLines(body);
+  if (options.startLine !== undefined) {
+    const startLine = options.startLine;
+    const count = options.lineCount ?? options.tailLines;
+    if (startLine > totalLines || count <= 0) {
+      return { log: "", truncated: false, truncationReason: null, totalLines, lineRange: null };
+    }
+    const endLine = Math.min(totalLines, startLine + count - 1);
+    const startOffset = lineStartOffset(body, startLine);
+    const endOffset =
+      endLine === totalLines ? body.length : lineEndOffset(body, startOffset, count);
+    const slice = body.slice(startOffset, endOffset);
+    if (slice.length > LOG_TAIL_MAX_CHARS) {
+      const splitsPair = /[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(
+        slice.slice(LOG_TAIL_MAX_CHARS - 1, LOG_TAIL_MAX_CHARS + 1),
+      );
+      const log = slice.slice(0, splitsPair ? LOG_TAIL_MAX_CHARS - 1 : LOG_TAIL_MAX_CHARS);
+      const counted = log.endsWith("\n") ? log.slice(0, -1) : log;
+      return {
+        log,
+        truncated: true,
+        truncationReason: "max_chars",
+        totalLines,
+        lineRange:
+          log === "" ? null : { start: startLine, end: startLine + countLogLines(counted) - 1 },
+      };
+    }
+    const truncated = startLine > 1 || endLine < totalLines;
+    return {
+      log: slice,
+      truncated,
+      truncationReason: truncated ? "tail_lines" : null,
+      totalLines,
+      lineRange: { start: startLine, end: endLine },
+    };
+  }
+  const lines = options.tailLines;
+  const startLine = lines > 0 && Number.isInteger(lines) ? Math.max(1, totalLines - lines + 1) : 1;
+  const startOffset = lineStartOffset(body, startLine);
+  const lineTruncated = startLine > 1;
+  if (body.length - startOffset <= LOG_TAIL_MAX_CHARS) {
+    return {
+      log: body.slice(startOffset),
+      truncated: lineTruncated,
+      truncationReason: lineTruncated ? "tail_lines" : null,
+      totalLines,
+      lineRange: { start: startLine, end: totalLines },
+    };
+  }
+  const clipStart = body.length - LOG_TAIL_MAX_CHARS;
+  const splitsPair = /[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(
+    body.slice(clipStart - 1, clipStart + 1),
+  );
+  const log = body.slice(splitsPair ? clipStart + 1 : clipStart);
+  const counted = log.startsWith("\n") ? log.slice(1) : log;
+  return {
+    log,
+    truncated: true,
+    truncationReason: "max_chars",
+    totalLines,
+    lineRange:
+      counted === "" && log.startsWith("\n")
+        ? null
+        : { start: totalLines - countLogLines(counted) + 1, end: totalLines },
+  };
+}
+
+export function logReadFields(sliced: LogSliceResult, byteTruncated: boolean) {
+  return {
+    log: sliced.log,
+    truncated: sliced.truncated || byteTruncated,
+    truncationReason: byteTruncated ? ("max_bytes" as const) : sliced.truncationReason,
+    totalLines: byteTruncated ? null : sliced.totalLines,
+    lineRange: sliced.lineRange,
+  };
+}
+
+/** The last `lines` lines of a log, where a failure usually is. */
+export function tailLogLines(text: string, lines: number): LogSliceResult {
+  return sliceLogLines(text, { tailLines: lines });
 }
 
 export interface ProviderChangeRequestStat {
@@ -644,6 +781,8 @@ export interface PullRequestProviderApi {
     input: ProviderRepositoryRef & {
       readonly checks: ReadonlyArray<ProviderCheckReference>;
       readonly tailLines: number;
+      readonly startLine?: number;
+      readonly lineCount?: number;
     },
   ) => Effect.Effect<ReadonlyArray<ProviderCheckLog>, PullRequestProviderError>;
 

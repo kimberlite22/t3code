@@ -148,11 +148,13 @@ import {
 } from "./gitHubPullRequestJson.ts";
 import {
   gitHubActionsJobId,
-  tailLogLines,
+  logReadFields,
+  sliceLogLines,
   type ProviderAcrossListCursor,
   type ProviderChangeRequestActivity,
   type ProviderRemarkCursor,
   type ProviderChangeRequestSummary,
+  type ProviderCheckFailedStep,
   type ProviderCheckLog,
   type ProviderArtifacts,
   type ProviderArtifactsInput,
@@ -905,6 +907,8 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly repository: string;
       readonly checks: ReadonlyArray<ProviderCheckReference>;
       readonly tailLines: number;
+      readonly startLine?: number;
+      readonly lineCount?: number;
     }) => Effect.Effect<ReadonlyArray<ProviderCheckLog>, GitHubPullRequestApiError>;
     readonly rerunChecks: (input: {
       readonly host: string;
@@ -996,9 +1000,93 @@ export class GitHubPullRequestApi extends Context.Service<
 
 const CHECK_LOG_MAX_BYTES = 16 * 1024 * 1024;
 const NOT_A_JOB = "This check is not a GitHub Actions job, so GitHub cannot re-run it.";
+const ActionsJobStep = Schema.Struct({
+  name: Schema.String,
+  number: Schema.Number,
+  conclusion: Schema.NullOr(Schema.String),
+  started_at: Schema.optional(Schema.NullOr(Schema.String)),
+  completed_at: Schema.optional(Schema.NullOr(Schema.String)),
+});
+type ActionsJobStep = typeof ActionsJobStep.Type;
 const decodeActionsJob = Schema.decodeEffect(
-  Schema.fromJsonString(Schema.Struct({ run_id: Schema.Number })),
+  Schema.fromJsonString(
+    Schema.Struct({
+      run_id: Schema.Number,
+      steps: Schema.optional(Schema.Array(ActionsJobStep)),
+    }),
+  ),
 );
+const LOG_TIMESTAMP = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z) /;
+
+function parseStepTime(value: string | null | undefined, isEnd: boolean): number | null {
+  if (value == null) return null;
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) return null;
+  // GitHub reports step times to the second while log lines carry fractional seconds.
+  return isEnd && !/\.\d+Z$/.test(value) ? ms + 999 : ms;
+}
+
+function extractGitHubFailedSteps(
+  body: string,
+  steps: ReadonlyArray<ActionsJobStep> | undefined,
+  tailLines: number,
+  byteTruncated: boolean,
+): ReadonlyArray<ProviderCheckFailedStep> | undefined {
+  if (steps === undefined) return undefined;
+  const failed = steps.filter(
+    (step): step is ActionsJobStep & { readonly conclusion: string } =>
+      step.conclusion !== null && FAILED_CONCLUSIONS.has(step.conclusion),
+  );
+  if (failed.length === 0) return undefined;
+  const buckets = failed.map((step) => ({
+    step,
+    startMs: parseStepTime(step.started_at, false),
+    endMs: parseStepTime(step.completed_at, true),
+    lines: [] as Array<string>,
+  }));
+  const hasWindow = buckets.some((entry) => entry.startMs !== null && entry.endMs !== null);
+  if (hasWindow && body !== "") {
+    const trimmed = body.endsWith("\n") ? body.slice(0, -1) : body;
+    let currentMs: number | null = null;
+    for (const line of trimmed.split("\n")) {
+      const match = LOG_TIMESTAMP.exec(line);
+      if (match?.[1] !== undefined) {
+        const parsed = Date.parse(match[1]);
+        currentMs = Number.isFinite(parsed) ? parsed : null;
+      }
+      if (currentMs === null) continue;
+      for (const bucket of buckets) {
+        if (
+          bucket.startMs !== null &&
+          bucket.endMs !== null &&
+          currentMs >= bucket.startMs &&
+          currentMs <= bucket.endMs
+        ) {
+          bucket.lines.push(line);
+        }
+      }
+    }
+  }
+  return buckets.map(({ step, lines }) => {
+    if (lines.length === 0) {
+      return {
+        name: step.name,
+        number: step.number,
+        conclusion: step.conclusion,
+        log: null,
+        truncated: byteTruncated,
+      };
+    }
+    const sliced = sliceLogLines(lines.join("\n"), { tailLines });
+    return {
+      name: step.name,
+      number: step.number,
+      conclusion: step.conclusion,
+      log: sliced.log,
+      truncated: sliced.truncated || byteTruncated,
+    };
+  });
+}
 const decodeRunJobs = Schema.decodeEffect(
   Schema.fromJsonString(
     Schema.Struct({
@@ -3518,17 +3606,32 @@ export const make = Effect.gen(function* () {
               timeout: "60 seconds",
             })
             .pipe(
-              Effect.map((response) => {
-                const tail = tailLogLines(response.body, input.tailLines);
-                return {
-                  ...check,
-                  log: tail.log,
-                  truncated: tail.truncated || response.truncated,
-                  detail: response.truncated
-                    ? "The log is too large; this is from its start."
-                    : null,
-                };
-              }),
+              Effect.flatMap((response) =>
+                readCheckRun(`repos/${owner}/${name}/actions/jobs/${jobId}`, decodeActionsJob).pipe(
+                  Effect.catchTags({
+                    GitHubApiNotFoundError: () => Effect.undefined,
+                    GitHubApiResponseError: () => Effect.undefined,
+                    SchemaError: () => Effect.undefined,
+                  }),
+                  Effect.map((job) => {
+                    const sliced = sliceLogLines(response.body, input);
+                    const failedSteps = extractGitHubFailedSteps(
+                      response.body,
+                      job?.steps,
+                      input.tailLines,
+                      response.truncated,
+                    );
+                    return {
+                      ...check,
+                      ...logReadFields(sliced, response.truncated),
+                      ...(failedSteps === undefined ? {} : { failedSteps }),
+                      detail: response.truncated
+                        ? "The log is too large; this is from its start."
+                        : null,
+                    };
+                  }),
+                ),
+              ),
               // Sign-in and rate-limit failures fail the call; the rest are this check's.
               Effect.catchTags({
                 GitHubApiNotFoundError: (error) => missingLog(check, jobId, error.withinRepository),

@@ -104,7 +104,8 @@ import {
   type ProviderFileStats,
   type ProviderListCursor,
   type ProviderRepositoryRef,
-  tailLogLines,
+  logReadFields,
+  sliceLogLines,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 
 export class GitLabMergeRequestReadError extends Schema.TaggedError<GitLabMergeRequestReadError>()(
@@ -437,6 +438,8 @@ export class GitLabPullRequestCli extends Context.Service<
       input: ProviderRepositoryRef & {
         readonly checks: ReadonlyArray<ProviderCheckReference>;
         readonly tailLines: number;
+        readonly startLine?: number;
+        readonly lineCount?: number;
       },
     ) => Effect.Effect<ReadonlyArray<ProviderCheckLog>, GitLabPullRequestCliError>;
 
@@ -2361,12 +2364,11 @@ export const make = Effect.gen(function* () {
                   detail: "GitLab returned an empty log for this job.",
                 };
               }
-              const tail = tailLogLines(response.stdout, input.tailLines);
+              const sliced = sliceLogLines(response.stdout, input);
               return {
                 name,
                 url,
-                log: tail.log,
-                truncated: tail.truncated || response.stdoutTruncated,
+                ...logReadFields(sliced, response.stdoutTruncated),
                 detail: response.stdoutTruncated
                   ? "The log is too large; this is from its start."
                   : null,
