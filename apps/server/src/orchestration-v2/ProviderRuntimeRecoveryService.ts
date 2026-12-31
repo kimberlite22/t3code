@@ -21,6 +21,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as DelegateLaunches from "./DelegateLaunches.ts";
+import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -450,41 +451,39 @@ export const make = Effect.gen(function* () {
           )
           .map((message) => message.id),
       );
-      const isUnstartedReviewRun = (run: OrchestrationV2ThreadProjection["runs"][number]) => {
-        if (run.queueHeld === true || pendingRequests.length > 0) return Effect.succeed(false);
+      const isUnstartedReviewRun = Effect.fnUntraced(function* (
+        run: OrchestrationV2ThreadProjection["runs"][number],
+      ) {
+        if (
+          run.queueHeld === true ||
+          pendingRequests.length > 0 ||
+          run.usageLimitContinuationOfRunId !== undefined ||
+          run.restartContinuationOfRunId !== undefined ||
+          (run.delegatedTaskId === undefined && run.ordinal !== 1)
+        ) {
+          return false;
+        }
         const { lineage, forkedFrom } = projection.thread;
         if (lineage.relationshipToParent !== "subagent" || lineage.parentThreadId === null) {
-          return Effect.succeed(false);
+          return false;
         }
         const taskId =
           run.delegatedTaskId ?? (forkedFrom?.type === "node" ? forkedFrom.nodeId : undefined);
-        if (taskId === undefined) return Effect.succeed(false);
+        if (taskId === undefined) return false;
         const message = queuedMessages.find((candidate) => candidate.id === run.userMessageId);
         if (
           message === undefined ||
           message.createdBy !== "agent" ||
           message.creationSource !== "server" ||
           message.notification !== undefined ||
-          message.delegatedCompletion !== undefined
+          message.delegatedCompletion !== undefined ||
+          isNativeMaintenanceCommand(message)
         ) {
-          return Effect.succeed(false);
+          return false;
         }
-        return projections
+        const parent = yield* projections
           .getThreadRecords(lineage.parentThreadId, ["subagents"], { subagentIds: [taskId] })
           .pipe(
-            Effect.map(({ subagents }) =>
-              subagents.some(
-                (task) =>
-                  task.id === taskId &&
-                  task.origin === "app_owned" &&
-                  task.childThreadId === projection.thread.id &&
-                  task.review !== undefined &&
-                  task.review.verdict === undefined &&
-                  task.cancelledRunId === undefined &&
-                  task.result === null &&
-                  isOrchestrationV2WorkActive(task.status),
-              ),
-            ),
             Effect.mapError(
               (cause) =>
                 new ProviderRuntimeRecoveryError({
@@ -494,7 +493,27 @@ export const make = Effect.gen(function* () {
                 }),
             ),
           );
-      };
+        if (
+          parent.thread.archivedAt !== null ||
+          parent.thread.deletedAt !== null ||
+          parent.thread.settledOverride === "settled" ||
+          (parent.thread.snoozedUntil != null &&
+            DateTime.isGreaterThan(parent.thread.snoozedUntil, now))
+        ) {
+          return false;
+        }
+        return parent.subagents.some(
+          (task) =>
+            task.id === taskId &&
+            task.origin === "app_owned" &&
+            task.childThreadId === projection.thread.id &&
+            task.review !== undefined &&
+            task.review.verdict === undefined &&
+            task.cancelledRunId === undefined &&
+            task.result === null &&
+            isOrchestrationV2WorkActive(task.status),
+        );
+      });
       const resendCandidates: Array<OrchestrationV2ThreadProjection["runs"][number]> = [];
       for (const run of unstartedRuns) {
         if (goalClearMessageIds.has(run.userMessageId)) {

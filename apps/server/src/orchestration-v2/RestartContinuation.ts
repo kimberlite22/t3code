@@ -86,13 +86,18 @@ export const restartStopRequested = Effect.fn("RestartContinuation.restartStopRe
       !isOrchestrationV2WorkActive(task.status)
     )
       return false;
-    return (
-      (yield* getThreadRecords(lineage.parentThreadId, ["turnItems"], {
-        turnItemTypes: ["run_interrupt_request"],
-        turnItemStatuses: ["completed"],
-        turnItemRunIds: [task.runId],
-      })).turnItems.length > 0
-    );
+    return (yield* getThreadRecords(lineage.parentThreadId, ["turnItems"], {
+      turnItemTypes: ["run_interrupt_request"],
+      turnItemStatuses: ["completed"],
+      turnItemRunIds: [task.runId],
+    })).turnItems.some((item) => {
+      if (task.review === undefined || task.startedAt === null) return true;
+      const stoppedAt = item.completedAt ?? item.startedAt;
+      return (
+        stoppedAt === null ||
+        DateTime.toEpochMillis(stoppedAt) >= DateTime.toEpochMillis(task.startedAt)
+      );
+    });
   },
 );
 

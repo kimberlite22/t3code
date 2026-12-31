@@ -13,6 +13,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { runOutcome } from "./RestartBackgroundNote.ts";
 
 export type ReviewerTask = OrchestrationV2Subagent & {
   readonly review: NonNullable<OrchestrationV2Subagent["review"]>;
@@ -136,7 +137,7 @@ export function nextReviewSpan(input: {
   };
   if (input.requested) return again();
   // A stopped or failed turn is the user's to pick up.
-  if (latest.status !== "completed") return null;
+  if (runOutcome(latest) !== "completed") return null;
   return dueRound() ?? (input.newSetup ? again() : null);
 }
 
