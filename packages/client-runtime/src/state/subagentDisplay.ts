@@ -213,14 +213,21 @@ export function subagentCheck(
   };
 }
 
-export function subagentDetailPreview(input: {
+interface SubagentPreviewInput extends Partial<Pick<OrchestrationV2Subagent, "review">> {
   readonly status: OrchestrationV2TurnItemStatus;
   readonly result?: string | null | undefined;
   readonly progress?: string | null | undefined;
-}): string | null {
+}
+
+// A review's result starts with the verdict, which its row already shows.
+const VERDICT_HEADING = /^(?:\*\*)?(?:Approved|Changes requested)(?:\*\*)?\s+/;
+
+export function subagentDetailPreview(input: SubagentPreviewInput): string | null {
   const terminal = isTerminalSubagentStatus(input.status);
-  const preferred = terminal ? input.result : input.progress;
-  const fallback = terminal ? input.progress : input.result;
+  const result =
+    input.review === undefined ? input.result : input.result?.replace(VERDICT_HEADING, "");
+  const preferred = terminal ? result : input.progress;
+  const fallback = terminal ? input.progress : result;
   const detail = preferred?.trimStart() || fallback?.trimStart() || "";
   if (detail.length <= 280) return detail.trimEnd().replace(/\s+/gu, " ") || null;
   const whitespace = /\s+/uy;
@@ -291,13 +298,10 @@ export function subagentCardDetail(detail: string | null | undefined): string | 
 }
 
 /** The one-line preview of a subagent's progress or result, as plain text. */
-export function subagentCardPreview(input: {
-  readonly status: OrchestrationV2TurnItemStatus;
-  readonly result?: string | null | undefined;
-  readonly progress?: string | null | undefined;
-}): string | null {
+export function subagentCardPreview(input: SubagentPreviewInput): string | null {
   const preview = subagentDetailPreview({
     status: input.status,
+    review: input.review,
     result: input.result && markdownText(input.result),
     progress: input.progress && markdownText(input.progress),
   });
