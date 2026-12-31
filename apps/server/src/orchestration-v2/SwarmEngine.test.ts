@@ -1904,7 +1904,8 @@ it.effect("forwards removeSharedWorktrees and removed worktree details through S
           worktreePath: remoteWorktree,
           branch: remoteBranch,
           working: true,
-          dirty: false,
+          dirty: true,
+          ignoredFiles: [".env"],
           unmerged: false,
         }),
       isWorking: () => Effect.succeed(false),
@@ -1973,6 +1974,7 @@ it.effect("forwards removeSharedWorktrees and removed worktree details through S
     const removed = yield* ownerBridge.host.remove(swarm, peer, true, true);
     expect(seenBodies[1]?.["removeSharedWorktrees"]).toBe(true);
     expect(received).toEqual([{ force: true, removeSharedWorktrees: true }]);
+    expect(yield* ownerBridge.host.inspect(swarm, peer)).toMatchObject({ ignoredFiles: [".env"] });
     expect(removed).toEqual({
       worktreePath: remoteWorktree,
       sharedThreadIds: [sharedThreadId],

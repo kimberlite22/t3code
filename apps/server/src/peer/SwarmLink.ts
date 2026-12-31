@@ -67,7 +67,13 @@ const Snapshot = Schema.Struct({
 const response = HttpClientResponse.schemaBodyJson(
   Schema.Struct({
     snapshot: Schema.optional(Snapshot),
-    check: Schema.optional(SwarmStranded),
+    check: Schema.optional(
+      Schema.Struct({
+        ...SwarmStranded.fields,
+        ignoredFiles: Schema.optionalKey(Schema.Array(Schema.String)),
+        ignoredTruncated: Schema.optionalKey(Schema.Boolean),
+      }),
+    ),
     pending: Schema.optional(Pending),
     removedWorktreePath: Schema.optional(Schema.String),
     sharedThreadIds: Schema.optional(Schema.Array(ThreadId)),
