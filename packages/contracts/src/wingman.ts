@@ -114,7 +114,7 @@ export class WingmanLookError extends Schema.TaggedError<WingmanLookError>()("Wi
   override get message(): string {
     switch (this.reason) {
       case "not-working":
-        return "The agent is not working right now, so there is nothing to look at. Send /wingman on to have it watched when it does.";
+        return "The agent is not working right now, so there is nothing to look at.";
       case "already-looking":
         return "Wingman is already looking at the agent.";
       case "model-unsupported":
