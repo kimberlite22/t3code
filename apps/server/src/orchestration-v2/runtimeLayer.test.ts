@@ -42,6 +42,7 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2RuntimeRequest,
+  type OrchestrationV2TurnItem,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -5425,7 +5426,8 @@ it.layer(layerAgentReviewTest)("AgentReviewService restart recovery", (it) => {
     const task = projection.subagents[0]!;
     const node = projection.nodes.find((candidate) => candidate.id === task.id);
     const item = projection.turnItems.find(
-      (candidate) => candidate.type === "subagent" && candidate.subagentId === task.id,
+      (candidate): candidate is Extract<OrchestrationV2TurnItem, { readonly type: "subagent" }> =>
+        candidate.type === "subagent" && candidate.subagentId === task.id,
     );
     if (node === undefined || item === undefined) {
       return yield* Effect.die(`Missing node or turn item for review task ${task.id}`);
