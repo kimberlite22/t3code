@@ -86,6 +86,7 @@ import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import { REVIEW_OUTPUT_SCHEMA } from "./agentReview.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { ROLLBACK_FAILED_MESSAGE } from "./CheckpointRollbackService.ts";
@@ -4528,6 +4529,287 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           result: null,
         });
       }),
+  );
+
+  it.effect.each(["enabled", "disabled", "stopped"] as const)(
+    "handles an unstarted agent review prompt on restart when %s",
+    (mode) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const serverSettings = yield* ServerSettings.ServerSettingsService;
+        const parentThreadId = ThreadId.make(`review-resend-${mode}`);
+        const projectId = ProjectId.make(`${parentThreadId}:project`);
+        if (mode === "disabled") {
+          const existing = yield* serverSettings.getSettings;
+          yield* serverSettings.updateSettings({
+            projectSettingsOverrides: {
+              ...existing.projectSettingsOverrides,
+              [projectId]: { continueThreadsAfterServerUpdate: false },
+            },
+          });
+        }
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${parentThreadId}:create`),
+          threadId: parentThreadId,
+          projectId,
+          title: "Review parent",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: process.cwd(),
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${parentThreadId}:message`),
+          threadId: parentThreadId,
+          messageId: MessageId.make(`${parentThreadId}:message`),
+          text: "Do work",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "start_immediately" },
+        });
+        const parentRun = (yield* orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
+        yield* orchestrator.dispatch({
+          type: "agent-review.request",
+          commandId: CommandId.make(`${parentThreadId}:review`),
+          parentThreadId,
+          parentRunId: parentRun.id,
+          parentNodeId: parentRun.rootNodeId!,
+          task: "Review the diff",
+          title: "Review 1",
+          modelSelection,
+          review: {
+            roundId: `${parentThreadId}:round-1`,
+            reviewerId: "reviewer-1",
+            fromRunId: parentRun.id,
+            runId: parentRun.id,
+            round: 1,
+            maxRounds: null,
+          },
+          outputSchema: REVIEW_OUTPUT_SCHEMA,
+          createdBy: "agent",
+          creationSource: "server",
+        });
+        const threadId = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents[0]!
+          .childThreadId!;
+        const before = yield* orchestrator.getThreadProjection(threadId);
+        const run = before.runs[0]!;
+        const attempt = before.attempts.find((row) => row.id === run.activeAttemptId)!;
+        const rootNode = before.nodes.find((row) => row.id === run.rootNodeId)!;
+        const startedAt = yield* DateTime.now;
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            {
+              id: EventId.make(`${threadId}:running:run`),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: startedAt,
+              payload: { ...run, status: "running", startedAt },
+            },
+            {
+              id: EventId.make(`${threadId}:running:attempt`),
+              type: "run-attempt.updated",
+              threadId,
+              runId: run.id,
+              nodeId: rootNode.id,
+              occurredAt: startedAt,
+              payload: { ...attempt, status: "running", startedAt },
+            },
+            {
+              id: EventId.make(`${threadId}:running:node`),
+              type: "node.updated",
+              threadId,
+              runId: run.id,
+              nodeId: rootNode.id,
+              occurredAt: startedAt,
+              payload: { ...rootNode, status: "running", startedAt },
+            },
+            ...(mode === "stopped"
+              ? [
+                  {
+                    id: EventId.make(`${threadId}:stop`),
+                    type: "turn-item.updated" as const,
+                    threadId,
+                    runId: run.id,
+                    nodeId: rootNode.id,
+                    occurredAt: startedAt,
+                    payload: {
+                      id: TurnItemId.make(`${threadId}:stop`),
+                      threadId,
+                      runId: run.id,
+                      nodeId: rootNode.id,
+                      providerThreadId: run.providerThreadId,
+                      providerTurnId: null,
+                      nativeItemRef: null,
+                      parentItemId: null,
+                      ordinal: 99,
+                      status: "completed" as const,
+                      title: "Stop requested",
+                      startedAt,
+                      completedAt: startedAt,
+                      updatedAt: startedAt,
+                      type: "run_interrupt_request" as const,
+                      message: "Stop requested.",
+                    },
+                  },
+                ]
+              : []),
+          ],
+        });
+        yield* recovery.reconcile("startup");
+        const child = yield* orchestrator.getThreadProjection(threadId);
+        const starts = yield* outbox.listByCommandId(
+          CommandId.make(`command:restart-resend:${run.id}`),
+        );
+        const pendingStarts = starts
+          .filter((effect) => effect.status === "pending")
+          .map((effect) => effect.request);
+        if (mode === "enabled") {
+          assert.deepEqual(
+            child.runs.map((row) => [row.id, row.status, row.startedAt]),
+            [[run.id, "starting", null]],
+          );
+          assert.deepEqual(pendingStarts, [{ type: "provider-turn.start", runId: run.id }]);
+        } else {
+          assert.deepEqual(
+            child.runs.map((row) => [row.id, row.status]),
+            [[run.id, "cancelled"]],
+          );
+          assert.deepEqual(pendingStarts, []);
+        }
+      }),
+  );
+
+  it.effect("lists only threads with pending review coordination", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const makeReviewedParent = Effect.fnUntraced(function* (
+        id: string,
+        outcome: {
+          readonly status: "completed" | "cancelled";
+          readonly verdict?: "approved" | "changes_requested";
+          readonly cancelled?: true;
+        },
+      ) {
+        const parentThreadId = ThreadId.make(`review-coord-${id}`);
+        const roundId = `${parentThreadId}:round-1`;
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${parentThreadId}:create`),
+          threadId: parentThreadId,
+          projectId: ProjectId.make(`${parentThreadId}:project`),
+          title: `Review coord ${id}`,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: process.cwd(),
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${parentThreadId}:message`),
+          threadId: parentThreadId,
+          messageId: MessageId.make(`${parentThreadId}:message`),
+          text: "Do work",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "start_immediately" },
+        });
+        const parentRun = (yield* orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
+        yield* orchestrator.dispatch({
+          type: "agent-review.request",
+          commandId: CommandId.make(`${parentThreadId}:review`),
+          parentThreadId,
+          parentRunId: parentRun.id,
+          parentNodeId: parentRun.rootNodeId!,
+          task: "Review the diff",
+          title: "Review 1",
+          modelSelection,
+          review: {
+            roundId,
+            reviewerId: "reviewer-1",
+            fromRunId: parentRun.id,
+            runId: parentRun.id,
+            round: 1,
+            maxRounds: null,
+          },
+          outputSchema: REVIEW_OUTPUT_SCHEMA,
+          createdBy: "agent",
+          creationSource: "server",
+        });
+        const task = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents[0]!;
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`${parentThreadId}:review:end`),
+              type: "subagent.updated",
+              threadId: parentThreadId,
+              runId: parentRun.id,
+              nodeId: task.id,
+              occurredAt: now,
+              payload: {
+                ...task,
+                status: outcome.status,
+                completedAt: now,
+                updatedAt: now,
+                ...(outcome.cancelled === true ? { cancelledRunId: parentRun.id } : {}),
+                review: {
+                  ...task.review!,
+                  ...(outcome.verdict === undefined ? {} : { verdict: outcome.verdict }),
+                },
+              },
+            },
+          ],
+        });
+        return { parentThreadId, roundId };
+      });
+      const pending = yield* makeReviewedParent("pending", {
+        status: "completed",
+        verdict: "changes_requested",
+      });
+      const approved = yield* makeReviewedParent("approved", {
+        status: "completed",
+        verdict: "approved",
+      });
+      const cancelled = yield* makeReviewedParent("cancelled", {
+        status: "cancelled",
+        cancelled: true,
+      });
+      const handedOn = yield* makeReviewedParent("handed-on", {
+        status: "completed",
+        verdict: "changes_requested",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.attention.notify",
+        commandId: CommandId.make(`server:agent-review:hand-on:${handedOn.roundId}`),
+        threadId: handedOn.parentThreadId,
+        messageId: MessageId.make(`msg_notify_${handedOn.roundId}`),
+        turnItemId: TurnItemId.make(`item_notify_${handedOn.roundId}`),
+        text: "Review handed on.",
+        preview: "Review handed on.",
+      });
+      const listed = yield* projections.listPendingReviewCoordinationThreadIds();
+      assert.isTrue(listed.includes(pending.parentThreadId));
+      assert.isFalse(listed.includes(approved.parentThreadId));
+      assert.isFalse(listed.includes(cancelled.parentThreadId));
+      assert.isFalse(listed.includes(handedOn.parentThreadId));
+    }),
   );
 });
 

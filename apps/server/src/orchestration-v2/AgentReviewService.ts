@@ -523,29 +523,75 @@ const make = Effect.gen(function* () {
     return yield* startRound({ thread, span, previous, review, usable });
   });
 
+  const recoverReviewCoordination = Effect.fn("AgentReviewService.recoverReviewCoordination")(
+    function* () {
+      const threadIds = yield* projections.listPendingReviewCoordinationThreadIds();
+      yield* Effect.forEach(
+        threadIds,
+        (threadId) =>
+          locks
+            .withLock(
+              threadId,
+              Effect.gen(function* () {
+                const thread = yield* projections.getThread(threadId);
+                if (!reviewable(thread)) return;
+                const current = yield* settings.getSettings;
+                if (
+                  !resolveProjectSettings(current, thread.projectId).settings
+                    .continueThreadsAfterServerUpdate
+                ) {
+                  return;
+                }
+                yield* advance(threadId);
+              }),
+            )
+            .pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("resuming agent review coordination failed", {
+                  threadId,
+                  cause,
+                }),
+              ),
+            ),
+        { concurrency: 1 },
+      );
+    },
+  );
+
   const start: AgentReviewService["Service"]["start"] = Effect.fn("AgentReviewService.start")(
     function* () {
       const reactions = yield* KeyedLock.makeRunner<ThreadId>();
       yield* forkParked(
-        Stream.runForEach(threads.streamReactorEvents("lifecycle"), (event) => {
-          const threadId = threadToAdvance(event, held);
-          return threadId === null
-            ? Effect.void
-            : reactions.run(
-                threadId,
-                locks
-                  .withLock(threadId, advance(threadId))
-                  .pipe(
-                    Effect.catchCause((cause) =>
-                      Effect.logWarning("advancing a thread's review failed", { threadId, cause }),
+        Effect.gen(function* () {
+          yield* recoverReviewCoordination().pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("recovering agent review coordination failed", { cause }),
+            ),
+            Effect.forkChild,
+          );
+          yield* Stream.runForEach(threads.streamReactorEvents("lifecycle"), (event) => {
+            const threadId = threadToAdvance(event, held);
+            return threadId === null
+              ? Effect.void
+              : reactions.run(
+                  threadId,
+                  locks
+                    .withLock(threadId, advance(threadId))
+                    .pipe(
+                      Effect.catchCause((cause) =>
+                        Effect.logWarning("advancing a thread's review failed", {
+                          threadId,
+                          cause,
+                        }),
+                      ),
                     ),
-                  ),
-              );
-        }).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("agent review event stream failed", { cause }),
-          ),
-        ),
+                );
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("agent review event stream failed", { cause }),
+            ),
+          );
+        }),
       );
     },
   );

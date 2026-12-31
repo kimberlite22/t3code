@@ -450,32 +450,85 @@ export const make = Effect.gen(function* () {
           )
           .map((message) => message.id),
       );
-      const resendCandidates = unstartedRuns.filter((run) => {
+      const isUnstartedReviewRun = (run: OrchestrationV2ThreadProjection["runs"][number]) => {
+        if (run.queueHeld === true || pendingRequests.length > 0) return Effect.succeed(false);
+        const { lineage, forkedFrom } = projection.thread;
+        if (lineage.relationshipToParent !== "subagent" || lineage.parentThreadId === null) {
+          return Effect.succeed(false);
+        }
+        const taskId =
+          run.delegatedTaskId ?? (forkedFrom?.type === "node" ? forkedFrom.nodeId : undefined);
+        if (taskId === undefined) return Effect.succeed(false);
+        const message = queuedMessages.find((candidate) => candidate.id === run.userMessageId);
+        if (
+          message === undefined ||
+          message.createdBy !== "agent" ||
+          message.creationSource !== "server" ||
+          message.notification !== undefined ||
+          message.delegatedCompletion !== undefined
+        ) {
+          return Effect.succeed(false);
+        }
+        return projections
+          .getThreadRecords(lineage.parentThreadId, ["subagents"], { subagentIds: [taskId] })
+          .pipe(
+            Effect.map(({ subagents }) =>
+              subagents.some(
+                (task) =>
+                  task.id === taskId &&
+                  task.origin === "app_owned" &&
+                  task.childThreadId === projection.thread.id &&
+                  task.review !== undefined &&
+                  task.review.verdict === undefined &&
+                  task.cancelledRunId === undefined &&
+                  task.result === null &&
+                  isOrchestrationV2WorkActive(task.status),
+              ),
+            ),
+            Effect.mapError(
+              (cause) =>
+                new ProviderRuntimeRecoveryError({
+                  operation: "read-projections",
+                  threadId: projection.thread.id,
+                  cause,
+                }),
+            ),
+          );
+      };
+      const resendCandidates: Array<OrchestrationV2ThreadProjection["runs"][number]> = [];
+      for (const run of unstartedRuns) {
         if (goalClearMessageIds.has(run.userMessageId)) {
           // `/goal clear` is idempotent; resending keeps a restart from leaving a withdrawn Stop hook active.
-          return run.queueHeld !== true && pendingRequests.length === 0;
+          if (run.queueHeld !== true && pendingRequests.length === 0) resendCandidates.push(run);
+          continue;
         }
-        if (!continueAfterRestart) return false;
+        if (!continueAfterRestart) continue;
         if (retryableMessageIds.has(run.userMessageId)) {
           // Only the first send, before even a speculative start that recovery rewound.
-          return (
+          if (
             run.ordinal === 1 &&
             stored.runs.length === 1 &&
             stored.runs[0]?.status === "starting" &&
             stored.runs[0].startedAt === null &&
             run.queueHeld !== true &&
             pendingRequests.length === 0
-          );
+          ) {
+            resendCandidates.push(run);
+          }
+          continue;
         }
         // Nobody reviews a delegated, agent-sent or scheduled prompt.
-        return queuedMessages.some(
+        const automaticResend = queuedMessages.some(
           (message) =>
             message.id === run.userMessageId &&
             message.notification === undefined &&
             message.delegatedCompletion === undefined &&
             (message.scheduledTaskId !== undefined || message.creationSource === "mcp"),
         );
-      });
+        if (automaticResend || (yield* isUnstartedReviewRun(run))) {
+          resendCandidates.push(run);
+        }
+      }
       const resentRuns: Array<OrchestrationV2ThreadProjection["runs"][number]> = [];
       const resends: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
       for (const run of resendCandidates) {

@@ -908,6 +908,10 @@ export interface ProjectionStoreV2Shape {
     ReadonlyArray<ThreadId>,
     ProjectionStoreV2Error
   >;
+  readonly listPendingReviewCoordinationThreadIds: () => Effect.Effect<
+    ReadonlyArray<ThreadId>,
+    ProjectionStoreV2Error
+  >;
   /** Threads that are not deleted, archived ones included. */
   readonly countThreads: () => Effect.Effect<number, ProjectionStoreV2Error>;
   readonly findWelcomeThreadId: (
@@ -13929,6 +13933,43 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       Effect.mapError(shellSnapshotReadError),
     );
 
+    const listPendingReviewCoordinationThreadIds = Effect.fn(
+      "ProjectionStore.listPendingReviewCoordinationThreadIds",
+    )(function* () {
+      const rows = yield* sql<{ readonly thread_id: string }>`
+        SELECT DISTINCT s.thread_id
+        FROM orchestration_v2_projection_subagents AS s
+        JOIN orchestration_v2_projection_threads AS t ON t.thread_id = s.thread_id
+        WHERE t.deleted_at IS NULL
+          AND t.archived_at IS NULL
+          AND json_valid(s.payload_json)
+          AND json_extract(s.payload_json, '$.review') IS NOT NULL
+          AND s.status NOT IN ('pending', 'running', 'waiting', 'idle')
+          AND json_extract(s.payload_json, '$.cancelledRunId') IS NULL
+          AND (
+            json_extract(s.payload_json, '$.review.verdict') IS NULL
+            OR json_extract(s.payload_json, '$.review.verdict') <> 'approved'
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_command_receipts AS r
+            WHERE r.command_id = 'server:agent-review:hand-on:'
+              || json_extract(s.payload_json, '$.review.roundId')
+          )
+        UNION
+        SELECT t.thread_id
+        FROM orchestration_v2_projection_threads AS t
+        WHERE t.deleted_at IS NULL
+          AND t.archived_at IS NULL
+          AND json_valid(t.payload_json)
+          AND json_extract(t.payload_json, '$.agentReview.mode') = 'on'
+          AND EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runs AS r
+            WHERE r.thread_id = t.thread_id AND r.status = 'completed'
+          )
+      `;
+      return rows.map((row) => ThreadId.make(row.thread_id));
+    }, Effect.mapError(shellSnapshotReadError));
+
     const findAppOwnedTaskThreadId: ProjectionStoreV2Shape["findAppOwnedTaskThreadId"] = (taskId) =>
       sql<{ readonly thread_id: string }>`SELECT thread_id
         FROM orchestration_v2_projection_subagents
@@ -14268,6 +14309,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getPullRequestSnapshot: readOnReader(getPullRequestSnapshot),
       getPendingHandoffSnapshot: readOnReader(getPendingHandoffSnapshot),
       listActiveSubagentThreadIds: readOnReader(listActiveSubagentThreadIds),
+      listPendingReviewCoordinationThreadIds: readOnReader(listPendingReviewCoordinationThreadIds),
       countThreads: readOnReader(countThreads),
       findWelcomeThreadId: readOnReader(findWelcomeThreadId),
       listActiveShellIndex: readOnReader(listActiveShellIndex),
