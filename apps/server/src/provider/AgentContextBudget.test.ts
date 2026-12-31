@@ -34,6 +34,7 @@ import * as IssueTrackerConnections from "../issue/IssueTrackerConnections.ts";
 import * as IssueTrackerRegistry from "../issue/IssueTrackerRegistry.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as McpServerIconsTestkit from "../mcp/McpServerIcons.testkit.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as McpToolExposure from "../mcp/McpToolExposure.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
@@ -180,6 +181,7 @@ const layerRoot = Layer.mergeAll(
   WorktreeSetupTracker.layer,
   PortScanner.layerTest,
   McpProviderSessions.layer,
+  McpServerIconsTestkit.layer,
   McpSessionRegistryTestkit.layer,
   NativeTelemetryClient.layerTest(),
   layerCloudManagedEndpointRuntime,
