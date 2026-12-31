@@ -77,7 +77,35 @@ export const checkUnexpectedIgnoredFiles = Effect.fn("WorktreeRemoval.checkUnexp
       .filter((entry) => entry.startsWith("!! "))
       .map((entry) => entry.slice(3))
       .filter((entryPath) => entryPath !== "" && !isKnownBuildOutput(entryPath));
-    return { truncated: ignored.stdoutTruncated, files };
+    if (files.length === 0 || ignored.stdoutTruncated)
+      return { truncated: ignored.stdoutTruncated, files };
+
+    // Only the repository owner's local Git config can opt in, never a file from a branch.
+    const configured = yield* input.execute({
+      operation: input.operation,
+      cwd: input.cwd,
+      args: [
+        "config",
+        "--local",
+        "--no-includes",
+        "--null",
+        "--get-all",
+        "t3.disposableIgnoredPath",
+      ],
+      allowNonZeroExit: true,
+      ...(input.env === undefined ? {} : { env: input.env }),
+    });
+    if (configured.exitCode !== 0 || configured.stdoutTruncated) return { truncated: false, files };
+    const disposable = configured.stdout.split("\0").filter(Boolean);
+    return {
+      truncated: false,
+      files: files.filter(
+        (file) =>
+          !disposable.some((entry) =>
+            entry.endsWith("/") ? file.startsWith(entry) : file === entry,
+          ),
+      ),
+    };
   },
 );
 const CREATION_LOCK_REASON =
