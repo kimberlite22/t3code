@@ -1106,7 +1106,7 @@ export function terminalStatusFromRunningIds(
   };
 }
 
-function synchronizeTerminalPulse(event: AnimationEvent<SVGSVGElement>) {
+function synchronizeStatusPulse(event: AnimationEvent<Element>) {
   if (event.animationName !== "status-pulse") return;
 
   for (const animation of event.currentTarget.getAnimations()) {
@@ -1164,7 +1164,7 @@ export function ThreadTerminalStatusButton({
     >
       <TerminalIcon
         className="size-3.5 motion-safe:animate-status-pulse"
-        onAnimationStart={synchronizeTerminalPulse}
+        onAnimationStart={synchronizeStatusPulse}
       />
     </SharedTooltipTrigger>
   );
@@ -1226,6 +1226,7 @@ function ThreadStatusLabel({
         label={label}
       >
         <span
+          onAnimationStart={synchronizeStatusPulse}
           className={`size-[9px] rounded-full ${status.dotClass} ${
             status.pulse ? "motion-safe:animate-status-pulse" : ""
           }`}
@@ -1246,6 +1247,7 @@ function ThreadStatusLabel({
       label={label}
     >
       <span
+        onAnimationStart={synchronizeStatusPulse}
         className={`h-1.5 w-1.5 rounded-full ${status.dotClass} ${
           status.pulse ? "motion-safe:animate-status-pulse" : ""
         }`}
@@ -1403,7 +1405,7 @@ export function ThreadRowTrailingStatus({ thread }: { thread: SidebarThreadSumma
         >
           <TerminalIcon
             className={`size-3 ${terminalStatus.pulse ? "motion-safe:animate-status-pulse" : ""}`}
-            onAnimationStart={synchronizeTerminalPulse}
+            onAnimationStart={synchronizeStatusPulse}
           />
         </SharedTooltipTrigger>
       ) : null}
