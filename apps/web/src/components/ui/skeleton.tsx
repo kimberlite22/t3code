@@ -1,3 +1,4 @@
+import { observeSteppedAnimation } from "~/lib/visibleAnimation";
 import { cva, type VariantProps } from "class-variance-authority";
 
 import { cn } from "~/lib/utils";
@@ -19,7 +20,12 @@ function Skeleton({
   ...props
 }: React.ComponentProps<"div"> & VariantProps<typeof skeletonVariants>) {
   return (
-    <div className={cn(skeletonVariants({ shape }), className)} data-slot="skeleton" {...props} />
+    <div
+      ref={observeSteppedAnimation}
+      className={cn(skeletonVariants({ shape }), className)}
+      data-slot="skeleton"
+      {...props}
+    />
   );
 }
 

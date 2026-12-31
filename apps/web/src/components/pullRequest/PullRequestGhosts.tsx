@@ -1,3 +1,4 @@
+import { observeSteppedAnimation } from "~/lib/visibleAnimation";
 import type { PullRequestListEntry, PullRequestSummary, ScopedThreadRef } from "@t3tools/contracts";
 import { textDirection } from "~/textDirection";
 import {
@@ -74,7 +75,7 @@ export function PullRequestListGhost({
       {caption ? (
         <p className="px-3 pb-1 text-xs font-medium text-muted-foreground">{caption}</p>
       ) : null}
-      <div className="motion-safe:animate-skeleton space-y-0.5">
+      <div ref={observeSteppedAnimation} className="motion-safe:animate-skeleton space-y-0.5">
         {Array.from({ length: rows }, (_, index) => (
           <div
             key={index}
@@ -164,6 +165,7 @@ export function PullRequestDetailGhost({
           other: "pull request",
         },
       )}`}
+      ref={!seed ? observeSteppedAnimation : undefined}
       className={cn(
         "flex h-full min-h-0 flex-col overflow-hidden bg-background",
         !seed && "motion-safe:animate-skeleton",
@@ -491,6 +493,7 @@ export function PullRequestPeopleGhost({ rows = 4 }: { rows?: number }) {
     <div
       role="status"
       aria-label={gt`Loading people`}
+      ref={observeSteppedAnimation}
       className="motion-safe:animate-skeleton space-y-1 p-1"
     >
       {Array.from({ length: rows }, (_, index) => (
@@ -509,6 +512,7 @@ export function PullRequestTimelineGhost({ rows = 6 }: { rows?: number }) {
     <div
       role="status"
       aria-label={gt`Loading timeline`}
+      ref={observeSteppedAnimation}
       className="motion-safe:animate-skeleton px-4 py-5"
     >
       <div className="relative ml-2 border-l border-border/70 pl-5">
@@ -543,6 +547,7 @@ export function PullRequestConversationGhost({
           other: "pull request",
         },
       )} conversation`}
+      ref={observeSteppedAnimation}
       className="motion-safe:animate-skeleton space-y-4 py-2"
     >
       {Array.from({ length: rows }, (_, index) => (
