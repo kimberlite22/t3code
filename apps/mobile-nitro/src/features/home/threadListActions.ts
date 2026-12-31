@@ -7,7 +7,7 @@ import {
   runCheckerAction,
   setUpChecker as setUp,
   type ThreadCheckerAction,
-  type ThreadCheckerSetup,
+  type ThreadCheckerRequest,
 } from "@t3tools/client-runtime/thread-checkers";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
@@ -713,10 +713,10 @@ function reportChecker(outcome: CheckerOutcome): boolean {
   return outcome.changed;
 }
 
-/** Gives a thread its setup for reviews or Wingman. Resolves false when nothing changed. */
+/** Checks a thread once or gives it its setup. Resolves false when nothing changed. */
 export async function setUpChecker(
   { environmentId, id: threadId }: Pick<Thread, "environmentId" | "id">,
-  setup: ThreadCheckerSetup,
+  request: ThreadCheckerRequest,
   /** The composer's model pick when it is not saved on the thread yet. */
   picked?: ModelSelection,
 ): Promise<boolean> {
@@ -730,7 +730,7 @@ export async function setUpChecker(
     },
     restore: () => restoreSavedModelPick(thread, picked),
   };
-  return reportChecker(await setUp(checkerCommands(), thread, setup, m, pick));
+  return reportChecker(await setUp(checkerCommands(), thread, request, m, pick));
 }
 
 export async function checkThread(input: Thread, { checker, action }: ThreadCheckerAction) {

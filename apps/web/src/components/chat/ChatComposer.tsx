@@ -79,6 +79,7 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { projectEnvironment } from "../../state/projects";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { commandHelp } from "@t3tools/client-runtime/composer-command-help";
 import { formatComposerModelMention } from "@t3tools/client-runtime/composer-model-mentions";
 import { isPasteAsTextShortcut } from "@t3tools/client-runtime/text-paste";
 import {
@@ -90,7 +91,7 @@ import {
 } from "@t3tools/client-runtime/secret-request";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
-  isCheckerCommand,
+  isCheckerCommandName,
   isTriggerAtPromptStart,
   serializeComposerFileLink,
   type ThreadChecker,
@@ -510,6 +511,7 @@ export interface ChatComposerHandle {
 }
 
 const NO_CHECKERS: ReadonlyArray<ThreadChecker> = [];
+const SIDE_CHAT_COMMANDS = ["side", "btw"];
 
 export interface ChatComposerProps {
   composerDraftTarget: ScopedThreadRef | DraftId;
@@ -1569,12 +1571,36 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     composerPreviewAnnotations.length === 0 &&
     composerReviewComments.length === 0;
   const linkedEnvironments = useLinkedEnvironments(environmentId);
+  const commandHelpAt = (text: string, cursor: number) =>
+    commandHelp(
+      text,
+      cursor,
+      {
+        checkers: props.checkers ?? NO_CHECKERS,
+        hinted: [
+          ...(props.sideChatAvailable === true && !props.sideChatDisabledReason
+            ? SIDE_CHAT_COMMANDS.map((name) => ({ name, hint: gt`Type your question` }))
+            : []),
+          ...selectedProviderSlashCommands.flatMap(({ name, input }) =>
+            input === undefined ? [] : [{ name, hint: input.hint }],
+          ),
+        ],
+      },
+      m,
+    );
+  const detectTrigger = (text: string, cursor: number) =>
+    detectComposerTrigger(text, cursor) ?? commandHelpAt(text, cursor)?.trigger ?? null;
+  const shownCommandHelp =
+    composerTrigger?.kind === "command-field"
+      ? commandHelpAt(activePendingProgress?.customAnswer ?? prompt, composerTrigger.rangeEnd)
+      : null;
   const {
     items: composerMenuItems,
     isLoading: isComposerMenuLoading,
     emptyState: composerMenuEmptyState,
   } = useComposerMenuItems({
     composerTrigger,
+    commandHelp: shownCommandHelp,
     environmentId,
     linkedEnvironments,
     gitCwd,
@@ -1603,7 +1629,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     modelMentions: { instanceEntries: providerInstanceEntries, modelOptionsByInstance },
   });
 
-  const composerMenuOpen = Boolean(composerTrigger);
+  const composerMenuOpen =
+    composerTrigger !== null &&
+    (composerTrigger.kind !== "command-field" || shownCommandHelp !== null);
   const composerMenuSearchKey = composerTrigger
     ? `${composerSuggestionListId}:${composerTrigger.kind}:${composerTrigger.query.trim().toLowerCase()}`
     : null;
@@ -1612,6 +1640,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     highlightedItemId: composerHighlightedItemId,
     currentSearchKey: composerMenuSearchKey,
     highlightedSearchKey: composerHighlightedSearchKey,
+    startsHighlighted: shownCommandHelp?.choosing ?? true,
   });
   const activeComposerMenuItem =
     composerMenuItems.find((item) => item.id === activeComposerMenuItemId) ?? null;
@@ -2090,10 +2119,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     fromHistory = false,
   ) => {
     refreshWorkspaceSnapshotOnTyping();
-    const trigger = cursorAdjacentToMention
-      ? null
-      : detectComposerTrigger(nextPrompt, expandedCursor);
-    const updateTrigger = textChanged ? setComposerTrigger : followComposerCaret;
+    const trigger = cursorAdjacentToMention ? null : detectTrigger(nextPrompt, expandedCursor);
+    // What follows a command is explained wherever the caret goes, not only while typing.
+    const updateTrigger =
+      textChanged || trigger?.kind === "command-field" ? setComposerTrigger : followComposerCaret;
     if (activePendingProgress?.activeQuestion && pendingUserInputs.length > 0) {
       if (activePendingProgress.activeQuestion.allowCustomAnswer === false) return;
       setComposerCursor(nextCursor);
@@ -2319,7 +2348,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     }
     setComposerCursor(nextCursor);
     setComposerTrigger(
-      isLiteralPendingAnswer ? null : detectComposerTrigger(next.text, nextExpandedCursor),
+      isLiteralPendingAnswer ? null : detectTrigger(next.text, nextExpandedCursor),
     );
     if (options?.focusEditorAfterReplace !== false) {
       window.requestAnimationFrame(() => {
@@ -2613,7 +2642,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       snapshot,
       trigger: isLiteralPendingAnswer
         ? null
-        : resolveComposerTrigger(detectComposerTrigger(snapshot.value, snapshot.expandedCursor)),
+        : resolveComposerTrigger(detectTrigger(snapshot.value, snapshot.expandedCursor)),
     };
   };
 
@@ -2674,6 +2703,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     });
     const { snapshot, trigger } = resolveActiveComposerTrigger();
     if (!trigger) return;
+    if (item.type === "command-choice") {
+      const choice = commandHelpAt(snapshot.value, snapshot.expandedCursor)?.choices.find(
+        ({ id }) => id === item.id,
+      );
+      if (choice && applyPromptReplacement(choice.start, choice.end, choice.text)) {
+        setComposerHighlightedItemId(null);
+      }
+      return;
+    }
     if (item.type === "path") {
       if (!isPathSuggestionCurrent(item.searchTarget, trigger, environmentId, gitCwd)) return;
       const replacement = `${serializeComposerFileLink(item.path)} `;
@@ -2729,7 +2767,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         else if (clearCommand()) props.onFreshSession?.();
         return;
       }
-      const checkerCommand = isCheckerCommand(item.command);
+      const checkerCommand = isCheckerCommandName(item.command);
       if (item.command === "side" || item.command === "btw" || checkerCommand) {
         if (!checkerCommand && props.sideChatDisabledReason) return;
         const applied = applyPromptReplacement(
@@ -3319,6 +3357,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       nudgeComposerMenuHighlight,
       onSelectComposerItem,
       resolveActiveComposerTrigger,
+      readCommandHelp: () => {
+        const { value, expandedCursor } = readComposerSnapshot();
+        return commandHelpAt(value, expandedCursor);
+      },
       readComposerSnapshot,
       applyPromptReplacement,
       submitComposer: (submitEvent, mode, intent) =>
@@ -5236,15 +5278,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               )}
 
               <div role="status" aria-atomic="true" className="sr-only">
-                {composerSuggestionsVisible && composerMenuItems.length === 0
-                  ? isComposerMenuLoading
-                    ? composerTriggerKind === "pull-request"
-                      ? gt`Finding pull request...`
-                      : composerTriggerKind === "skill" || composerTriggerKind === "slash-command"
-                        ? gt`Searching workspace skills...`
-                        : gt`Searching workspace files...`
-                    : composerMenuEmptyState
-                  : ""}
+                {composerSuggestionsVisible && shownCommandHelp !== null
+                  ? `${shownCommandHelp.title}: ${shownCommandHelp.description}`
+                  : composerSuggestionsVisible && composerMenuItems.length === 0
+                    ? isComposerMenuLoading
+                      ? composerTriggerKind === "pull-request"
+                        ? gt`Finding pull request...`
+                        : composerTriggerKind === "skill" || composerTriggerKind === "slash-command"
+                          ? gt`Searching workspace skills...`
+                          : gt`Searching workspace files...`
+                      : composerMenuEmptyState
+                    : ""}
               </div>
               <DeferredComposerCommandMenuLayer
                 open={composerSuggestionsVisible}
@@ -5259,6 +5303,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   isLoading={isComposerMenuLoading}
                   triggerKind={composerTriggerKind}
                   emptyStateText={composerMenuEmptyState}
+                  commandHelp={shownCommandHelp}
                   activeItemId={activeComposerMenuItem?.id ?? null}
                   onHighlightedItemChange={onComposerMenuItemHighlightedStable}
                   onSelect={onSelectComposerItemStable}
@@ -5321,6 +5366,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     buildContextClipboardFragment={buildContextClipboardFragmentStable}
                     importContextFragment={importContextFragmentStable}
                     skills={selectedProviderSkills}
+                    commandCheckers={props.checkers}
                     className={cn(showMobilePendingAnswerActions && "max-sm:pb-12")}
                     onChange={onPromptChangeStable}
                     onCommandKeyDown={onComposerCommandKeyStable}

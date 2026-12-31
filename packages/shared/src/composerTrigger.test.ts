@@ -229,46 +229,50 @@ describe("serializeComposerFileLink", () => {
   );
 });
 
-it("reads a checker command with its number and checks, and on or off alone as the switch", () => {
-  const review = (text: string) => {
-    const command = parseCheckerCommand(text);
-    return command?.checker === "review" ? command.setup : command;
+it("reads a checker command as a single check, or with on or off as the thread's switch", () => {
+  const read = (text: string) => {
+    const request = parseCheckerCommand(text);
+    if (request === null) return null;
+    if ("invalid" in request) return [request.invalid.field.name, request.invalid.problem];
+    return "once" in request ? { once: request.once } : request.setup;
   };
-  expect(review("/autoreview")).toEqual({ mode: "on" });
-  expect(review(" /AutoReview OFF ")).toEqual({ mode: "off" });
-  expect(review("/autoreview Off by one errors\nmatter")).toEqual({
-    mode: "on",
-    checks: "Off by one errors\nmatter",
+  expect(read("/autoreview")).toEqual({ once: {} });
+  expect(read(" /AutoReview ON ")).toEqual({ mode: "on" });
+  expect(read("/autoreview off")).toEqual({ mode: "off" });
+  // Only alone, because rules can start with the word.
+  expect(read("/autoreview Off by one errors\nmatter")).toEqual({
+    once: { checks: "Off by one errors\nmatter" },
   });
-  expect(review("/autoreview 5")).toEqual({ mode: "on", maxRounds: 5 });
-  expect(review("/autoreview 0  Run the tests\n2 times")).toEqual({
+  expect(read("/autoreview 5")).toEqual({ once: { maxRounds: 5 } });
+  expect(read("/autoreview on 0  Run the tests\n2 times")).toEqual({
     mode: "on",
     maxRounds: null,
     checks: "Run the tests\n2 times",
   });
-  expect(review("/autoreview 1. Run the tests")).toEqual({
-    mode: "on",
-    checks: "1. Run the tests",
+  expect(read("/autoreview 1. Run the tests")).toEqual({ once: { checks: "1. Run the tests" } });
+  expect(read("/autoreview rules:3 tests must run")).toEqual({
+    once: { checks: "3 tests must run" },
   });
-  expect(parseCheckerCommand("/wingman 10 Stay out of the logger")).toEqual({
-    checker: "wingman",
-    setup: { mode: "on", everyMinutes: 10, checks: "Stay out of the logger" },
+  expect(read("/autoreview rounds:many")).toEqual(["rounds", "number"]);
+  expect(read("/autoreview on rounds: be strict")).toEqual(["rounds", "empty"]);
+
+  expect(read("/wingman t Stay out of the logger")).toEqual({
+    once: { agent: true, checks: "Stay out of the logger" },
   });
-  const wingman = (text: string) => parseCheckerCommand(`/wingman ${text}`)?.setup;
-  expect(wingman("t")).toEqual({ mode: "on", agent: true });
-  expect(wingman("F 10")).toEqual({ mode: "on", agent: false, everyMinutes: 10 });
-  expect(wingman("t 1 Stay out of the logger")).toEqual({
+  expect(read("/wingman on F 10")).toEqual({ mode: "on", agent: false, everyMinutes: 10 });
+  expect(read("/wingman on minutes:5 agent:true Be brief")).toEqual({
     mode: "on",
     agent: true,
-    everyMinutes: 1,
-    checks: "Stay out of the logger",
+    everyMinutes: 5,
+    checks: "Be brief",
   });
-  expect(wingman("1")).toEqual({ mode: "on", everyMinutes: 1 });
-  expect(wingman("tests must pass")).toEqual({ mode: "on", checks: "tests must pass" });
-  // Looks cannot be zero minutes apart, so the thread keeps the time from settings.
-  expect(wingman("0")).toEqual({ mode: "on" });
-  expect(parseCheckerCommand("/autoreviewer")).toBeNull();
-  expect(parseCheckerCommand("run /wingman")).toBeNull();
+  expect(read("/wingman tests must pass")).toEqual({ once: { checks: "tests must pass" } });
+  // One look has no minutes between looks, so this keeps watching.
+  expect(read("/wingman 10")).toEqual({ mode: "on", everyMinutes: 10 });
+  expect(read("/wingman on 0")).toEqual(["minutes", "number"]);
+  expect(read("/wingman agent:maybe")).toEqual(["agent", "boolean"]);
+  expect(read("/autoreviewer")).toBeNull();
+  expect(read("run /wingman")).toBeNull();
 });
 
 describe("parseSideChatCommand", () => {

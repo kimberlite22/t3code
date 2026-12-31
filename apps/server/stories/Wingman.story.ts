@@ -68,6 +68,21 @@ describe("Spec: Wingman", () => {
     );
   });
 
+  it.effect("looks once with rules of its own and doesn't stay", () => {
+    const worker = Thread.ref("wingman-once");
+    const prompts: Array<string> = [];
+    return storyWith("wingman-once", [{ verdict: "on_track" }], prompts, {})(
+      Story.runningTurn(worker, "Add a cache"),
+      Story.wingmanOnce(worker, { checks: "Never touch the logger." }),
+      Story.advance("1 hour"),
+      Story.projection(worker, (p) => {
+        assert.lengthOf(prompts, 1);
+        assert.match(prompts[0] ?? "", /Never touch the logger/);
+        assert.isUndefined(p.thread.wingman);
+      }),
+    );
+  });
+
   it.effect("corrects a drifting agent once, then starts it again with a clean context", () => {
     const worker = Thread.ref("wingman-stuck");
     const prompts: Array<string> = [];

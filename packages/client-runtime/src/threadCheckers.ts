@@ -12,13 +12,14 @@ import type {
   WingmanThread,
 } from "@t3tools/contracts";
 import {
-  CHECKER_COMMANDS,
   parseCheckerCommand,
   type ThreadChecker,
+  type ThreadCheckerRequest,
   type ThreadCheckerSetup,
 } from "@t3tools/shared/composerTrigger";
 import { mSource, msg, type M, type Msg } from "gt-i18n";
 
+import { commandProblem } from "./composerCommandHelp.ts";
 import type { EnvironmentThreadShell } from "./state/models.ts";
 import {
   type AtomCommandResult,
@@ -26,7 +27,7 @@ import {
   squashAtomCommandFailure,
 } from "./state/runtime.ts";
 
-export type { ThreadChecker, ThreadCheckerSetup };
+export type { ThreadChecker, ThreadCheckerRequest };
 
 /** A thread's own switch for a checker. */
 export type ThreadCheckerChoice = "settings" | "on" | "off";
@@ -44,8 +45,6 @@ interface CheckerTexts {
   readonly now: string | Msg;
   readonly on: string | Msg;
   readonly off: string | Msg;
-  /** Shown next to the composer command. */
-  readonly description: string;
   readonly notTurnedOn: string;
   readonly notChanged: string;
   readonly notStarted: string;
@@ -60,7 +59,6 @@ export const CHECKER_TEXTS: Record<ThreadChecker, CheckerTexts> = {
     now: msg("Review now"),
     on: msg({ context: "review this thread's work automatically" })`Always`,
     off: msg({ context: "never review this thread automatically" })`Never`,
-    description: msg("Turn on reviews for this thread"),
     notTurnedOn: msg("Reviews not turned on"),
     notChanged: msg("Failed to change reviews"),
     notStarted: msg("Review not started"),
@@ -72,7 +70,6 @@ export const CHECKER_TEXTS: Record<ThreadChecker, CheckerTexts> = {
     now: msg({ context: "have Wingman look at the working agent" })`Look now`,
     on: msg({ context: "Wingman always watches this thread" })`Always`,
     off: msg({ context: "Wingman never watches this thread" })`Never`,
-    description: msg("Turn on Wingman for this thread"),
     notTurnedOn: msg("Wingman not turned on"),
     notChanged: msg("Failed to change Wingman"),
     notStarted: msg("Wingman did not look"),
@@ -159,7 +156,11 @@ export const threadCheckerActionOf = (id: string): ThreadCheckerAction | null =>
 };
 
 /** The setup a command leaves a thread with. What the command doesn't say stays as it was. */
-export function checkerSetupFor(command: ThreadCheckerSetup, thread: CheckedThread | undefined) {
+export function checkerSetupFor(
+  command: ThreadCheckerRequest,
+  thread: CheckedThread | undefined,
+): ThreadCheckerRequest {
+  if (!("setup" in command)) return command;
   const merged = <Setup extends { readonly mode: "on" | "off" }>(
     setup: Setup,
     current: Setup | undefined,
@@ -191,9 +192,11 @@ export function checkerSetupFromArguments(
   checker: ThreadChecker,
   text: string,
   thread: CheckedThread,
-): ThreadCheckerSetup | null {
-  const command = parseCheckerCommand(`/${CHECKER_COMMANDS[checker]} ${text}`);
-  if (command === null || command.setup.mode === "off") return command;
+): ThreadCheckerRequest | null {
+  const name = checker === "review" ? "autoreview" : "wingman";
+  const typed = /^\s*(?:on|off)\s*$/i.test(text) ? text : `on ${text}`;
+  const command = parseCheckerCommand(`/${name} ${typed}`);
+  if (command === null || !("setup" in command) || command.setup.mode === "off") return command;
   if (command.checker === "review") {
     const reviewer = thread.agentReview?.reviewer;
     return reviewer === undefined ? command : { ...command, setup: { ...command.setup, reviewer } };
@@ -240,6 +243,17 @@ const failed = (title: string, result: AtomCommandResult<unknown, unknown>): Che
     : { error: squashAtomCommandFailure(result) }),
 });
 
+function reviewOnceMessage({ startsWhenIdle, picked }: AgentReviewStartResult, resolve: M): string {
+  if (picked !== undefined) {
+    return startsWhenIdle
+      ? resolve(msg`The review by ${{ model: picked.name }} starts when this thread finishes`)
+      : resolve(msg`Review by ${{ model: picked.name }} started`);
+  }
+  return startsWhenIdle
+    ? resolve(msg("The review starts when this thread finishes"))
+    : resolve(msg("Review started"));
+}
+
 function reviewMessage({ startsWhenIdle, picked }: AgentReviewStartResult, resolve: M): string {
   if (picked !== undefined) {
     return startsWhenIdle
@@ -279,20 +293,65 @@ export interface ComposerPick {
   readonly restore: () => void;
 }
 
-/** Gives a thread its setup for a checker, and starts it when it can. */
+/** Checks a thread once, or gives it its setup for a checker and starts it when it can. */
 export async function setUpChecker(
   commands: CheckerCommands,
   thread: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId },
-  command: ThreadCheckerSetup,
+  command: ThreadCheckerRequest,
   resolve: M,
   pick?: ComposerPick,
 ): Promise<CheckerOutcome> {
+  if ("invalid" in command) {
+    const { notStarted } = CHECKER_TEXTS[command.checker];
+    const problem = `${command.invalid.field.name}: ${commandProblem(command.invalid, resolve)}`;
+    return { changed: false, title: resolve(notStarted), error: new Error(problem) };
+  }
   // Before the server answers, so a message sent right away already goes to the agent's model.
-  const released = command.setup.mode === "on" && pick?.release() === true;
-  const outcome = await sendCheckerSetup(commands, thread, command, resolve, pick?.model);
+  const released = ("once" in command || command.setup.mode === "on") && pick?.release() === true;
+  const outcome =
+    "once" in command
+      ? await checkOnce(commands, thread, command, resolve, pick?.model)
+      : await sendCheckerSetup(commands, thread, command, resolve, pick?.model);
   const checks = outcome.changed && outcome.agentModel !== undefined;
   if (released && !checks) pick?.restore();
   return outcome;
+}
+
+async function checkOnce(
+  commands: CheckerCommands,
+  { environmentId, threadId }: { environmentId: EnvironmentId; threadId: ThreadId },
+  request: Extract<ThreadCheckerRequest, { readonly once: unknown }>,
+  resolve: M,
+  picked: ModelSelection | undefined,
+): Promise<CheckerOutcome> {
+  const title = resolve(CHECKER_TEXTS[request.checker].notStarted);
+  const pick = picked === undefined ? {} : { picked };
+  const done = (message: string, agentModel: ModelSelection | undefined): CheckerOutcome => ({
+    changed: true,
+    message,
+    ...(agentModel === undefined ? {} : { agentModel }),
+  });
+  if (request.checker === "review") {
+    const result = await commands.startAgentReview({
+      environmentId,
+      input: { threadId, once: request.once, ...pick },
+    });
+    return result._tag === "Success"
+      ? done(reviewOnceMessage(result.value, resolve), result.value.picked?.agent)
+      : failed(title, result);
+  }
+  const result = await commands.wingmanLook({
+    environmentId,
+    input: { threadId, once: request.once, ...pick },
+  });
+  if (result._tag !== "Success") return failed(title, result);
+  const model = result.value.picked;
+  return done(
+    model === undefined
+      ? resolve(msg("Wingman is looking"))
+      : resolve(msg`Wingman is looking with ${{ model: model.name }}`),
+    model?.agent,
+  );
 }
 
 async function sendCheckerSetup(
@@ -368,9 +427,7 @@ export async function runCheckerAction(
       return result._tag === "Success"
         ? {
             changed: true,
-            message: result.value.startsWhenIdle
-              ? resolve(msg("The review starts when this thread finishes"))
-              : resolve(msg("Review started")),
+            message: reviewOnceMessage(result.value, resolve),
           }
         : failed(resolve(texts.notStarted), result);
     }

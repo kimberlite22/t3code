@@ -88,6 +88,10 @@
       "types": "./src/settingRows.ts",
       "default": "./src/settingRows.ts"
     },
+    "./composer-command-help": {
+      "types": "./src/composerCommandHelp.ts",
+      "default": "./src/composerCommandHelp.ts"
+    },
     "./thread-checkers": {
       "types": "./src/threadCheckers.ts",
       "default": "./src/threadCheckers.ts"

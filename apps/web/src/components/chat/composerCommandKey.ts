@@ -1,4 +1,5 @@
-import { isCheckerCommand } from "@t3tools/shared/composerTrigger";
+import type { CommandHelp } from "@t3tools/client-runtime/composer-command-help";
+import { isCheckerCommandName } from "@t3tools/shared/composerTrigger";
 import type { ChatComposerProps } from "./ChatComposer";
 import { type ComposerCommandItem } from "./ComposerCommandMenu";
 import {
@@ -80,6 +81,8 @@ export function composerCommandKeyHandler(input: {
   readonly nudgeComposerMenuHighlight: (key: "ArrowDown" | "ArrowUp") => void;
   readonly onSelectComposerItem: (item: ComposerCommandItem) => void;
   readonly resolveActiveComposerTrigger: () => { trigger: ComposerTrigger | null };
+  /** For the command being typed, with the caret where it is now. */
+  readonly readCommandHelp: () => CommandHelp | null;
   readonly readComposerSnapshot: () => { value: string };
   readonly applyPromptReplacement: (
     rangeStart: number,
@@ -127,6 +130,7 @@ export function composerCommandKeyHandler(input: {
     nudgeComposerMenuHighlight,
     onSelectComposerItem,
     resolveActiveComposerTrigger,
+    readCommandHelp,
     readComposerSnapshot,
     applyPromptReplacement,
     submitComposer,
@@ -285,7 +289,10 @@ export function composerCommandKeyHandler(input: {
         (submissionIntent === "foreground" && !event.metaKey && !event.ctrlKey))
     ) {
       const currentItems = composerMenuItemsRef.current;
-      const selectedItem = activeComposerMenuItemRef.current ?? currentItems[0];
+      // Enter runs a command with optional parts left, so only Tab takes one that isn't highlighted.
+      const selectedItem =
+        activeComposerMenuItemRef.current ??
+        (trigger.kind === "command-field" && key !== "Tab" ? undefined : currentItems[0]);
       if (
         (key === "ArrowDown" || key === "ArrowUp") &&
         currentItems.length > 0 &&
@@ -301,11 +308,15 @@ export function composerCommandKeyHandler(input: {
         key === "Enter" &&
         submissionIntent !== null &&
         selectedItem?.type === "slash-command" &&
-        isCheckerCommand(selectedItem.command) &&
+        isCheckerCommandName(selectedItem.command) &&
         promptRef.current.trim().toLowerCase() === `/${selectedItem.command}`;
       if ((key === "Enter" || key === "Tab") && selectedItem && !sendsCommand) {
         onSelectComposerItem(selectedItem);
         return true;
+      }
+      if (key === "Tab" && trigger.kind === "command-field" && readCommandHelp()?.complete) {
+        const end = promptRef.current.length;
+        return applyPromptReplacement(end, end, " ");
       }
     }
     const acceptedSuggestion = promptSuggestionToAccept(promptSuggestion, promptRef.current);

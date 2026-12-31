@@ -1,5 +1,10 @@
-import { CHECKER_TEXTS } from "@t3tools/client-runtime/thread-checkers";
-import { CHECKER_COMMANDS, type ThreadChecker } from "@t3tools/shared/composerTrigger";
+import {
+  checkerCommandRows,
+  type CommandHelp,
+  commandHelp,
+  type HintedCommand,
+} from "@t3tools/client-runtime/composer-command-help";
+import type { ThreadChecker } from "@t3tools/shared/composerTrigger";
 import { threadPullRequestKeyOf } from "@t3tools/client-runtime/thread-pull-requests";
 import * as Dialog from "../../components/ui/Dialog";
 import type {
@@ -109,8 +114,12 @@ function composerSelectionAtEnd(draftMessage: string): ComposerEditorSelection {
  * still has the text it was placed in. Otherwise the composer's own caret is
  * clamped to the draft, and a caret from another owner starts at the end.
  */
-export function detectComposerMenuTrigger(text: string, cursor: number) {
-  const trigger = detectComposerTrigger(text, cursor);
+export function detectComposerMenuTrigger(
+  text: string,
+  cursor: number,
+  helpAt: (text: string, cursor: number) => CommandHelp | null = () => null,
+) {
+  const trigger = detectComposerTrigger(text, cursor) ?? helpAt(text, cursor)?.trigger ?? null;
   return trigger && !isInsideMarkdownCode(text, cursor) ? trigger : null;
 }
 
@@ -194,16 +203,9 @@ export function buildComposerSlashCommandItems(
       });
     }
   }
-  for (const checker of input.checkers ?? []) {
-    const command = CHECKER_COMMANDS[checker];
+  for (const { command, label, description } of checkerCommandRows(input.checkers ?? [], resolve)) {
     if (!command.includes(query)) continue;
-    items.push({
-      id: `cmd:${command}`,
-      type: "slash-command",
-      command,
-      label: `/${command}`,
-      description: resolve(CHECKER_TEXTS[checker].description),
-    });
+    items.push({ id: `cmd:${command}`, type: "slash-command", command, label, description });
   }
   if (input.offersFork && "fork".includes(query)) {
     items.push({
@@ -421,12 +423,24 @@ export function useComposerCommandMenu({
     setSelection(nextSelection);
   };
 
+  const hinted: ReadonlyArray<HintedCommand> = [
+    ...(offersSideChat
+      ? ["side", "btw"].map((name) => ({ name, hint: gt`Type your question` }))
+      : []),
+    ...(selectedProviderStatus
+      ? resolveProviderSlashCommandsForCwd(selectedProviderStatus, projectCwd)
+      : []
+    ).flatMap(({ name, input }) => (input === undefined ? [] : [{ name, hint: input.hint }])),
+  ];
+  const helpAt = (text: string, cursor: number) =>
+    commandHelp(text, cursor, { checkers: checkers ?? [], hinted }, messages);
   const trigger = (() => {
     if (!enabled || selection.start !== selection.end) {
       return null;
     }
-    return detectComposerMenuTrigger(draftMessage, selection.end);
+    return detectComposerMenuTrigger(draftMessage, selection.end, helpAt);
   })();
+  const help = trigger?.kind === "command-field" ? helpAt(draftMessage, selection.end) : null;
   const pathSearch = useComposerPathSearch({
     environmentId,
     cwd: trigger?.kind === "path" ? projectCwd : null,
@@ -449,6 +463,10 @@ export function useComposerCommandMenu({
 
   const items = ((): ComposerCommandItem[] => {
     if (!trigger) return [];
+
+    if (trigger.kind === "command-field") {
+      return (help?.choices ?? []).map((choice) => ({ ...choice, type: "command-choice" }));
+    }
 
     if (trigger.kind === "pull-request") {
       return pullRequestSearch.entries.map((entry) => ({
@@ -696,6 +714,16 @@ export function useComposerCommandMenu({
   const onSelect = (item: ComposerCommandItem, live?: ComposerDraftInsertion) => {
     if (!trigger) return;
     const text = live?.text ?? draftMessage;
+    if (item.type === "command-choice") {
+      const choice = helpAt(text, live?.end ?? selection.end)?.choices.find(
+        ({ id }) => id === item.id,
+      );
+      if (choice === undefined) return;
+      const result = replaceTextRange(text, choice.start, choice.end, choice.text);
+      setSelection({ start: result.cursor, end: result.cursor });
+      onChangeDraftMessage(result.text);
+      return;
+    }
     let active = trigger;
     if (live && text !== draftMessage) {
       // A native flush can move the caret to another command. Follow the original token only.
@@ -904,6 +932,7 @@ export function useComposerCommandMenu({
     onSelectionChange,
     trigger,
     items,
+    help,
     skills,
     isLoading:
       trigger?.kind === "pull-request" ? pullRequestSearch.isPending : pathSearch.isPending,

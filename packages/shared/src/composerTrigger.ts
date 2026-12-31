@@ -1,9 +1,26 @@
-import type { AgentReviewThread, WingmanThread } from "@t3tools/contracts";
+import type {
+  AgentReviewSetup,
+  AgentReviewThread,
+  WingmanSetup,
+  WingmanThread,
+} from "@t3tools/contracts";
 
+import {
+  commandBoolean,
+  type CommandPart,
+  type CommandShape,
+  parseCommand,
+} from "./commandFields.ts";
 import { parseMarkdownFileLink, SCRIPT_PUNCTUATION } from "./markdownLinks.ts";
 import { trimMessageText } from "./model.ts";
 
-export type ComposerTriggerKind = "path" | "pull-request" | "slash-command" | "skill";
+export type ComposerTriggerKind =
+  | "path"
+  | "pull-request"
+  | "slash-command"
+  | "skill"
+  /** What follows a command, which `commandHelp` finds because only it knows the commands. */
+  | "command-field";
 export type ComposerSlashCommand = "model" | "plan" | "default";
 
 export interface ComposerTrigger {
@@ -258,56 +275,75 @@ export type ThreadCheckerSetup =
   | { readonly checker: "review"; readonly setup: AgentReviewThread }
   | { readonly checker: "wingman"; readonly setup: WingmanThread };
 
-export const CHECKER_COMMANDS = {
-  review: "autoreview",
-  wingman: "wingman",
-} as const satisfies Record<ThreadChecker, string>;
-export type CheckerCommand = (typeof CHECKER_COMMANDS)[ThreadChecker];
+const RULES = { name: "rules", kind: "text" } as const;
+const REVIEW_FIELDS = [{ name: "rounds", kind: "number", min: 0 }, RULES] as const;
+const WINGMAN_FIELDS = [
+  { name: "agent", kind: "boolean" },
+  { name: "minutes", kind: "number", min: 1 },
+  RULES,
+] as const;
 
-/** Whether a composer command turns on a checker, which needs nothing typed after it. */
-export const isCheckerCommand = (command: string): command is CheckerCommand =>
-  command === CHECKER_COMMANDS.review || command === CHECKER_COMMANDS.wingman;
+/** Alone, a command checks once. With `on` or `off` it says whether the thread stays checked. */
+export const CHECKER_COMMANDS = [
+  { name: "autoreview", checker: "review", mode: "once", fields: REVIEW_FIELDS },
+  { name: "autoreview on", checker: "review", mode: "on", fields: REVIEW_FIELDS },
+  { name: "autoreview off", checker: "review", mode: "off", fields: [] },
+  { name: "wingman", checker: "wingman", mode: "once", fields: WINGMAN_FIELDS },
+  { name: "wingman on", checker: "wingman", mode: "on", fields: WINGMAN_FIELDS },
+  { name: "wingman off", checker: "wingman", mode: "off", fields: [] },
+] as const satisfies ReadonlyArray<
+  CommandShape & { readonly checker: ThreadChecker; readonly mode: "once" | "on" | "off" }
+>;
+export type CheckerCommand = (typeof CHECKER_COMMANDS)[number];
+export type CheckerCommandName = CheckerCommand["name"];
+
+export const isCheckerCommandName = (name: string): name is CheckerCommandName =>
+  CHECKER_COMMANDS.some((command) => command.name === name);
+
+/** What a command asks for: a setup the thread keeps, or one for a single check. */
+export type ThreadCheckerRequest =
+  | ThreadCheckerSetup
+  | { readonly checker: "review"; readonly once: AgentReviewSetup }
+  | { readonly checker: "wingman"; readonly once: WingmanSetup }
+  | { readonly checker: ThreadChecker; readonly invalid: CommandPart };
 
 /**
- * `/autoreview [rounds] [checks]` or `/wingman [t | f] [minutes] [what to watch for]` as the whole
- * message: keeps that checker on for the thread. Rounds of 0 are no limit. Wingman's `t` is with an
- * agent and `f` without. `off` alone turns it off.
+ * `/autoreview [on] [rounds] [rules]` or `/wingman [on] [t | f] [minutes] [rules]` as the whole
+ * message, or either with `off` alone. Rounds of 0 are no limit. Wingman's `t` is with an agent.
  */
-export function parseCheckerCommand(text: string): ThreadCheckerSetup | null {
-  const match = /^\/(autoreview|wingman)(?=\s|$)([\s\S]*)$/i.exec(text.trim());
-  if (match === null) return null;
-  const checker = match[1]?.toLowerCase() === CHECKER_COMMANDS.review ? "review" : "wingman";
-  const typed = (match[2] ?? "").trim();
-  if (/^off$/i.test(typed)) return { checker, setup: { mode: "off" } };
-  if (/^on$/i.test(typed)) return { checker, setup: { mode: "on" } };
-  if (checker === "review") {
-    const { number, rest } = leadingNumber(typed);
-    return {
-      checker,
-      setup: {
-        mode: "on",
-        ...(number === undefined ? {} : { maxRounds: number || null }),
-        ...(rest === "" ? {} : { checks: rest }),
-      },
-    };
+export function parseCheckerCommand(text: string): ThreadCheckerRequest | null {
+  const parsed = parseCommand<CheckerCommand>(text, CHECKER_COMMANDS);
+  if (parsed === null) return null;
+  const { checker, mode } = parsed.command;
+  if (mode === "off") {
+    return checker === "review" ? { checker, setup: { mode } } : { checker, setup: { mode } };
   }
-  const [, agent, afterAgent = ""] = /^(?:([tf])(?:\s+|$))?([\s\S]*)$/i.exec(typed) ?? [];
-  const { number: minutes, rest } = leadingNumber(afterAgent);
-  return {
-    checker,
-    setup: {
-      mode: "on",
-      ...(agent === undefined ? {} : { agent: agent.toLowerCase() === "t" }),
-      ...(minutes ? { everyMinutes: minutes } : {}),
-      ...(rest === "" ? {} : { checks: rest }),
-    },
+  const invalid = parsed.parts.find(({ problem }) => problem !== null);
+  if (invalid !== undefined) return { checker, invalid };
+  const typed = (name: string) =>
+    parsed.parts.find(({ field }) => field.name === name)?.value.trim();
+  const rules = typed("rules");
+  const checks = rules === undefined ? {} : { checks: rules };
+  if (checker === "review") {
+    const rounds = typed("rounds");
+    const setup: AgentReviewSetup = {
+      ...(rounds === undefined ? {} : { maxRounds: Number(rounds) || null }),
+      ...checks,
+    };
+    return mode === "on" ? { checker, setup: { mode, ...setup } } : { checker, once: setup };
+  }
+  const agent = commandBoolean(typed("agent") ?? "");
+  const minutes = typed("minutes");
+  const setup: WingmanSetup = {
+    ...(agent === undefined ? {} : { agent }),
+    ...(minutes === undefined ? {} : { everyMinutes: Number(minutes) }),
+    ...checks,
   };
+  // Minutes are the time between looks, so there has to be more than one.
+  return mode === "on" || minutes !== undefined
+    ? { checker, setup: { mode: "on", ...setup } }
+    : { checker, once: setup };
 }
-
-const leadingNumber = (text: string) => {
-  const [, digits, rest = ""] = /^(?:(\d+)(?:\s+|$))?([\s\S]*)$/.exec(text) ?? [];
-  return { number: digits === undefined ? undefined : Number(digits), rest };
-};
 
 /**
  * `/side [prompt]`, or its alias `/btw [prompt]`, as the whole message. A `/btw` repeated on the

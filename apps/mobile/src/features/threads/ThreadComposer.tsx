@@ -645,7 +645,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     !isEditorLocked &&
     composerMenu.trigger !== null &&
     composerMenu.trigger !== undefined &&
-    (composerMenu.items.length > 0 || composerMenu.trigger.kind === "pull-request");
+    (composerMenu.items.length > 0 ||
+      composerMenu.help !== null ||
+      composerMenu.trigger.kind === "pull-request");
   const dictationError =
     voiceInput.state.phase === "error" &&
     (!showsCommandMenu || voiceInput.state.errorCode !== "no-speech") ? (
@@ -1015,6 +1017,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   triggerKind={composerMenu.trigger.kind}
                   isLoading={composerMenu.isLoading}
                   error={composerMenu.error}
+                  help={composerMenu.help}
                   onSelect={async (item) => {
                     if (
                       !showDictationLevel &&

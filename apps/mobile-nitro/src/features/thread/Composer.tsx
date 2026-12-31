@@ -1,3 +1,4 @@
+import { commandHelp } from "@t3tools/client-runtime/composer-command-help";
 import {
   CHECKER_COMMAND_UNAVAILABLE,
   CHECKER_TEXTS,
@@ -13,6 +14,7 @@ import {
   isProviderSkillUserInvocable,
   providerSkillInstructions,
   resolveProviderSkillsForCwd,
+  resolveProviderSlashCommandsForCwd,
 } from "@t3tools/client-runtime/providerSkills";
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import {
@@ -227,9 +229,18 @@ const EDITOR_FILL_LAYOUT = { flex: 1 } as const;
 
 type Selection = { readonly start: number; readonly end: number };
 
-function triggerAt(text: string, selection: Selection | null): ComposerTrigger | null {
+type CommandContext = Parameters<typeof commandHelp>[2];
+
+function triggerAt(
+  text: string,
+  selection: Selection | null,
+  commands: CommandContext,
+): ComposerTrigger | null {
   if (selection === null || selection.start !== selection.end) return null;
-  const trigger = detectComposerTrigger(text, selection.end);
+  const trigger =
+    detectComposerTrigger(text, selection.end) ??
+    commandHelp(text, selection.end, commands)?.trigger ??
+    null;
   return trigger !== null && !isInsideMarkdownCode(text, selection.end) ? trigger : null;
 }
 
@@ -685,6 +696,25 @@ export const Composer = memo(function Composer(props: {
   const picks = useThreadPicks(props.threadRef);
   const local = useComposerLocalCommands(props.threadRef, props.run !== undefined, picks);
   const { project, cwd } = useComposerWorkspace(props.threadRef, props.run !== undefined, picks);
+  const commands = useMemo(
+    (): CommandContext => ({
+      checkers: local.checkers,
+      hinted: [
+        ...(local.sideChatUnavailableReason === null
+          ? ["side", "btw"].map((name) => ({ name, hint: m(msg("Type your question")) }))
+          : []),
+        ...(local.provider ? resolveProviderSlashCommandsForCwd(local.provider, cwd) : []).flatMap(
+          ({ name, input }) => (input === undefined ? [] : [{ name, hint: input.hint }]),
+        ),
+      ],
+    }),
+    [local.checkers, local.sideChatUnavailableReason, local.provider, cwd, m],
+  );
+  const help = useMemo(
+    () =>
+      trigger?.kind === "command-field" ? commandHelp(draft, trigger.rangeEnd, commands, m) : null,
+    [trigger, draft, commands, m],
+  );
   // What the draft's `$skill` and `model:` mentions chip as.
   const skillLabels = useMemo(
     () =>
@@ -747,7 +777,7 @@ export const Composer = memo(function Composer(props: {
 
   const track = (text: string, range: Selection | null) => {
     selection.current = range;
-    const next = triggerAt(text, range);
+    const next = triggerAt(text, range, commands);
     setTrigger((current) => (sameTrigger(current, next) ? current : next));
   };
 
@@ -793,7 +823,7 @@ export const Composer = memo(function Composer(props: {
         (draftKey !== expectedDraftKey ||
           !navigation.isFocused() ||
           menuTrigger !== trigger ||
-          !sameTrigger(triggerAt(draftRef.current, selection.current), menuTrigger))
+          !sameTrigger(triggerAt(draftRef.current, selection.current, commands), menuTrigger))
       )
         return false;
       const result = replaceTextRange(
@@ -1829,6 +1859,7 @@ export const Composer = memo(function Composer(props: {
         threadRef={props.threadRef}
         draftKey={draftKey}
         trigger={editable ? trigger : null}
+        help={help}
         atPromptStart={trigger !== null && isTriggerAtPromptStart(draft, trigger)}
         expandsSkillText={trigger?.kind === "skill" && draft[trigger.rangeStart] === ":"}
         hasThread={props.run !== undefined}

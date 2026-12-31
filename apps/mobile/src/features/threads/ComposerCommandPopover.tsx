@@ -2,6 +2,7 @@ import {
   resolveProviderSkillSourceKind,
   type ProviderSkillSourceKind,
 } from "@t3tools/client-runtime/providerSkills";
+import type { CommandChoice, CommandHelp } from "@t3tools/client-runtime/composer-command-help";
 import type {
   EnvironmentId,
   EnvironmentMachineKind,
@@ -65,6 +66,7 @@ export type ComposerCommandItem =
       readonly label: string;
       readonly description: string;
     }
+  | ({ readonly type: "command-choice" } & CommandChoice)
   | {
       readonly id: string;
       readonly type: "provider-slash-command";
@@ -92,6 +94,8 @@ interface ComposerCommandPopoverProps {
   readonly triggerKind: ComposerTriggerKind | null;
   readonly isLoading: boolean;
   readonly error?: string | null;
+  /** What to say about the command being typed. */
+  readonly help: CommandHelp | null;
   readonly onSelect: (item: ComposerCommandItem) => void;
 }
 
@@ -134,6 +138,7 @@ function itemIcon(item: ComposerCommandItem, m: M): AppSymbolName | null {
       return SKILL_SOURCE_SYMBOL_BY_KIND[resolveProviderSkillSourceKind(item.skill)];
     case "path":
     case "model":
+    case "command-choice":
       return null;
     case "thread":
       return "text.bubble";
@@ -279,10 +284,29 @@ export const ComposerCommandPopover = memo(function ComposerCommandPopover(
             />
           ))}
         </ScrollView>
-      ) : (
+      ) : props.help !== null ? null : (
         <View className="px-3.5 py-2.5">
           <Text className="text-xs text-foreground-tertiary">
             {props.error ?? emptyText(props.triggerKind, props.isLoading, m)}
+          </Text>
+        </View>
+      )}
+      {props.help === null ? null : (
+        <View
+          className="flex-row items-baseline gap-2 border-border px-3.5 py-2.5"
+          style={{ borderTopWidth: props.items.length > 0 ? StyleSheet.hairlineWidth : 0 }}
+        >
+          <Text className="shrink-0 text-xs font-t3-medium text-foreground">
+            {props.help.title}
+          </Text>
+          <Text
+            className={cn(
+              "min-w-0 flex-1 text-xs",
+              props.help.invalid ? "text-danger-foreground" : "text-foreground-muted",
+            )}
+            numberOfLines={2}
+          >
+            {props.help.description}
           </Text>
         </View>
       )}

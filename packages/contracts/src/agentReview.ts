@@ -90,20 +90,24 @@ export type AgentReviewSettingsPatch = typeof AgentReviewSettingsPatch.Type;
 export const AgentReviewThreadMode = Schema.Literals(["on", "off"]);
 export type AgentReviewThreadMode = typeof AgentReviewThreadMode.Type;
 
-const threadSetup = {
+const setupFields = {
   /** Replaces the round limit from settings. Null keeps reviewing until the reviewers approve. */
   maxRounds: Schema.optionalKey(Schema.NullOr(PositiveInt)),
   /**
-   * What the user wants checked in this thread, on top of the checks in settings. Every finished
-   * turn is reviewed while it is set, because a check can be about how the agent stops.
+   * What the user wants checked, on top of the checks in settings. Every finished turn is reviewed
+   * while a thread has it, because a check can be about how the agent stops.
    */
   checks: Schema.optionalKey(TrimmedNonEmptyString),
-  /** Reviews this thread instead of the reviewers in settings. */
+  /** Reviews instead of the reviewers in settings. */
   reviewer: Schema.optionalKey(ModelSelection),
 };
 
+/** How to review when it differs from settings. */
+export const AgentReviewSetup = Schema.Struct(setupFields);
+export type AgentReviewSetup = typeof AgentReviewSetup.Type;
+
 /** A thread's own review setup. */
-export const AgentReviewThread = Schema.Struct({ mode: AgentReviewThreadMode, ...threadSetup });
+export const AgentReviewThread = Schema.Struct({ mode: AgentReviewThreadMode, ...setupFields });
 export type AgentReviewThread = typeof AgentReviewThread.Type;
 
 export const AgentReviewVerdict = Schema.Literals(["approved", "changes_requested"]);
@@ -141,6 +145,8 @@ export const AgentReviewTask = Schema.Struct({
   maxRounds: Schema.NullOr(PositiveInt),
   /** Someone asked for this review, so its rounds go on while automatic reviews are off. */
   requested: Schema.optionalKey(Schema.Literal(true)),
+  /** What it was asked for with, which its later rounds keep. */
+  once: Schema.optionalKey(AgentReviewSetup),
   /** The thread's own checks when this round started. */
   checks: Schema.optionalKey(TrimmedNonEmptyString),
   /** Absent until the reviewer submits one, and for good when it ends without. */
@@ -151,10 +157,12 @@ export type AgentReviewTask = typeof AgentReviewTask.Type;
 export const AgentReviewStartInput = Schema.Struct({
   threadId: ThreadId,
   /** Also turns on automatic reviews with this setup. Then having nothing to review yet is fine. */
-  keepOn: Schema.optional(Schema.Struct(threadSetup)),
+  keepOn: Schema.optional(AgentReviewSetup),
+  /** Only this review uses it, on top of the thread's own setup. */
+  once: Schema.optional(AgentReviewSetup),
   /**
-   * With `keepOn`, the model picked in the composer and not saved on the thread yet. When it is not
-   * the agent's, it reviews the thread and the agent keeps its own.
+   * With `keepOn` or `once`, the model picked in the composer and not saved on the thread yet. When
+   * it is not the agent's, it reviews and the agent keeps its own.
    */
   picked: Schema.optional(ModelSelection),
 });
@@ -164,7 +172,7 @@ export const AgentReviewStartResult = Schema.Struct({
   reviewers: PositiveInt,
   /** No review started yet: it waits until the thread finishes its work. */
   startsWhenIdle: Schema.Boolean,
-  /** The composer's pick became this thread's reviewer, so the thread is back on `agent`. */
+  /** The composer's pick became the reviewer, so the thread is back on `agent`. */
   picked: Schema.optional(Schema.Struct({ name: TrimmedNonEmptyString, agent: ModelSelection })),
 });
 export type AgentReviewStartResult = typeof AgentReviewStartResult.Type;

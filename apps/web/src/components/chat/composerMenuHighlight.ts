@@ -3,6 +3,8 @@ export function resolveComposerMenuActiveItemId(input: {
   highlightedItemId: string | null;
   currentSearchKey: string | null;
   highlightedSearchKey: string | null;
+  /** False when nothing is picked until someone moves to it. */
+  startsHighlighted: boolean;
 }): string | null {
   if (input.items.length === 0) {
     return null;
@@ -16,5 +18,5 @@ export function resolveComposerMenuActiveItemId(input: {
     return input.highlightedItemId;
   }
 
-  return input.items[0]?.id ?? null;
+  return input.startsHighlighted ? (input.items[0]?.id ?? null) : null;
 }

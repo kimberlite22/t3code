@@ -33,11 +33,8 @@ const next = (input: {
     automatic: true,
     requested: false,
     newSetup: input.newSetup ?? false,
-    settings: {
-      trigger: "changes",
-      everyTurns: input.everyTurns ?? 1,
-      maxRounds: input.maxRounds ?? null,
-    },
+    settings: { trigger: "changes", everyTurns: input.everyTurns ?? 1 },
+    continuing: { trigger: "changes", maxRounds: input.maxRounds ?? null },
   });
   return span && [span.round, span.runs.map(({ ordinal }) => ordinal)];
 };

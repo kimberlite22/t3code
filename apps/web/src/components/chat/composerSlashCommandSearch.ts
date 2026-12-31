@@ -42,7 +42,8 @@ function scoreSlashCommandItem(item: SlashSearchItem, query: string): number | n
 
   const primaryValue =
     item.type === "slash-command"
-      ? item.command.toLowerCase()
+      ? // `/autoreview on` ranks with `/autoreview` until the space is typed.
+        (query.includes(" ") ? item.command : item.command.split(" ")[0]!).toLowerCase()
       : item.command.name.normalize("NFC").toLowerCase();
   const description = item.description.normalize("NFC").toLowerCase();
   const commandQuery = query.normalize("NFC");
@@ -90,7 +91,7 @@ export function searchSlashCommandItems(
     tieBreaker: string;
   }> = [];
 
-  for (const item of items) {
+  for (const [index, item] of items.entries()) {
     const score = scoreSlashCommandItem(item, normalizedQuery);
     if (score === null) {
       continue;
@@ -103,7 +104,7 @@ export function searchSlashCommandItems(
         score,
         tieBreaker:
           item.type === "slash-command"
-            ? `0\u0000${item.command}`
+            ? `0\u0000${String(index).padStart(3, "0")}`
             : item.type === "provider-slash-command"
               ? `1\u0000${item.command.name}\u0000${item.provider}`
               : `2\u0000${item.skill.name}\u0000${item.provider}`,

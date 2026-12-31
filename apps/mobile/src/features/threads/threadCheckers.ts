@@ -11,7 +11,7 @@ import {
   setUpChecker as setUp,
   type ThreadChecker,
   type ThreadCheckerAction,
-  type ThreadCheckerSetup,
+  type ThreadCheckerRequest,
 } from "@t3tools/client-runtime/thread-checkers";
 import type { ModelSelection } from "@t3tools/contracts";
 import { msg, type M } from "gt-react-native";
@@ -52,10 +52,10 @@ function report(outcome: CheckerOutcome, m: M): boolean {
   return outcome.changed;
 }
 
-/** Gives a thread its setup for reviews or Wingman. Resolves false when nothing changed. */
+/** Checks a thread once or gives it its setup. Resolves false when nothing changed. */
 export async function setUpChecker(
   { environmentId, id: threadId }: Pick<EnvironmentThreadShell, "environmentId" | "id">,
-  setup: ThreadCheckerSetup,
+  request: ThreadCheckerRequest,
   m: M,
   /** The composer's model pick when it is not saved on the thread yet. */
   picked?: ModelSelection,
@@ -70,7 +70,7 @@ export async function setUpChecker(
     },
     restore: () => restoreComposerDraftModelSelection(draftKey, picked),
   };
-  return report(await setUp(commands(), { environmentId, threadId }, setup, m, pick), m);
+  return report(await setUp(commands(), { environmentId, threadId }, request, m, pick), m);
 }
 
 /** One line, typed like the arguments of the command, because a phone's prompt has one field. */

@@ -50,6 +50,7 @@ import {
   TurnItemId,
 } from "./baseSchemas.ts";
 import {
+  AgentReviewSetup,
   AgentReviewStartInput,
   AgentReviewStartResult,
   AgentReviewTask,
@@ -694,6 +695,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
    * Doubles as the round id so a restart before clearing does not start a second review.
    */
   agentReviewRequestId: Schema.optional(TrimmedNonEmptyString),
+  /** What that review was asked for with. */
+  agentReviewRequestOnce: Schema.optional(AgentReviewSetup),
   /**
    * An agent in a hidden thread started this one, though it reads as the user's own. Project
    * commands keep an agent's limits. Clients and agents are never shown it.
@@ -4727,6 +4730,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     requestId: Schema.NullOr(TrimmedNonEmptyString),
+    once: Schema.optional(AgentReviewSetup),
   }),
   /** Internal so no client can mark a move accepted without the move starting. */
   Schema.Struct({

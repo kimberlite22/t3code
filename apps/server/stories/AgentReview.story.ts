@@ -217,6 +217,34 @@ describe("Spec: Agent Reviews", () => {
     },
   );
 
+  it.effect("reviews once with rules and rounds of its own, which the thread doesn't keep", () => {
+    const worker = Thread.ref("review-once");
+    const [first, second] = [Thread.ref("review-once-1"), Thread.ref("review-once-2")];
+    return storyWith("review-once", { automatic: false, trigger: "changes", maxRounds: 1 })(
+      Story.runningTurn(worker, "Publish it"),
+      Story.reviewOnce(worker, { checks: "Never ask to publish.", maxRounds: 2 }),
+      replies(worker, "SHOULD_I_TAG_IT?"),
+      Story.reviewer(worker, { as: first }),
+      Story.turnStarts(first, /Never ask to publish[^]*SHOULD_I_TAG_IT/),
+      replies(first, "It asked.\n\nVerdict: changes requested"),
+      Story.turnStarts(worker, /It asked[^]*Never ask to publish/),
+      Story.advance("1 second"),
+      replies(worker, "TAGGED"),
+      Story.reviewer(worker, { as: second }),
+      Story.turnStarts(second, /Never ask to publish[^]*TAGGED/),
+      replies(second, "Verdict: approved"),
+
+      Story.when(Thread.send(worker, "Add tests")),
+      Story.turnStarts(worker, "Add tests"),
+      replies(worker, "TESTS_ADDED"),
+      Story.runs(worker, ["completed", "completed", "completed"]),
+      Story.projection(worker, (p) => {
+        assert.deepEqual(p.subagents.map(({ review }) => review?.round).toSorted(), [1, 2]);
+        assert.isUndefined(p.thread.agentReview);
+      }),
+    );
+  });
+
   it.effect("reviews with a newly picked model while the agent keeps its own", () => {
     const worker = Thread.ref("review-pick");
     const [first, second] = [Thread.ref("review-pick-1"), Thread.ref("review-pick-2")];
