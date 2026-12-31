@@ -1181,6 +1181,46 @@ it.effect("allows a merge with expectedHeadSha through a background-read rate li
   }),
 );
 
+it.effect("reconciles a failed stack merge only when the pinned head landed", () =>
+  Effect.gen(function* () {
+    const head = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567";
+    let state: "open" | "merged" = "open";
+    let headSha = head;
+    let attempts = 0;
+    const provider = fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+      getChangeRequest: () => Effect.succeed({ ...hostedChangeRequest("Body"), headSha: head }),
+      getChangeRequestSummary: () =>
+        Effect.succeed({ ...changeRequest(1, "2026-09-03T00:00:00Z"), state, headSha }),
+      runAction: () =>
+        Effect.gen(function* () {
+          attempts++;
+          return yield* requestFailed;
+        }),
+    });
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [{ ...provider, capabilities: { ...provider.capabilities, stackActions: true } }],
+    });
+    const merge = service.runAction({
+      projectId: "p1" as ProjectId,
+      repository: "acme/web",
+      number: 1,
+      action: "merge",
+      expectedHeadSha: head.slice(0, 7),
+      stackNumber: 50,
+      expectedStackHeads: [{ number: 1, headSha: head }],
+      replyWithSummary: true,
+    });
+    yield* Effect.flip(merge);
+    state = "merged";
+    headSha = "f".repeat(40);
+    yield* Effect.flip(merge);
+    headSha = head;
+    assert.strictEqual((yield* merge)?.state, "merged");
+    assert.strictEqual(attempts, 3);
+  }),
+);
+
 it.effect("publishes a merge for immediate settlement only after host confirmation", () =>
   Effect.gen(function* () {
     const mergedAt = "2026-09-03T02:00:00.000Z";
