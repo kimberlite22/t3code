@@ -3373,7 +3373,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   );
 
   const refreshStatusUpstreamForRemote = Effect.fn("refreshStatusUpstreamForRemote")(function* (
-    cwd: string,
     gitCommonDir: string,
     remoteName: string,
   ) {
@@ -3415,7 +3414,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     // Empty means no upstream; `.` means the upstream is a local branch.
     if (remoteName.length === 0 || remoteName === ".") return remoteName;
     const gitCommonDir = yield* resolveGitCommonDir(cwd);
-    yield* refreshStatusUpstreamForRemote(cwd, gitCommonDir, remoteName);
+    yield* refreshStatusUpstreamForRemote(gitCommonDir, remoteName);
     return remoteName;
   });
 
@@ -4556,7 +4555,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       if (inputs === null) return null;
       if (refreshUpstream && inputs.upstreamRemoteName !== null) {
         yield* refreshStatusUpstreamForRemote(
-          cwd,
           inputs.gitCommonDir,
           inputs.upstreamRemoteName,
         ).pipe(Effect.ignoreCause({ log: true }));
