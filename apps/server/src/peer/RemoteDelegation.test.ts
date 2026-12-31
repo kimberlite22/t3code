@@ -1,4 +1,5 @@
 import * as DocumentText from "../provider/DocumentText.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -93,7 +94,7 @@ const modelSelection = { instanceId, model: "gpt-5.4" };
 
 type LaunchedWith = Pick<
   ThreadLaunch.ThreadLaunchInput,
-  "modelSelection" | "runtimeMode" | "interactionMode"
+  "modelSelection" | "runtimeMode" | "interactionMode" | "workspaceStrategy"
 >;
 
 /** The thread the box launches for the task, which the test finishes. */
@@ -723,6 +724,7 @@ const boxToolkitLayer = (thread: BoxThread) => {
     Effect.map(ThreadLaunch.ThreadLaunchService, (real) =>
       ThreadLaunch.ThreadLaunchService.of({
         ...real,
+        checkWorktreeBase: () => Effect.void,
         launch: (input) =>
           Ref.get(thread.runless).pipe(
             Effect.flatMap((runless) =>
@@ -736,6 +738,7 @@ const boxToolkitLayer = (thread: BoxThread) => {
                 Effect.andThen(
                   Ref.set(thread.launchedWith, {
                     modelSelection: input.modelSelection,
+                    workspaceStrategy: input.workspaceStrategy,
                     runtimeMode: input.runtimeMode,
                     interactionMode: input.interactionMode,
                   }),
@@ -794,6 +797,19 @@ const boxToolkitLayer = (thread: BoxThread) => {
     Layer.provide(DocumentText.layer),
     Layer.provide(layerBoxThreads),
     Layer.provide(layerBoxLaunches),
+    Layer.provide(
+      Layer.effect(
+        GitVcsDriver.GitVcsDriver,
+        Effect.map(GitVcsDriver.GitVcsDriver, (git) =>
+          GitVcsDriver.GitVcsDriver.of({
+            ...git,
+            resolvePrimaryRemoteName: () => Effect.succeed("origin"),
+            resolveDefaultBranchName: () => Effect.succeed("main"),
+            listLocalBranchNames: () => Effect.succeed(["feat/remote"]),
+          }),
+        ),
+      ),
+    ),
     Layer.provide(
       Layer.effect(
         ManagedProjectFolders.ManagedProjectFolders,
@@ -1442,6 +1458,7 @@ it.effect("a task named only by environment inherits the parent's model, within 
       // The parent's model and options, and the link's modes rather than the parent's.
       expect(yield* Ref.get(thread.launchedWith)).toEqual({
         modelSelection: parentModelSelection,
+        workspaceStrategy: { type: "root" },
         runtimeMode: "auto-accept-edits",
         interactionMode: "default",
       });
@@ -2667,35 +2684,24 @@ it.effect("a task cancelled while the box is unreachable is stopped there after 
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("refuses delegate_task branch on linked environments with a clear reason", () =>
+it.effect("resolves a delegated branch collision on the linked project", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const thread = yield* makeBoxThread;
-      const b = yield* serveBox(thread);
-      const offers = yield* SubscriptionRef.make<
-        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
-      >([]);
-      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
-      const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
-      const laptopEnv = yield* makeLaptop(database, offers, linking);
-      yield* linkTo(laptopEnv.links, b, "full-access");
-      yield* seedParent(laptopEnv);
-
-      const result = yield* laptopEnv.call("delegate_task", {
+      const { thread, a } = yield* setupDelegation();
+      const result = yield* a.call("delegate_task", {
         task: "Try custom branch remotely.",
-        target: {
-          environmentId: box.environmentId,
-          providerInstanceId: instanceId,
-          model: "gpt-5.4",
-        },
+        target: { environmentId: box.environmentId },
         isolation: "worktree",
         branch: "feat/remote",
-        mode: "async",
-        clientRequestId: "remote-branch-refused",
+        clientRequestId: "remote-branch",
       });
-      expect(result.isError).toBe(true);
-      expect(JSON.stringify(result.content)).toContain("not supported on linked environments");
-      expect(JSON.stringify(result.content)).toContain("t3_thread_launch");
+      expect(result.isError, JSON.stringify(result.content)).toBe(false);
+      expect((yield* Ref.get(thread.launchedWith))?.workspaceStrategy).toMatchObject({
+        type: "worktree",
+        baseRef: "origin/main",
+        startFromOrigin: true,
+        branch: "feat/remote-2",
+      });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

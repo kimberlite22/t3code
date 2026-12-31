@@ -285,13 +285,10 @@ const make = Effect.gen(function* () {
 
   const delegate: RemoteDelegation["Service"]["delegate"] = Effect.fn("RemoteDelegation.delegate")(
     function* (scope, input) {
-      if (input.branch !== undefined) {
+      if (input.branch !== undefined && input.isolation !== "worktree") {
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
-          message:
-            input.isolation !== "worktree"
-              ? "branch can only be used with isolation 'worktree'."
-              : "branch is not supported on linked environments in delegate_task. Omit branch, or use t3_thread_launch with environmentId and workspaceStrategy.branch.",
+          message: "branch can only be used with isolation 'worktree'.",
         });
       }
       const parent = yield* threads.getThreadRecords(scope.thread.threadId, ["runs"]).pipe(
@@ -394,7 +391,13 @@ const make = Effect.gen(function* () {
           ...(interactionMode === undefined ? {} : { interactionMode }),
           // A remote worktree branches from the peer project's default branch, fetching only its configured remote.
           ...(input.isolation === "worktree"
-            ? { workspaceStrategy: { type: "worktree" as const, startFromOrigin: true } }
+            ? {
+                workspaceStrategy: {
+                  type: "worktree" as const,
+                  startFromOrigin: true,
+                  ...(input.branch === undefined ? {} : { branch: input.branch }),
+                },
+              }
             : {}),
           message: task,
           clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
