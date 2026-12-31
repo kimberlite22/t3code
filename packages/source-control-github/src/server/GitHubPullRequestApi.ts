@@ -1034,9 +1034,7 @@ function extractGitHubFailedSteps(
 ): ReadonlyArray<ProviderCheckFailedStep> | undefined {
   if (steps === undefined) return undefined;
   const failed = steps.filter(
-    (
-      step,
-    ): step is ActionsJobStep & { readonly conclusion: string } =>
+    (step): step is ActionsJobStep & { readonly conclusion: string } =>
       step.conclusion !== null && FAILED_CONCLUSIONS.has(step.conclusion),
   );
   if (failed.length === 0) return undefined;
@@ -3611,9 +3609,9 @@ export const make = Effect.gen(function* () {
               Effect.flatMap((response) =>
                 readCheckRun(`repos/${owner}/${name}/actions/jobs/${jobId}`, decodeActionsJob).pipe(
                   Effect.catchTags({
-                    GitHubApiNotFoundError: () => Effect.succeed(undefined),
-                    GitHubApiResponseError: () => Effect.succeed(undefined),
-                    SchemaError: () => Effect.succeed(undefined),
+                    GitHubApiNotFoundError: () => Effect.undefined,
+                    GitHubApiResponseError: () => Effect.undefined,
+                    SchemaError: () => Effect.undefined,
                   }),
                   Effect.map((job) => {
                     const sliced = sliceLogLines(response.body, input);

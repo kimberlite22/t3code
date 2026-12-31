@@ -49,6 +49,7 @@ import {
 import {
   logReadFields,
   sliceLogLines,
+  type CheckLogTruncationReason,
   type ProviderCheck,
   type ProviderCheckFailedStep,
   type ProviderCheckLog,
@@ -719,7 +720,7 @@ export const make = Effect.gen(function* () {
       readonly startLine?: number;
       readonly lineCount?: number;
     },
-  ) {
+  ): Effect.fn.Return<Omit<ProviderCheckLog, "name" | "url">, BitbucketPullRequestApiError> {
     if (run === null) return noLog(NOT_A_PIPELINE);
     const pipeline = yield* pipelineOf(path, run);
     if (!Result.isSuccess(pipeline)) return noLog(pipeline.failure);
@@ -820,16 +821,17 @@ export const make = Effect.gen(function* () {
       const sliced = sliceLogLines(combined, options);
       return { ...logReadFields(sliced, byteTruncated), ...failedField, detail };
     }
+    const truncationReason: CheckLogTruncationReason | null = byteTruncated
+      ? "max_bytes"
+      : charTruncated
+        ? "max_chars"
+        : lineTruncated
+          ? "tail_lines"
+          : null;
     return {
       log: combined,
       truncated,
-      truncationReason: byteTruncated
-        ? "max_bytes"
-        : charTruncated
-          ? "max_chars"
-          : lineTruncated
-            ? "tail_lines"
-            : null,
+      truncationReason,
       totalLines: byteTruncated ? null : totalLines,
       lineRange: null,
       ...failedField,

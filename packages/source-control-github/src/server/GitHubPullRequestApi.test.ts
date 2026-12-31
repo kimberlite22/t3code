@@ -991,8 +991,8 @@ layer("GitHubPullRequestApi.layer", (it) => {
             name: "Test",
             number: 2,
             conclusion: "failure",
-            log: "2026-12-30T10:00:02.2500000Z test failed\nassertion detail",
-            truncated: false,
+            log: "assertion detail",
+            truncated: true,
           },
         ],
       });
