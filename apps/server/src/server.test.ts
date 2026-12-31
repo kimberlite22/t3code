@@ -70,7 +70,6 @@ it.live("the server's production wiring starts and serves a WebSocket client", (
         ...testConfig,
         host: "127.0.0.1",
         noBrowser: true,
-        startupPresentation: "headless",
         shellEnvironmentPrepared: true,
         desktopBootstrapToken: bootstrapToken,
       }),
@@ -81,7 +80,8 @@ it.live("the server's production wiring starts and serves a WebSocket client", (
     }
     const origin = `127.0.0.1:${address.port}`;
 
-    // Sign in and open a WebSocket: services for a connection are only looked up once one opens.
+    // Sign in and open a WebSocket: a connection's services are only looked up once one opens,
+    // and a missing one closes the socket without naming it.
     const http = HttpClient.filterStatusOk(yield* HttpClient.HttpClient);
     const { access_token } = yield* http
       .execute(
