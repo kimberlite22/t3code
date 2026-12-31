@@ -1,4 +1,3 @@
-import { observeSteppedAnimation } from "~/lib/visibleAnimation";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import {
   type WorkEntryIconName,
@@ -18,6 +17,7 @@ import { useAssetUrls } from "~/assets/assetUrls";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { observeResize } from "~/lib/observeResize";
 import { tickTextContent } from "~/lib/tickTextContent";
+import { observeSteppedAnimation, observeVisibleAnimation } from "../../lib/visibleAnimation";
 import { T, useGT, useMessages, plural, part } from "gt-react";
 import { memo, use, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
@@ -429,7 +429,7 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
           />
         ) : (
           <span
-            ref={shimmer ? observeSteppedAnimation : undefined}
+            ref={shimmer ? observeVisibleAnimation : undefined}
             className="relative shrink-0 overflow-hidden whitespace-nowrap"
           >
             {label}
@@ -570,7 +570,7 @@ function LiveActivityRow({
   const showShimmer = animated && shimmer;
   return (
     <div
-      ref={animated ? observeSteppedAnimation : undefined}
+      ref={showShimmer ? observeVisibleAnimation : animated ? observeSteppedAnimation : undefined}
       className="relative min-h-6 w-fit max-w-full min-w-0 overflow-hidden rounded-md text-sm leading-relaxed"
     >
       <LiveActivityContent

@@ -53,7 +53,7 @@ const EMPTY_RESPONDING_REQUEST_IDS: TimelineRowSharedState["respondingRequestIds
 const NOOP_OPEN_ATTACHMENT = (_attachment: ChatFileAttachment) => {};
 
 import { resolveChatListAnchoredEndSpace } from "@t3tools/shared/chatList";
-import { observeSteppedAnimation } from "../../lib/visibleAnimation";
+import { observeVisibleAnimation } from "../../lib/visibleAnimation";
 import {
   memo,
   use,
@@ -2388,7 +2388,7 @@ function ContextCompactionTimelineRow({
     <div className="py-1">
       <div role="separator" aria-label={row.failure ? `${label}: ${row.failure}` : label}>
         <div
-          ref={row.active ? observeSteppedAnimation : undefined}
+          ref={row.active ? observeVisibleAnimation : undefined}
           className="relative w-fit max-w-full overflow-hidden"
         >
           {renderRow(false)}

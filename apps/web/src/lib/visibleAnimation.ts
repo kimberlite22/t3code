@@ -10,6 +10,7 @@ let reducedMotion: MediaQueryList | null = null;
 
 // Chromium still ticks a running steps() animation at display refresh. Sample the
 // paused keyframes on a shared clock, including the long holds between opacity ramps.
+const STEPPED_ANIMATION_NAMES = new Set(["live-tool-shine", "skeleton"]);
 const samples = new Map<
   Element,
   Array<{
@@ -19,14 +20,91 @@ const samples = new Map<
     next: number;
   }>
 >();
+const dirty = new Set<Element>();
+let moveObserver: MutationObserver | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
+
+function collectStepAnimations(element: Element) {
+  return element
+    .getAnimations({ subtree: true })
+    .filter(
+      (animation) =>
+        "animationName" in animation && STEPPED_ANIMATION_NAMES.has(String(animation.animationName)),
+    );
+}
+
+function buildSamples(found: Animation[]) {
+  return found.flatMap((animation) => {
+    const effect = animation.effect as KeyframeEffect;
+    const duration = Number(effect.getTiming().duration);
+    if (!(duration > 0)) return [];
+    const frames = effect.getKeyframes();
+    const boundaries: number[] = [];
+    for (const [index, frame] of frames.entries()) {
+      const following = frames[index + 1];
+      if (!following) break;
+      const steps = Number(/^steps\((\d+)/.exec(frame.easing)?.[1] ?? 1);
+      for (let step = 1; step <= steps; step++) {
+        const offset =
+          frame.computedOffset +
+          ((following.computedOffset - frame.computedOffset) * step) / steps;
+        boundaries.push(offset * duration);
+      }
+    }
+    return [{ animation, duration, boundaries, next: 0 }];
+  });
+}
+
+function syncMoveObserver() {
+  if (samples.size === 0) {
+    moveObserver?.disconnect();
+    moveObserver = null;
+    dirty.clear();
+    return;
+  }
+  if (moveObserver !== null || typeof MutationObserver === "undefined") return;
+  // Moving a row can make Chromium replace its Animation objects while keeping
+  // IntersectionObserver intersecting. Track reparented rows without calling
+  // getAnimations() on steady-state ticks.
+  moveObserver = new MutationObserver((records) => {
+    let added = false;
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (!(node instanceof Element)) continue;
+        for (const element of samples.keys()) {
+          if (node === element || node.contains(element)) {
+            dirty.add(element);
+            added = true;
+          }
+        }
+      }
+    }
+    if (added) advanceSteps();
+  });
+  moveObserver.observe(document.body, { childList: true, subtree: true });
+}
 
 function advanceSteps() {
   clearTimeout(timer);
   const now = performance.now();
   let next = Infinity;
-  for (const group of samples.values()) {
-    for (const sample of group) {
+  for (const [element, group] of samples) {
+    let active = group;
+    if (dirty.delete(element)) {
+      const current = collectStepAnimations(element);
+      if (
+        current.length !== group.length ||
+        current.some((animation, index) => animation !== group[index]?.animation)
+      ) {
+        active = buildSamples(current);
+        if (active.length === 0) {
+          samples.delete(element);
+          continue;
+        }
+        samples.set(element, active);
+      }
+    }
+    for (const sample of active) {
       if (sample.next <= now) {
         const phase = now % sample.duration;
         sample.animation.currentTime = phase;
@@ -36,41 +114,15 @@ function advanceSteps() {
       next = Math.min(next, sample.next);
     }
   }
+  syncMoveObserver();
   timer = Number.isFinite(next) ? setTimeout(advanceSteps, Math.ceil(next - now)) : undefined;
 }
 
 function trackSteps(element: Element, running: boolean) {
   samples.delete(element);
+  dirty.delete(element);
   if (running) {
-    const group = element.getAnimations({ subtree: true }).flatMap((animation) => {
-      if (
-        !("animationName" in animation) ||
-        ![
-          "live-tool-shine",
-          "live-activity-focus",
-          "live-activity-focus-counter",
-          "skeleton",
-        ].includes(String(animation.animationName))
-      )
-        return [];
-      const effect = animation.effect as KeyframeEffect;
-      const duration = Number(effect.getTiming().duration);
-      if (!(duration > 0)) return [];
-      const frames = effect.getKeyframes();
-      const boundaries: number[] = [];
-      for (const [index, frame] of frames.entries()) {
-        const following = frames[index + 1];
-        if (!following) break;
-        const steps = Number(/^steps\((\d+)/.exec(frame.easing)?.[1] ?? 1);
-        for (let step = 1; step <= steps; step++) {
-          const offset =
-            frame.computedOffset +
-            ((following.computedOffset - frame.computedOffset) * step) / steps;
-          boundaries.push(offset * duration);
-        }
-      }
-      return [{ animation, duration, boundaries, next: 0 }];
-    });
+    const group = buildSamples(collectStepAnimations(element));
     if (group.length > 0) samples.set(element, group);
   }
   advanceSteps();
