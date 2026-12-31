@@ -3,6 +3,7 @@ import type {
   CheckpointId,
   MessageId,
   NodeId,
+  OrchestrationV2AppThread,
   OrchestrationV2Checkpoint,
   OrchestrationV2CheckpointFileTotals,
   OrchestrationV2DomainEvent,
@@ -966,6 +967,12 @@ export function projectContextHandoffForWire(
   };
 }
 
+function projectThreadForWire(thread: OrchestrationV2AppThread): OrchestrationV2AppThread {
+  if (thread.agentReviewRequestId === undefined) return thread;
+  const { agentReviewRequestId: _agentReviewRequestId, ...rest } = thread;
+  return rest;
+}
+
 export function projectThreadProjectionForWire(
   projection: OrchestrationV2ThreadProjection,
   options?: WireProjectionOptions,
@@ -981,6 +988,7 @@ export function projectThreadProjectionForWire(
   };
   return {
     ...projection,
+    thread: projectThreadForWire(projection.thread),
     checkpoints: projection.checkpoints.map(projectRewindCheckpoint),
     contextHandoffs: projection.contextHandoffs.map(projectContextHandoffForWire),
     ...(options?.compactItemBodies === true
@@ -997,13 +1005,44 @@ export function projectThreadProjectionForWire(
 export function projectDomainEventForWire(
   event: OrchestrationV2DomainEvent,
 ): OrchestrationV2DomainEvent {
-  return event.type === "turn-item.updated"
-    ? { ...event, payload: projectTurnItemForWire(event.payload) }
-    : event.type === "context-handoff.updated"
-      ? { ...event, payload: projectContextHandoffForWire(event.payload) }
-      : event.type === "checkpoint.captured"
-        ? { ...event, payload: projectRewindCheckpoint(event.payload) }
-        : event;
+  switch (event.type) {
+    case "turn-item.updated":
+      return { ...event, payload: projectTurnItemForWire(event.payload) };
+    case "context-handoff.updated":
+      return { ...event, payload: projectContextHandoffForWire(event.payload) };
+    case "checkpoint.captured":
+      return { ...event, payload: projectRewindCheckpoint(event.payload) };
+    case "thread.created":
+    case "thread.archived":
+    case "thread.unarchived":
+    case "thread.deleted":
+    case "thread.settled":
+    case "thread.unsettled":
+    case "thread.snoozed":
+    case "thread.unsnoozed":
+    case "thread.pinned":
+    case "thread.auto-settle-set":
+    case "thread.unpinned":
+    case "thread.pin-reordered":
+    case "thread.active-reordered":
+    case "thread.tags-updated":
+    case "thread.tool-overrides-updated":
+    case "thread.visited":
+    case "thread.marked-unread":
+    case "thread.metadata-updated":
+    case "thread.pull-request-synced":
+    case "thread.issue-synced":
+    case "thread.runtime-mode-updated":
+    case "thread.interaction-mode-updated":
+    case "thread.model-selection-updated":
+    case "thread.provider-switched":
+    case "thread.guest-share-updated": {
+      const payload = projectThreadForWire(event.payload);
+      return payload === event.payload ? event : { ...event, payload };
+    }
+    default:
+      return event;
+  }
 }
 
 // Keyed on the stored event PubSub hands every subscriber, so all of them share one projection

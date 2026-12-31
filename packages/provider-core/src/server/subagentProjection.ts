@@ -74,6 +74,7 @@ export function makeSubagentChildThread(input: {
     hiddenFromAgents: _hiddenFromAgents,
     agentReview: _agentReview,
     wingman: _wingman,
+    agentReviewRequestId: _agentReviewRequestId,
     startedByAgent: _startedByAgent,
     ...inherited
   } = input.parentThread;

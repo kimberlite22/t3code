@@ -690,6 +690,11 @@ export const OrchestrationV2AppThread = Schema.Struct({
   /** The user's Wingman setup for this thread. Absent follows settings. */
   wingman: Schema.optional(WingmanThread),
   /**
+   * One-off review requested while the thread was busy; cleared once that round starts or cannot.
+   * Doubles as the round id so a restart before clearing does not start a second review.
+   */
+  agentReviewRequestId: Schema.optional(TrimmedNonEmptyString),
+  /**
    * An agent in a hidden thread started this one, though it reads as the user's own. Project
    * commands keep an agent's limits. Clients and agents are never shown it.
    */
@@ -822,9 +827,9 @@ export function withMessageSenderNote(
   const agent = message.createdBy === "agent";
   const note =
     agent && message.linkedSender !== undefined
-      ? `[T3 Code: the agent in T3 thread ${JSON.stringify(message.linkedSender.threadId)} on linked environment ${JSON.stringify(message.linkedSender.environmentId)} sent this message, not the user.]`
+      ? `[T3 Code: the agent in T3 thread ${JSON.stringify(message.linkedSender.threadId)} on linked environment ${JSON.stringify(message.linkedSender.environmentId)} sent this message, not the user. If you need to reply to that thread, use t3_thread_send.]`
       : agent && message.senderThreadId !== undefined
-        ? `[T3 Code: the agent in T3 thread ${JSON.stringify(message.senderThreadId)} sent this message, not the user.]`
+        ? `[T3 Code: the agent in T3 thread ${JSON.stringify(message.senderThreadId)} sent this message, not the user. If you need to reply to that thread, use t3_thread_send.]`
         : message.scheduledTaskId !== undefined
           ? `[T3 Code: scheduled task ${JSON.stringify(message.scheduledTaskId)} sent this prompt, not the user typing in this chat.]`
           : agent && message.creationSource === "mcp"
@@ -4715,6 +4720,13 @@ const OrchestrationV2InternalCommand = Schema.Union([
     turnItemId: TurnItemId,
     text: TrimmedNonEmptyString,
     preview: TrimmedNonEmptyString,
+  }),
+  /** Internal so only the server records or clears a queued one-off review request. */
+  Schema.Struct({
+    type: Schema.Literal("thread.agent-review.request.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    requestId: Schema.NullOr(TrimmedNonEmptyString),
   }),
   /** Internal so no client can mark a move accepted without the move starting. */
   Schema.Struct({
