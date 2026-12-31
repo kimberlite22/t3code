@@ -650,6 +650,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+  /** The remote parent in `delegatedFrom` is hidden from agents; agents never see `delegatedFrom`. */
+  delegatedFromHidden: Schema.optional(Schema.Literal(true)),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   swarm: Schema.optional(OrchestrationV2SwarmOrigin),
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
@@ -697,11 +699,6 @@ export const OrchestrationV2AppThread = Schema.Struct({
   agentReviewRequestId: Schema.optional(TrimmedNonEmptyString),
   /** What that review was asked for with. */
   agentReviewRequestOnce: Schema.optional(AgentReviewSetup),
-  /**
-   * An agent in a hidden thread started this one, though it reads as the user's own. Project
-   * commands keep an agent's limits. Clients and agents are never shown it.
-   */
-  startedByAgent: Schema.optional(Schema.Literal(true)),
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -2980,6 +2977,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+  /** The remote parent in `delegatedFrom` is hidden from agents; agents never see `delegatedFrom`. */
+  delegatedFromHidden: Schema.optional(Schema.Literal(true)),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   swarm: Schema.optional(OrchestrationV2SwarmOrigin),
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
@@ -3088,6 +3087,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   historyOrigin: OrchestrationV2ThreadShell.fields.historyOrigin,
   linkOrigin: OrchestrationV2ThreadShell.fields.linkOrigin,
   delegatedFrom: OrchestrationV2ThreadShell.fields.delegatedFrom,
+  delegatedFromHidden: OrchestrationV2ThreadShell.fields.delegatedFromHidden,
   workflowRun: OrchestrationV2ThreadShell.fields.workflowRun,
   swarm: OrchestrationV2ThreadShell.fields.swarm,
   handoff: OrchestrationV2ThreadShell.fields.handoff,
@@ -3835,12 +3835,12 @@ export const OrchestrationV2Command = Schema.Union([
     linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
     /** Only the server sets this, with `linkOrigin`, for a linked environment's delegated task. */
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+    /** Only the server sets this, with `delegatedFrom`, when the remote parent is hidden from agents. */
+    delegatedFromHidden: Schema.optional(Schema.Literal(true)),
     /** Only the server sets this, for a thread that is a workflow run's agent step. */
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
     /** Only the server sets this, for a thread that is a message swarm peer. */
     swarm: Schema.optional(OrchestrationV2SwarmOrigin),
-    /** Only the server sets this; see the thread field. */
-    startedByAgent: Schema.optional(Schema.Literal(true)),
     importedNativeThread: Schema.optional(
       Schema.Struct({
         ref: Schema.Struct({

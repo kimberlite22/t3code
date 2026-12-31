@@ -1033,89 +1033,108 @@ it.effect("refuses what a linked environment cannot take before anything leaves"
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("carries T3-Source-Hidden only when a hidden thread forwards t3_thread_import", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const { a, b, seen } = yield* setupLinked("auto");
-      // Open the PeerMcpClient session first so notifications/initialized precedes the header check.
-      const warmup = yield* a.call("thread:laptop-full", "t3_thread_list", {
-        environmentId: box.environmentId,
-        projectId: boxProject,
-      });
-      expect(warmup.isError).toBe(false);
-      yield* Ref.set(b.sourceHiddenHeaders, []);
-      const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
-
-      const hiddenImported = yield* a.forwarding.call(
-        a.scopeOf("thread:laptop-hidden"),
-        ProjectToolkit.tools.t3_thread_import,
-        box.environmentId,
-        {
-          source: {
-            environmentId: laptop.environmentId,
-            threadId: ThreadId.make("thread:laptop-hidden"),
-            handoffId: "handoff-hidden",
-          },
+it.effect(
+  "carries T3-Source-Hidden on forwarded calls from a hidden thread and sends as the user",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { a, b, seen } = yield* setupLinked("auto");
+        // Open the PeerMcpClient session first so notifications/initialized precedes the header check.
+        const warmup = yield* a.call("thread:laptop-full", "t3_thread_list", {
+          environmentId: box.environmentId,
           projectId: boxProject,
-          title: "Moved hidden",
-          modelSelection,
-          runtimeMode: "auto",
-          interactionMode: "default",
-          messages: [],
-        },
-      );
-      const visibleImported = yield* a.forwarding.call(
-        a.scopeOf("thread:laptop-full"),
-        ProjectToolkit.tools.t3_thread_import,
-        box.environmentId,
-        {
-          source: {
-            environmentId: laptop.environmentId,
-            threadId: ThreadId.make("thread:laptop-full"),
-            handoffId: "handoff-visible",
+        });
+        expect(warmup.isError).toBe(false);
+        yield* Ref.set(b.sourceHiddenHeaders, []);
+        const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+
+        const hiddenImported = yield* a.forwarding.call(
+          a.scopeOf("thread:laptop-hidden"),
+          ProjectToolkit.tools.t3_thread_import,
+          box.environmentId,
+          {
+            source: {
+              environmentId: laptop.environmentId,
+              threadId: ThreadId.make("thread:laptop-hidden"),
+              handoffId: "handoff-hidden",
+            },
+            projectId: boxProject,
+            title: "Moved hidden",
+            modelSelection,
+            runtimeMode: "auto",
+            interactionMode: "default",
+            messages: [],
           },
+        );
+        const visibleImported = yield* a.forwarding.call(
+          a.scopeOf("thread:laptop-full"),
+          ProjectToolkit.tools.t3_thread_import,
+          box.environmentId,
+          {
+            source: {
+              environmentId: laptop.environmentId,
+              threadId: ThreadId.make("thread:laptop-full"),
+              handoffId: "handoff-visible",
+            },
+            projectId: boxProject,
+            title: "Moved visible",
+            modelSelection,
+            runtimeMode: "auto",
+            interactionMode: "default",
+            messages: [],
+          },
+        );
+        const sentFromHidden = yield* a.call("thread:laptop-hidden", "t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId: boxThread,
+          message: "From hidden.",
+        });
+        expect(sentFromHidden.isError).toBe(false);
+
+        const launchedFromHidden = yield* a.call("thread:laptop-hidden", "t3_thread_launch", {
+          environmentId: box.environmentId,
           projectId: boxProject,
-          title: "Moved visible",
+          title: "From hidden",
           modelSelection,
-          runtimeMode: "auto",
-          interactionMode: "default",
-          messages: [],
-        },
-      );
-      const sentFromHidden = yield* a.call("thread:laptop-hidden", "t3_thread_send", {
-        environmentId: box.environmentId,
-        threadId: boxThread,
-        message: "From hidden.",
-      });
-      expect(sentFromHidden.isError).toBe(false);
+          message: "Start there.",
+        });
+        expect(launchedFromHidden.isError).toBe(false);
 
-      expect(yield* Ref.get(b.sourceHiddenHeaders)).toEqual(["1", undefined, undefined]);
-      expect((yield* Ref.get(seen)).sends[0]?.linkedSender).toBeUndefined();
+        expect(yield* Ref.get(b.sourceHiddenHeaders)).toEqual(["1", undefined, "1", "1"]);
+        const recorded = yield* Ref.get(seen);
+        expect(recorded.sends[0]?.linkedSender).toBeUndefined();
+        expect(recorded.sends[0]?.createdBy).toBe("user");
+        expect(recorded.sends[0]?.creationSource).toBe("web");
+        expect(recorded.sends[0]?.messageId).toMatch(/^[0-9a-f-]{36}$/);
+        expect(recorded.launches[0]?.createdBy).toBe("user");
+        expect(recorded.launches[0]?.creationSource).toBe("web");
+        expect(recorded.launches[0]?.initialMessage?.linkedSender).toBeUndefined();
+        expect(recorded.launches[0]?.threadId).toMatch(/^[0-9a-f-]{36}$/);
 
-      const readHidden = yield* a.call("thread:laptop-full", "t3_thread_read", {
-        environmentId: box.environmentId,
-        threadId: hiddenImported.threadId,
-      });
-      expect(failureOf(readHidden)).toMatchObject({ code: "thread_not_found" });
+        const readHidden = yield* a.call("thread:laptop-full", "t3_thread_read", {
+          environmentId: box.environmentId,
+          threadId: hiddenImported.threadId,
+        });
+        expect(failureOf(readHidden)).toMatchObject({ code: "thread_not_found" });
 
-      const readVisible = yield* a.call("thread:laptop-full", "t3_thread_read", {
-        environmentId: box.environmentId,
-        threadId: visibleImported.threadId,
-      });
-      expect(readVisible.isError).toBe(false);
+        const readVisible = yield* a.call("thread:laptop-full", "t3_thread_read", {
+          environmentId: box.environmentId,
+          threadId: visibleImported.threadId,
+        });
+        expect(readVisible.isError).toBe(false);
 
-      const listed = yield* a.call("thread:laptop-full", "t3_thread_list", {
-        environmentId: box.environmentId,
-        projectId: boxProject,
-      });
-      expect(listed.isError).toBe(false);
-      const listedIds = (
-        listed.structuredContent as {
-          readonly threads: ReadonlyArray<{ readonly threadId: string }>;
-        }
-      ).threads.map((thread) => thread.threadId);
-      expect(listedIds).toContain(visibleImported.threadId);
-      expect(listedIds).not.toContain(hiddenImported.threadId);
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+        const listed = yield* a.call("thread:laptop-full", "t3_thread_list", {
+          environmentId: box.environmentId,
+          projectId: boxProject,
+        });
+        expect(listed.isError).toBe(false);
+        const listedIds = (
+          listed.structuredContent as {
+            readonly threads: ReadonlyArray<{ readonly threadId: string }>;
+          }
+        ).threads.map((thread) => thread.threadId);
+        expect(listedIds).toContain(visibleImported.threadId);
+        expect(listedIds).not.toContain(hiddenImported.threadId);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

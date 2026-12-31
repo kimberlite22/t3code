@@ -107,9 +107,9 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
       // Nor is a fork a step of the run or a peer of the swarm its source was in, or part of its move.
       const {
         delegatedFrom: _delegatedFrom,
+        delegatedFromHidden: _delegatedFromHidden,
         workflowRun: _workflowRun,
         swarm: _swarm,
-        startedByAgent: _startedByAgent,
         handoff: _handoff,
         movedSubagentBranches: _movedSubagentBranches,
         // The source's rewind and queued one-off review request stay with the source thread.

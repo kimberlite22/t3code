@@ -398,11 +398,11 @@ const make = Effect.gen(function* () {
             : {}),
           message: task,
           clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
-          // The thread there shows it is this thread's subagent, with a way back.
+          // Keep delegatedFrom for usage reporting, auto-settling, and user-sidebar nesting;
+          // the peer hides it from agents via T3-Source-Hidden, and older peers see a generic title.
           delegatedFrom: {
             environmentId: hereId,
             threadId: parent.thread.id,
-            // Agents there read this, so a thread hidden from agents goes unnamed.
             title: parentHidden ? "Another thread" : parent.thread.title,
           },
         })
