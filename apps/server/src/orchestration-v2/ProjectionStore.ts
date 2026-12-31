@@ -13975,9 +13975,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   > COALESCE(s.started_at, s.updated_at)
             )
             AND NOT EXISTS (
-              SELECT 1 FROM orchestration_v2_command_receipts AS r
+              SELECT 1 FROM orchestration_command_receipts AS r
               WHERE r.command_id = 'server:agent-review:hand-on:'
                 || json_extract(s.payload_json, '$.review.roundId')
+                AND r.aggregate_kind = 'thread'
+                AND r.aggregate_id = s.thread_id
             )
           UNION
           SELECT t.thread_id

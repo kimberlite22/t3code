@@ -24,8 +24,10 @@ const isReviewerTask = (task: OrchestrationV2Subagent): task is ReviewerTask =>
 
 export type ReviewOutcome = "running" | "approved" | "changes-requested" | "stopped" | "failed";
 
+export const REVIEW_FINDINGS_MESSAGE_PREFIX = "message:agent-review:";
+
 export const reviewFindingsMessageId = (roundId: string) =>
-  MessageId.make(`message:agent-review:${roundId}`);
+  MessageId.make(`${REVIEW_FINDINGS_MESSAGE_PREFIX}${roundId}`);
 
 /** The reviewers of the round that started last. */
 export function latestRound(tasks: ReadonlyArray<OrchestrationV2Subagent>): Array<ReviewerTask> {

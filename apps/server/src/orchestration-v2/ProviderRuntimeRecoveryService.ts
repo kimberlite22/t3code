@@ -1,5 +1,6 @@
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
+  type AgentReviewSettings,
   CommandId,
   isProviderNativeSubagentThread,
   type OrchestrationV2DomainEvent,
@@ -21,6 +22,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as DelegateLaunches from "./DelegateLaunches.ts";
+import { latestRound, REVIEW_FINDINGS_MESSAGE_PREFIX, reviewOutcome } from "./agentReview.ts";
 import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
@@ -264,6 +266,7 @@ export const make = Effect.gen(function* () {
       trigger: "startup" | "shutdown",
       continueAfterRestart: boolean,
       stoppedThisPass: ReadonlyMap<string, RecoverySession> = new Map(),
+      reviewApproval?: AgentReviewSettings["approval"],
     ) {
       const now = yield* DateTime.now;
       const projection = yield* rewindUnacceptedRuns(stored);
@@ -514,6 +517,64 @@ export const make = Effect.gen(function* () {
             isOrchestrationV2WorkActive(task.status),
         );
       });
+      const isUnstartedReviewHandOnRun = Effect.fnUntraced(function* (
+        run: OrchestrationV2ThreadProjection["runs"][number],
+      ) {
+        if (
+          reviewApproval === undefined ||
+          run.queueHeld === true ||
+          pendingRequests.length > 0 ||
+          run.usageLimitContinuationOfRunId !== undefined ||
+          run.restartContinuationOfRunId !== undefined ||
+          projection.thread.archivedAt !== null ||
+          projection.thread.deletedAt !== null ||
+          projection.thread.settledOverride === "settled" ||
+          (projection.thread.snoozedUntil != null &&
+            DateTime.isGreaterThan(projection.thread.snoozedUntil, now)) ||
+          projection.runs.some(
+            (other) =>
+              other.ordinal > run.ordinal &&
+              other.status !== "queued" &&
+              other.status !== "rolled_back",
+          )
+        ) {
+          return false;
+        }
+        const message = queuedMessages.find((candidate) => candidate.id === run.userMessageId);
+        if (
+          message === undefined ||
+          message.createdBy !== "agent" ||
+          message.creationSource !== "server" ||
+          message.delegatedCompletion !== undefined ||
+          message.notification?.source.kind !== "subagent" ||
+          !message.id.startsWith(REVIEW_FINDINGS_MESSAGE_PREFIX) ||
+          isNativeMaintenanceCommand(message)
+        ) {
+          return false;
+        }
+        const roundId = message.id.slice(REVIEW_FINDINGS_MESSAGE_PREFIX.length);
+        if (roundId.length === 0) return false;
+        const { subagents } = yield* projections
+          .getThreadRecords(projection.thread.id, ["subagents"], { reviewersOnly: true })
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProviderRuntimeRecoveryError({
+                  operation: "read-projections",
+                  threadId: projection.thread.id,
+                  cause,
+                }),
+            ),
+          );
+        const round = latestRound(subagents);
+        const [first] = round;
+        return (
+          first !== undefined &&
+          first.review.roundId === roundId &&
+          round.every((task) => task.cancelledRunId === undefined) &&
+          reviewOutcome(round, reviewApproval) === "changes-requested"
+        );
+      });
       const resendCandidates: Array<OrchestrationV2ThreadProjection["runs"][number]> = [];
       for (const run of unstartedRuns) {
         if (goalClearMessageIds.has(run.userMessageId)) {
@@ -544,7 +605,11 @@ export const make = Effect.gen(function* () {
             message.delegatedCompletion === undefined &&
             (message.scheduledTaskId !== undefined || message.creationSource === "mcp"),
         );
-        if (automaticResend || (yield* isUnstartedReviewRun(run))) {
+        if (
+          automaticResend ||
+          (yield* isUnstartedReviewRun(run)) ||
+          (yield* isUnstartedReviewHandOnRun(run))
+        ) {
           resendCandidates.push(run);
         }
       }
@@ -1273,11 +1338,18 @@ export const make = Effect.gen(function* () {
                 }),
             ),
           );
-          const enabled =
-            continueAfterRestart !== null &&
-            resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings
-              .continueThreadsAfterServerUpdate;
-          const result = yield* reconcileProjection(projection, trigger, enabled, stoppedThisPass);
+          const projectSettings =
+            continueAfterRestart === null
+              ? null
+              : resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings;
+          const enabled = projectSettings?.continueThreadsAfterServerUpdate ?? false;
+          const result = yield* reconcileProjection(
+            projection,
+            trigger,
+            enabled,
+            stoppedThisPass,
+            projectSettings?.agentReview.approval,
+          );
           for (const session of projection.providerSessions) {
             if (session.status !== "stopped" && session.status !== "error") {
               stoppedThisPass.set(session.id, session);
