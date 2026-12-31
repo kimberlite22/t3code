@@ -110,7 +110,7 @@ const make = Effect.gen(function* () {
 
   const gateway = yield* Effect.serviceOption(McpGateway.McpGateway);
   const oauth = yield* Effect.serviceOption(McpClientOAuth.McpClientOAuth);
-  const icons = yield* Effect.serviceOption(McpServerIcons.McpServerIcons);
+  const icons = yield* McpServerIcons.McpServerIcons;
 
   const fail = (server: string, detail: string) => new ProviderMcpSignInError({ server, detail });
 
@@ -517,13 +517,13 @@ const make = Effect.gen(function* () {
     server: ResolvedMcpServer,
     holds: boolean,
   ) {
-    if (Option.isNone(icons) || server.transport.type !== "http") return undefined;
+    if (server.transport.type !== "http") return undefined;
     // A refresh it starts must finish and save, or a rotated token could be lost.
     const token =
       holds && Option.isSome(oauth)
         ? yield* oauth.value.accessToken(server).pipe(Effect.uninterruptible)
         : undefined;
-    return yield* icons.value.iconFor(
+    return yield* icons.iconFor(
       server.transport.url,
       token === undefined
         ? undefined

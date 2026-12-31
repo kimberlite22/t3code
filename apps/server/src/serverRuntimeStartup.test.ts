@@ -47,6 +47,7 @@ import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as Keybindings from "./keybindings.ts";
+import * as McpServerIconsTestkit from "./mcp/McpServerIcons.testkit.ts";
 import * as McpSessionRegistryTestkit from "./mcp/McpSessionRegistry.testkit.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as EffectOutbox from "./orchestration-v2/EffectOutbox.ts";
@@ -272,6 +273,7 @@ const layerStartupDependencies = (options: {
         ProviderAdapterRegistry.layerFromAdapters([]),
         ProviderContinuationRequests.layer,
         McpProviderSessions.layer,
+        McpServerIconsTestkit.layer,
         McpSessionRegistryTestkit.layer,
         ProviderInstanceRegistry.layerEmpty,
         CommandOutputHub.layer.pipe(

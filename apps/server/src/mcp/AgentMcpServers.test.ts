@@ -8,6 +8,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
 import * as ServerSettings from "../serverSettings.ts";
+import * as McpServerIconsTestkit from "./McpServerIcons.testkit.ts";
 import * as AgentMcpServers from "./AgentMcpServers.ts";
 import { parseClaudeJson, parseCodexToml } from "./AgentMcpServers.ts";
 
@@ -158,6 +159,7 @@ it.effect("lists a server several agents share once, with each file", () =>
     Effect.scoped,
     Effect.provide(
       AgentMcpServers.layer.pipe(
+        Layer.provide(McpServerIconsTestkit.layer),
         Layer.provideMerge(ServerSettings.ServerSettingsService.layerTest()),
         Layer.provideMerge(NodeServices.layer),
       ),
@@ -236,6 +238,7 @@ it.effect("reads each enabled provider instance's own home, not the default one"
     Effect.scoped,
     Effect.provide(
       AgentMcpServers.layer.pipe(
+        Layer.provide(McpServerIconsTestkit.layer),
         Layer.provideMerge(
           ServerSettings.ServerSettingsService.layerTest({
             providerInstances: {
@@ -295,6 +298,7 @@ it.effect("reads CODEX_HOME's config for a shadow home with no home path, as Cod
     Effect.scoped,
     Effect.provide(
       AgentMcpServers.layer.pipe(
+        Layer.provide(McpServerIconsTestkit.layer),
         Layer.provideMerge(
           ServerSettings.ServerSettingsService.layerTest({
             providerInstances: {
@@ -333,6 +337,7 @@ const serverNamesWith = (
       Effect.provideService(HostProcess.Environment, {}),
       Effect.provide(
         AgentMcpServers.layer.pipe(
+          Layer.provide(McpServerIconsTestkit.layer),
           Layer.provide(ServerSettings.ServerSettingsService.layerTest(settings(home))),
         ),
       ),
