@@ -22,13 +22,14 @@ import type {
   DesktopAppActivationResponse,
 } from "./desktopAppActivation.ts";
 
-type ContextMenuIcon =
+export type ContextMenuIcon =
   | "archive"
   | "arrow-up-right"
   | "at-sign"
   | "check"
   | "chevron-right"
   | "circle-check"
+  | "clipboard-check"
   | "clock"
   | "copy"
   | "eye"
@@ -48,6 +49,7 @@ type ContextMenuIcon =
   | "pencil"
   | "pin"
   | "pin-off"
+  | "plane"
   | "quote"
   | "refresh-cw"
   | "reply"

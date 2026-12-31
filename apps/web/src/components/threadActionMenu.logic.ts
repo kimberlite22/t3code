@@ -4,7 +4,12 @@ import {
   threadCheckerMenus,
 } from "@t3tools/client-runtime/thread-checkers";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { ContextMenuItem, KeybindingCommand, ThreadGroup } from "@t3tools/contracts";
+import type {
+  ContextMenuIcon,
+  ContextMenuItem,
+  KeybindingCommand,
+  ThreadGroup,
+} from "@t3tools/contracts";
 import type { SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
 import { mSource, msg } from "gt-react";
 
@@ -363,7 +368,7 @@ function agentVisibilityItem(
     : { id: "hide-from-agents", label: resolve(msg("Hide from agents")), icon: "eye-off" };
 }
 
-const CHECKER_ICONS: Record<ThreadChecker, string> = {
+const CHECKER_ICONS: Record<ThreadChecker, ContextMenuIcon> = {
   review: "clipboard-check",
   wingman: "plane",
 };
