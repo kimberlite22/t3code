@@ -5410,6 +5410,76 @@ const layerAgentReviewTest = Layer.mergeAll(
 ).pipe(Layer.provideMerge(NodeCrypto.layer));
 
 it.layer(layerAgentReviewTest)("AgentReviewService restart recovery", (it) => {
+  // Mirrors Orchestrator completion batches so getThreadShell clears pending background work.
+  const completeReviewTask = Effect.fnUntraced(function* (input: {
+    readonly orchestrator: Orchestrator.OrchestratorV2Shape;
+    readonly eventSink: EventSink.EventSinkV2Shape;
+    readonly threadId: ThreadId;
+    readonly parentRunId: RunId;
+    readonly verdict: "changes_requested" | "approved";
+    readonly result: string;
+    readonly occurredAt: DateTime.Utc;
+    readonly eventPrefix: string;
+  }) {
+    const projection = yield* input.orchestrator.getThreadProjection(input.threadId);
+    const task = projection.subagents[0]!;
+    const node = projection.nodes.find((candidate) => candidate.id === task.id);
+    const item = projection.turnItems.find(
+      (candidate) => candidate.type === "subagent" && candidate.subagentId === task.id,
+    );
+    if (node === undefined || item === undefined) {
+      return yield* Effect.die(`Missing node or turn item for review task ${task.id}`);
+    }
+    yield* input.eventSink.write({
+      events: [
+        {
+          id: EventId.make(`${input.eventPrefix}:subagent`),
+          type: "subagent.updated",
+          threadId: input.threadId,
+          runId: input.parentRunId,
+          nodeId: task.id,
+          occurredAt: input.occurredAt,
+          payload: {
+            ...task,
+            status: "completed",
+            result: input.result,
+            completedAt: input.occurredAt,
+            updatedAt: input.occurredAt,
+            review: { ...task.review!, verdict: input.verdict },
+          },
+        },
+        {
+          id: EventId.make(`${input.eventPrefix}:node`),
+          type: "node.updated",
+          threadId: input.threadId,
+          runId: input.parentRunId,
+          nodeId: node.id,
+          occurredAt: input.occurredAt,
+          payload: {
+            ...node,
+            status: "completed",
+            completedAt: input.occurredAt,
+          },
+        },
+        {
+          id: EventId.make(`${input.eventPrefix}:item`),
+          type: "turn-item.updated",
+          threadId: input.threadId,
+          runId: input.parentRunId,
+          nodeId: task.id,
+          occurredAt: input.occurredAt,
+          payload: {
+            ...item,
+            status: "completed",
+            result: input.result,
+            completedAt: input.occurredAt,
+            updatedAt: input.occurredAt,
+          },
+        },
+      ],
+    });
+  });
+
   const seedReviewed = Effect.fnUntraced(function* (
     id: string,
     options?: {
@@ -5539,26 +5609,15 @@ it.layer(layerAgentReviewTest)("AgentReviewService restart recovery", (it) => {
         creationSource: "server",
       });
       if (options.status !== "running") {
-        const task = (yield* orchestrator.getThreadProjection(threadId)).subagents[0]!;
-        yield* eventSink.write({
-          events: [
-            {
-              id: EventId.make(`${threadId}:review:done`),
-              type: "subagent.updated",
-              threadId,
-              runId: parentRun.id,
-              nodeId: task.id,
-              occurredAt: now,
-              payload: {
-                ...task,
-                status: "completed",
-                result: "Changes needed.",
-                completedAt: now,
-                updatedAt: now,
-                review: { ...task.review!, verdict: options.verdict! },
-              },
-            },
-          ],
+        yield* completeReviewTask({
+          orchestrator,
+          eventSink,
+          threadId,
+          parentRunId: parentRun.id,
+          verdict: options.verdict!,
+          result: "Changes needed.",
+          occurredAt: now,
+          eventPrefix: `${threadId}:review:done`,
         });
       }
     }
@@ -5781,29 +5840,17 @@ it.layer(layerAgentReviewTest)("AgentReviewService restart recovery", (it) => {
             Effect.tap(() =>
               injected
                 ? Effect.void
-                : Effect.gen(function* () {
+                : Effect.suspend(() => {
                     injected = true;
-                    const task = (yield* orchestrator.getThreadProjection(replayed.threadId))
-                      .subagents[0]!;
-                    yield* eventSink.write({
-                      events: [
-                        {
-                          id: EventId.make(`${replayed.threadId}:review:gap-done`),
-                          type: "subagent.updated",
-                          threadId: replayed.threadId,
-                          runId: replayed.parentRun.id,
-                          nodeId: task.id,
-                          occurredAt: replayed.now,
-                          payload: {
-                            ...task,
-                            status: "completed",
-                            result: "Changes needed after snapshot.",
-                            completedAt: replayed.now,
-                            updatedAt: replayed.now,
-                            review: { ...task.review!, verdict: "changes_requested" },
-                          },
-                        },
-                      ],
+                    return completeReviewTask({
+                      orchestrator,
+                      eventSink,
+                      threadId: replayed.threadId,
+                      parentRunId: replayed.parentRun.id,
+                      verdict: "changes_requested",
+                      result: "Changes needed after snapshot.",
+                      occurredAt: replayed.now,
+                      eventPrefix: `${replayed.threadId}:review:gap-done`,
                     });
                   }).pipe(Effect.orDie),
             ),
