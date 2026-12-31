@@ -428,7 +428,10 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
             onToggle={() => onToggleWorkGroup(agents.groupId, row.id)}
           />
         ) : (
-          <span className="relative shrink-0 overflow-hidden whitespace-nowrap">
+          <span
+            ref={shimmer ? observeSteppedAnimation : undefined}
+            className="relative shrink-0 overflow-hidden whitespace-nowrap"
+          >
             {label}
             {shimmer ? <ActivityShimmerOverlay>{label}</ActivityShimmerOverlay> : null}
           </span>
@@ -566,7 +569,10 @@ function LiveActivityRow({
   const animated = active && !failed;
   const showShimmer = animated && shimmer;
   return (
-    <div className="relative min-h-6 w-fit max-w-full min-w-0 overflow-hidden rounded-md text-sm leading-relaxed">
+    <div
+      ref={animated ? observeSteppedAnimation : undefined}
+      className="relative min-h-6 w-fit max-w-full min-w-0 overflow-hidden rounded-md text-sm leading-relaxed"
+    >
       <LiveActivityContent
         label={label}
         iconName={iconName}
@@ -645,7 +651,6 @@ function LiveActivityContent({
       }
       label={
         <span
-          ref={active ? observeSteppedAnimation : undefined}
           className={cn(
             "block truncate",
             highlighted && "text-foreground",

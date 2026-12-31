@@ -89,7 +89,6 @@ function ShimmerOverlay({ children }: { children: ReactNode }) {
   return (
     <span
       aria-hidden
-      ref={observeSteppedAnimation}
       className="live-activity-focus pointer-events-none absolute inset-y-0 select-none"
     >
       <span className="live-activity-focus-counter block">
@@ -134,7 +133,10 @@ function SetupHeaderRow({ snapshot }: { snapshot: WorktreeSetupSnapshot }) {
           tone,
         )}
       >
-        <span className="relative min-w-0 shrink overflow-hidden whitespace-nowrap">
+        <span
+          ref={running ? observeSteppedAnimation : undefined}
+          className="relative min-w-0 shrink overflow-hidden whitespace-nowrap"
+        >
           <span className="block truncate">{text}</span>
           {running ? <ShimmerOverlay>{text}</ShimmerOverlay> : null}
         </span>
@@ -180,7 +182,10 @@ function StageRow({
         </span>
       }
       label={
-        <span className={cn("relative block truncate", stageRowClassName(stage.status))}>
+        <span
+          ref={running ? observeSteppedAnimation : undefined}
+          className={cn("relative block truncate", stageRowClassName(stage.status))}
+        >
           {label}
           {running ? <ShimmerOverlay>{label}</ShimmerOverlay> : null}
         </span>
