@@ -4,6 +4,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 
 import { vitePlusCommand } from "./check-changed-command.ts";
+import { lowPriorityCommand, shouldLowerTsgoPriority } from "./lib/tsgo-priority.ts";
 
 const normalizePath = (value: string) =>
   value.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/+$/, "");
@@ -33,9 +34,13 @@ export function shouldCheckMarketing(args: ReadonlyArray<string>): boolean {
   );
 }
 
-const run = (args: ReadonlyArray<string>): number => {
+const run = (args: ReadonlyArray<string>, lowerPriority = false): number => {
   const [command, commandArgs] = vitePlusCommand(args);
-  const result = NodeChildProcess.spawnSync(command, commandArgs, { stdio: "inherit" });
+  const [spawnCommand, spawnArgs] =
+    lowerPriority && shouldLowerTsgoPriority()
+      ? lowPriorityCommand(command, commandArgs)
+      : [command, commandArgs];
+  const result = NodeChildProcess.spawnSync(spawnCommand, spawnArgs, { stdio: "inherit" });
   return result.status ?? 1;
 };
 
@@ -45,5 +50,5 @@ if (import.meta.main) {
     const marketingExit = run(["run", "--filter", "@t3tools/marketing", "typecheck"]);
     if (marketingExit !== 0) process.exit(marketingExit);
   }
-  process.exit(run(["exec", "effect-tsgo", "vp", "check", ...args]));
+  process.exit(run(["exec", "effect-tsgo", "vp", "check", ...args], true));
 }
