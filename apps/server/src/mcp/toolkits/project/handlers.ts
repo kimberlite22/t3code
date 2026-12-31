@@ -38,6 +38,7 @@ import { mutateProjectWithClone } from "../../../project/ProjectMutation.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
+import { freeBranchName } from "../../../workspace/TaskFolders.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as DateTime from "effect/DateTime";
@@ -528,6 +529,24 @@ const launchesThread = McpToolAccess.startsThreads(
         }
       } else {
         workspaceStrategy = input.workspaceStrategy;
+      }
+      if (
+        linkOrigin !== undefined &&
+        input.delegatedFrom !== undefined &&
+        input.swarm === undefined &&
+        input.workflowRun === undefined &&
+        project !== undefined &&
+        workspaceStrategy?.type === "worktree" &&
+        workspaceStrategy.branch !== undefined
+      ) {
+        const git = yield* GitVcsDriver.GitVcsDriver;
+        const names = yield* git
+          .listLocalBranchNames(project.workspaceRoot)
+          .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+        workspaceStrategy = {
+          ...workspaceStrategy,
+          branch: GitRefName.make(freeBranchName(workspaceStrategy.branch, [names])),
+        };
       }
       let validatedModelSelection = input.modelSelection;
       if (!replaying && input.modelSelection !== undefined) {
