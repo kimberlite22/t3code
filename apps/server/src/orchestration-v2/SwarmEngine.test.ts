@@ -1839,3 +1839,145 @@ it.effect("isolates corrupt swarm rows during tick so healthy swarms still wake"
     expect(sent.some((item) => item.name === "healthy-peer")).toBe(true);
   }).pipe(Effect.provide(layer)),
 );
+
+it.live(
+  "creates a swarm from the fetched remote branch when startFromOrigin is true and creates none when fetch fails",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const rootDir = yield* fs.makeTempDirectoryScoped();
+      const remote = path.join(rootDir, "origin.git");
+      const upstream = path.join(rootDir, "upstream");
+      const cwd = path.join(rootDir, "local");
+      yield* fs.makeDirectory(upstream);
+      yield* fs.makeDirectory(cwd);
+      const driver = ProviderDriverKind.make("claudeAgent");
+      const instanceId = ProviderInstanceId.make("claudeAgent");
+      const model = "reviewer";
+      const scripted = Support.makeScriptedProviderAdapter({
+        driver,
+        instanceId,
+        model,
+        cwd,
+        capabilities: ClaudeProviderCapabilities,
+        turns: [],
+      });
+      const services = Service.layer.pipe(
+        Layer.provideMerge(
+          Support.makeMcpTestBaseLayer({
+            worktreeRestore: ProviderTurnStartFixtures.layerRestore,
+            providerRegistry: Providers.layer([
+              {
+                instanceId,
+                driver,
+                enabled: true,
+                installed: true,
+                version: "test",
+                status: "ready",
+                auth: { status: "authenticated" },
+                checkedAt: "2026-01-01T00:00:00.000Z",
+                models: [{ slug: model, name: model, isCustom: false, capabilities: null }],
+                slashCommands: [],
+                skills: [],
+              },
+            ]),
+            adapterRegistry: Adapters.layerFromAdapters([scripted]),
+          }),
+        ),
+        Layer.provide(FetchHttpClient.layer),
+      );
+      yield* Effect.gen(function* () {
+        const git = yield* Git.GitVcsDriver;
+        const projects = yield* ProjectService;
+        const threads = yield* ThreadManagementService;
+        const service = yield* Service.SwarmService;
+        const sql = yield* SqlClient.SqlClient;
+        const run = (repo: string, ...args: string[]) =>
+          git.execute({ cwd: repo, operation: "Swarm.startFromOriginFixture", args });
+
+        yield* run(rootDir, "init", "--bare", remote);
+        yield* run(upstream, "init", "-b", "main");
+        yield* run(upstream, "config", "user.name", "Worker");
+        yield* run(upstream, "config", "user.email", "worker@example.com");
+        yield* run(upstream, "commit", "--allow-empty", "-m", "base");
+        yield* run(upstream, "remote", "add", "origin", remote);
+        yield* run(upstream, "push", "-u", "origin", "main");
+        yield* run(rootDir, "clone", remote, cwd);
+        yield* run(cwd, "config", "user.name", "Worker");
+        yield* run(cwd, "config", "user.email", "worker@example.com");
+        const localCommit = (yield* git.resolveCommit({ cwd, revision: "HEAD" })).commitSha;
+
+        // Advance origin/main ahead of the local checkout.
+        yield* run(upstream, "commit", "--allow-empty", "-m", "remote-tip");
+        yield* run(upstream, "push", "origin", "main");
+        const remoteCommit = (yield* git.resolveCommit({ cwd: upstream, revision: "HEAD" })).commitSha;
+        expect(remoteCommit).not.toBe(localCommit);
+
+        yield* projects.create({
+          commandId: CommandId.make("project-origin"),
+          projectId,
+          title: "Repository",
+          workspaceRoot: cwd,
+        });
+        yield* threads.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          threadId: owner.thread.threadId,
+          projectId,
+          commandId: CommandId.make("owner-origin"),
+          modelSelection: { instanceId, model },
+          title: "Owner",
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: "main",
+          worktreePath: null,
+        });
+        const scope = {
+          ...owner,
+          environmentId: EnvironmentId.make("env-local"),
+          thread: { ...owner.thread, providerInstanceId: instanceId },
+        };
+
+        // Missing remote branch returns null from fetchWorktreeBaseCommit and creates no swarm.
+        const missingRef = yield* Effect.flip(
+          service.manage(scope, {
+            action: "create",
+            title: "Missing Remote Branch",
+            baseBranch: "does-not-exist",
+            startFromOrigin: true,
+          }),
+        );
+        expect(missingRef.message).toBe(
+          'Could not fetch remote tracking ref for "does-not-exist". No swarm was created.',
+        );
+        expect(yield* sql`SELECT id FROM message_swarms`).toEqual([]);
+
+        // Unreachable remote fails with Git's reason and creates no swarm.
+        yield* run(cwd, "remote", "set-url", "origin", path.join(rootDir, "missing-origin.git"));
+        const failedFetch = yield* Effect.flip(
+          service.manage(scope, {
+            action: "create",
+            title: "Broken Remote",
+            baseBranch: "main",
+            startFromOrigin: true,
+          }),
+        );
+        expect(failedFetch.message.length).toBeGreaterThan(0);
+        expect(yield* sql`SELECT id FROM message_swarms`).toEqual([]);
+
+        // Valid remote creates the swarm pinned to the fetched remote tip.
+        yield* run(cwd, "remote", "set-url", "origin", remote);
+        const created = yield* service.manage(scope, {
+          action: "create",
+          title: "From Origin",
+          baseBranch: "main",
+          startFromOrigin: true,
+        });
+        expect(created.swarm.baseBranch).toBe("origin/main");
+        expect(created.swarm.baseCommit).toBe(remoteCommit);
+        expect(created.swarm.baseCommit).not.toBe(localCommit);
+      }).pipe(Effect.provide(services));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
