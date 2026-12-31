@@ -133,6 +133,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import { freeBranchName } from "../workspace/TaskFolders.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
@@ -3690,11 +3691,11 @@ const make = Effect.gen(function* () {
           "branch can only be used with isolation 'worktree'.",
         );
       }
-      if (
-        input.isolation === "worktree" &&
-        !isRetryOfAcceptedDelegation &&
-        (yield* threadLaunch.isNonGitProject(childProjectId))
-      ) {
+      const nonGitProject =
+        input.isolation === "worktree" && !isRetryOfAcceptedDelegation
+          ? yield* threadLaunch.isNonGitProject(childProjectId)
+          : false;
+      if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation && nonGitProject) {
         const repositories = yield* childRepositories();
         // A plain project folder has no commit of its own: each repository starts from the
         // parent's branch where it has it, and `HEAD` leaves it on its default branch.
@@ -3766,6 +3767,37 @@ const make = Effect.gen(function* () {
           // Past its cap the launch's default selection takes no nested repository. A parent in a
           // worktree keeps the launch default: its saved selection may name untracked folders.
           ...(parent.thread.worktreePath === null ? yield* childRepositories() : {}),
+        };
+      }
+      if (
+        input.branch !== undefined &&
+        workspaceStrategy?.type === "worktree" &&
+        !isRetryOfAcceptedDelegation
+      ) {
+        const branchRoots = new Set<string>();
+        if (!nonGitProject) {
+          const projectRoot =
+            otherProject?.workspaceRoot ?? (yield* requireProject(childProjectId)).workspaceRoot;
+          branchRoots.add(projectRoot);
+        }
+        for (const repository of workspaceStrategy.repositories ?? []) {
+          branchRoots.add(repository.path);
+        }
+        const branchLists = yield* Effect.forEach(
+          [...branchRoots],
+          (cwd) =>
+            gitDriver
+              .listLocalBranchNames(cwd)
+              .pipe(
+                Effect.mapError(() =>
+                  failure("invalid_request", "Could not list branches for the target checkout."),
+                ),
+              ),
+          { concurrency: 4 },
+        );
+        workspaceStrategy = {
+          ...workspaceStrategy,
+          branch: freeBranchName(input.branch, branchLists),
         };
       }
       if (otherProject !== undefined && workspaceStrategy !== undefined) {
