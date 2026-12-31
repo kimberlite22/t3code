@@ -216,6 +216,7 @@ import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { PopoverCreateHandle } from "../ui/popover";
+import { TooltipProvider } from "../ui/tooltip";
 import { ChatCanvas } from "./ChatCanvas";
 import { ChatCanvasContext, useChatCanvas } from "./ChatCanvasContext";
 import { createChatCanvasStore, type ChatCanvasStore } from "./canvasStore";
@@ -393,42 +394,46 @@ function Panel({
       taskList={null}
     />
   );
+  // Tooltips open 600ms after a hover and expect.element gives up after 1s, which left a busy
+  // machine 400ms to render each one. Opening at once leaves the whole second for rendering.
   return (
     <RegistryContext.Provider value={appAtomRegistry}>
-      {canvas ? (
-        <div
-          data-testid="canvas"
-          className="flex bg-background"
-          style={{ width: canvas.width, height: 900 }}
-        >
-          <ChatCanvas
-            store={canvas.store}
-            rightPanelOpen={false}
-            threadRef={threadRef}
-            preview={null}
-            composerOverlayElement={null}
+      <TooltipProvider delay={0}>
+        {canvas ? (
+          <div
+            data-testid="canvas"
+            className="flex bg-background"
+            style={{ width: canvas.width, height: 900 }}
           >
-            <ChatColumn />
+            <ChatCanvas
+              store={canvas.store}
+              rightPanelOpen={false}
+              threadRef={threadRef}
+              preview={null}
+              composerOverlayElement={null}
+            >
+              <ChatColumn />
+              {panel}
+            </ChatCanvas>
+          </div>
+        ) : (
+          <ChatCanvasContext
+            value={{
+              container,
+              lane: { padding: 48, minChatWidth: 640 },
+              layout: resolveChatCanvasLayout({ container, preview: null }),
+              previewKey: null,
+              measureDetailsCard: noop,
+              detailsCardTopInset: 0,
+              preferredDetailsCard: placement,
+              detailsCardPlacement: state.projection ? { ...placement, height: 720 } : placement,
+              usageCardPlacement: null,
+            }}
+          >
             {panel}
-          </ChatCanvas>
-        </div>
-      ) : (
-        <ChatCanvasContext
-          value={{
-            container,
-            lane: { padding: 48, minChatWidth: 640 },
-            layout: resolveChatCanvasLayout({ container, preview: null }),
-            previewKey: null,
-            measureDetailsCard: noop,
-            detailsCardTopInset: 0,
-            preferredDetailsCard: placement,
-            detailsCardPlacement: state.projection ? { ...placement, height: 720 } : placement,
-            usageCardPlacement: null,
-          }}
-        >
-          {panel}
-        </ChatCanvasContext>
-      )}
+          </ChatCanvasContext>
+        )}
+      </TooltipProvider>
     </RegistryContext.Provider>
   );
 }
