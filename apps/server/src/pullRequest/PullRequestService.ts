@@ -2825,6 +2825,20 @@ const make = Effect.gen(function* () {
                           ? undefined
                           : toSummary(project, value, observedAt, true),
                     })),
+                    Effect.catch((error) => {
+                      if (input.action !== "merge" || expectedHeadSha === undefined)
+                        return Effect.fail(error);
+                      // A stack can finish while the host is returning a failed mutation.
+                      return summaryUncached(input).pipe(
+                        Effect.provideService(SourceControlRateLimit.Interactive, true),
+                        Effect.mapError(() => error),
+                        Effect.flatMap((current) =>
+                          current.state === "merged" && current.headSha === expectedHeadSha
+                            ? Effect.succeed({ repository: current.repository, summary: current })
+                            : Effect.fail(error),
+                        ),
+                      );
+                    }),
                   ),
               ),
             );
