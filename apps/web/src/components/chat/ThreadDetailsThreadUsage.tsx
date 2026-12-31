@@ -69,7 +69,7 @@ export function useThreadUsage(
         )
       : null,
   );
-  if (finished.length === 0 || (!limits.data && !limits.error)) return null;
+  if (finished.length === 0) return null;
   // The thread's total also covers turns from before each one kept its own count.
   const total = thread?.threadTokens?.status === "unavailable" ? undefined : thread?.threadTokens;
   const summary = limits.data && summarizeThreadUsage(limits.data);
