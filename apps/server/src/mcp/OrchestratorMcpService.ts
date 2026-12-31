@@ -89,6 +89,7 @@ import {
   normalizeThreadPullRequestKey,
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -3499,15 +3500,17 @@ const make = Effect.gen(function* () {
         provider: ServerProvider,
         atMs: number,
       ): Effect.Effect<OrchestrationV2UsageLimits | undefined> => {
-        const limits = provider.usageLimits;
-        if (limits === undefined) return Effect.undefined;
-        return Effect.sync(() => accountUsageLimits(limits, atMs)).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("orchestrator-mcp.capabilities.usage-limits-failed", {
-              providerInstanceId: provider.instanceId,
-              driverKind: provider.driver,
-              cause,
-            }).pipe(Effect.andThen(Effect.undefined)),
+        const snapshot = provider.usageLimits;
+        if (snapshot === undefined) return Effect.undefined;
+        return Effect.sync(() => accountUsageLimits(snapshot, atMs)).pipe(
+          Effect.catchCauseIf(
+            (cause) => Cause.hasDies(cause) && !Cause.hasInterrupts(cause),
+            (cause) =>
+              Effect.logWarning("orchestrator-mcp.capabilities.usage-limits-failed", {
+                providerInstanceId: provider.instanceId,
+                driverKind: provider.driver,
+                cause,
+              }).pipe(Effect.andThen(Effect.undefined)),
           ),
         );
       };

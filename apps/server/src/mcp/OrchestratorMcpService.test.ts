@@ -44,6 +44,7 @@ import {
 } from "@t3tools/contracts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -2294,6 +2295,78 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             (line) =>
               line.includes("orchestrator-mcp.capabilities.usage-limits-failed") &&
               line.includes(codexInstanceId),
+          ),
+        );
+      }),
+  );
+
+  it.effect.each([false, true] as const)(
+    "preserves interruption during capability usage formatting (throw=%s)",
+    (throwAfterInterrupt) =>
+      Effect.gen(function* () {
+        const warnings: Array<Logger.Options<unknown>> = [];
+        const ready = yield* Deferred.make<void>();
+        let activeFiber: { readonly interruptUnsafe: () => void } | undefined;
+        let getterCalled = false;
+        const provider = providerSnapshot({
+          instanceId: codexInstanceId,
+          driver: ProviderDriverKind.make("codex"),
+          model: "gpt-5.4",
+        });
+        const checkedAt = "2026-09-13T00:00:00Z";
+        const capabilitiesFiber = yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          yield* Deferred.await(ready);
+          return yield* service.capabilities(scope);
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              layerOrchestratorMcp({
+                adapterInstanceIds: [codexInstanceId],
+                wrapProviderRegistry: (real) =>
+                  ProviderRegistry.ProviderRegistry.of({
+                    ...real,
+                    getProviders: Effect.succeed([
+                      {
+                        ...provider,
+                        usageLimits: {
+                          checkedAt,
+                          get windows(): NonNullable<ServerProvider["usageLimits"]>["windows"] {
+                            getterCalled = true;
+                            activeFiber?.interruptUnsafe();
+                            if (throwAfterInterrupt) {
+                              throw new Error("bad snapshot");
+                            }
+                            return [];
+                          },
+                        },
+                      },
+                    ]),
+                  }),
+                wrapThreads: (real) =>
+                  ThreadManagementService.ThreadManagementService.of({
+                    ...real,
+                    getThreadRecords: () => Effect.succeed(parentProjection([])),
+                  }),
+              }),
+              Logger.layer([Logger.make((entry) => warnings.push(entry))], {
+                mergeWithExisting: false,
+              }),
+            ),
+          ),
+          Effect.forkChild,
+        );
+        activeFiber = capabilitiesFiber;
+        yield* Deferred.succeed(ready, undefined);
+        const exit = yield* Fiber.await(capabilitiesFiber);
+        assert.isTrue(getterCalled);
+        assert.isTrue(Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause));
+        const warningLines = warnings
+          .filter((entry) => entry.logLevel === "Warn")
+          .map((entry) => Logger.formatLogFmt.log(entry));
+        assert.isFalse(
+          warningLines.some((line) =>
+            line.includes("orchestrator-mcp.capabilities.usage-limits-failed"),
           ),
         );
       }),
