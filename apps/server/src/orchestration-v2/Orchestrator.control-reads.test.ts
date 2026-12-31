@@ -454,6 +454,95 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("preserves responder authorship on approval feedback", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:approval-feedback-author");
+    const sessionId = ProviderSessionId.make("session:approval-feedback-author");
+    const requestId = RuntimeRequestId.make("approval-feedback-author-request");
+    const now = yield* DateTime.now;
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-approval-feedback-author"),
+      threadId,
+      projectId: ProjectId.make("project:approval-feedback-author"),
+      title: "Parent",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* projections.apply({
+      id: EventId.make("session:approval-feedback-author"),
+      type: "provider-session.attached",
+      threadId,
+      occurredAt: now,
+      payload: {
+        id: sessionId,
+        driver: adapter.driver,
+        providerInstanceId: instanceId,
+        status: "ready",
+        cwd: "/repo",
+        model: modelSelection.model,
+        capabilities: CodexProviderCapabilities,
+        createdAt: now,
+        updatedAt: now,
+        lastError: null,
+      },
+    });
+    yield* projections.apply({
+      id: EventId.make("request:approval-feedback-author"),
+      type: "runtime-request.updated",
+      threadId,
+      occurredAt: now,
+      payload: {
+        id: requestId,
+        nodeId: NodeId.make("node:approval-feedback-author"),
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "command",
+        status: "pending",
+        responseCapability: {
+          type: "live",
+          providerSessionId: sessionId,
+          supportsFeedback: true,
+        },
+        createdAt: now,
+        resolvedAt: null,
+      },
+    });
+    const feedback = "Run it in a safer manner.";
+    yield* orchestrator.dispatch({
+      type: "runtime-request.respond",
+      commandId: CommandId.make("respond:approval-feedback-author"),
+      threadId,
+      requestId,
+      decision: "decline",
+      feedback,
+      createdBy: "agent",
+      creationSource: "mcp",
+    });
+    const projection = yield* projections.getThreadProjection(threadId);
+    const feedbackMessageId = MessageId.make(`approval-feedback:${requestId}`);
+    const message = projection.messages.find((candidate) => candidate.id === feedbackMessageId);
+    assert.equal(message?.text, feedback);
+    assert.equal(message?.createdBy, "agent");
+    assert.equal(message?.creationSource, "mcp");
+    const feedbackItem = projection.visibleTurnItems.find(
+      ({ item }) => item.type === "user_message" && item.messageId === feedbackMessageId,
+    )?.item;
+    assert.equal(feedbackItem?.type, "user_message");
+    if (feedbackItem?.type === "user_message") {
+      assert.equal(feedbackItem.createdBy, "agent");
+      assert.equal(feedbackItem.creationSource, "mcp");
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("a change to a thread's tool overrides waits for its work and replaces its session", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
