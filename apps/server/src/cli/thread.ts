@@ -275,7 +275,7 @@ export const ThreadToolSessionConnector = Context.Reference<typeof mcpToolSessio
 
 export type WorktreeThreadsLookupFn = (input: {
   readonly origin: string;
-  readonly worktreePath: string;
+  readonly worktreePaths: ReadonlyArray<string>;
   readonly includeArchived: boolean;
 }) => Effect.Effect<
   EnvironmentOrchestrationWorktreeThreadsResponse,
@@ -285,20 +285,26 @@ export type WorktreeThreadsLookupFn = (input: {
 
 const defaultWorktreeThreadsLookup: WorktreeThreadsLookupFn = ({
   origin,
-  worktreePath,
+  worktreePaths,
   includeArchived,
-}) =>
-  RunningServer.serverClient(origin, [AuthOrchestrationReadScope]).pipe(
+}) => {
+  const [onlyPath] = worktreePaths;
+  return RunningServer.serverClient(origin, [AuthOrchestrationReadScope]).pipe(
     Effect.flatMap((client) =>
       client.orchestration.worktreeThreads({
         headers: {},
-        query: { worktreePath, ...(includeArchived ? { includeArchived: "1" as const } : {}) },
+        query: {
+          worktreePath:
+            worktreePaths.length === 1 && onlyPath !== undefined ? onlyPath : worktreePaths,
+          ...(includeArchived ? { includeArchived: "1" as const } : {}),
+        },
       }),
     ),
     Effect.scoped,
     Effect.provide(FetchHttpClient.layer),
     Effect.mapError((cause) => new ThreadServerUnreachableError({ origin, cause })),
   );
+};
 
 export const WorktreeThreadsLookup = Context.Reference<WorktreeThreadsLookupFn>(
   "@t3tools/server/cli/thread/WorktreeThreadsLookup",
@@ -311,7 +317,7 @@ const lookupThreadsByWorktree = Effect.fn("cli.thread.lookupThreadsByWorktree")(
   readonly baseDir: Option.Option<string>;
   readonly project: Option.Option<string>;
   readonly json: boolean;
-  readonly worktree: string;
+  readonly worktreePaths: ReadonlyArray<string>;
   readonly includeArchived: boolean;
 }) {
   if (Option.isSome(flags.project)) {
@@ -320,10 +326,14 @@ const lookupThreadsByWorktree = Effect.fn("cli.thread.lookupThreadsByWorktree")(
     });
   }
   const path = yield* Path.Path;
-  const resolvedWorktree = path.resolve(
-    yield* HostProcess.WorkingDirectory,
-    yield* expandHomePath(flags.worktree),
-  );
+  const cwd = yield* HostProcess.WorkingDirectory;
+  const resolvedWorktrees = [
+    ...new Set(
+      yield* Effect.forEach(flags.worktreePaths, (worktree) =>
+        expandHomePath(worktree).pipe(Effect.map((expanded) => path.resolve(cwd, expanded))),
+      ),
+    ),
+  ];
   const logLevel = yield* GlobalFlag.LogLevel;
   const config = yield* resolveCliAuthConfig(flags, logLevel, { quietLogs: flags.json });
   const minimumLogLevel = flags.json ? "Error" : config.logLevel;
@@ -335,7 +345,7 @@ const lookupThreadsByWorktree = Effect.fn("cli.thread.lookupThreadsByWorktree")(
     const lookup = yield* WorktreeThreadsLookup;
     return yield* lookup({
       origin: runtimeState.value.origin,
-      worktreePath: resolvedWorktree,
+      worktreePaths: resolvedWorktrees,
       includeArchived: flags.includeArchived,
     });
   }).pipe(
@@ -1171,9 +1181,9 @@ const threadListCommand = Command.make("list", {
   ),
   worktree: Flag.String("worktree").pipe(
     Flag.withDescription(
-      "Look up threads attached to this git worktree path (including subagents), newest first.",
+      "Look up threads attached to this git worktree path (including subagents), newest first. Repeat for more.",
     ),
-    Flag.optional,
+    Flag.atLeast(0),
   ),
   includeArchived: Flag.Boolean("include-archived").pipe(
     Flag.withDescription("Include archived threads when filtering with --worktree."),
@@ -1183,12 +1193,12 @@ const threadListCommand = Command.make("list", {
 }).pipe(
   Command.withDescription("List a project's threads, newest first."),
   Command.withHandler((flags) =>
-    Option.isSome(flags.worktree)
+    flags.worktree.length > 0
       ? lookupThreadsByWorktree({
           baseDir: flags.baseDir,
           project: flags.project,
           json: flags.json,
-          worktree: flags.worktree.value,
+          worktreePaths: flags.worktree,
           includeArchived: flags.includeArchived,
         }).pipe(
           Effect.flatMap(({ threads }) =>

@@ -3868,6 +3868,32 @@ it.effect("SQL shells read a subagent family and a worktree's threads", () =>
         threadPlan.join("\n"),
       );
     }
+    const multiWorktree = traceSqlStatements();
+    const onMultipleWorktrees = yield* store
+      .getShellSnapshot({ location: "active", worktreePaths: [worktreePath, "c:/Répo/wt/"] })
+      .pipe(Effect.withTracer(multiWorktree.tracer));
+    assert.sameMembers(
+      onMultipleWorktrees.threads.map((thread) => thread.id),
+      [id("root"), id("child"), id("other-child"), id("aliased-child"), id("windows")],
+    );
+    const multiQueries = multiWorktree.statements.filter((statement) =>
+      statement.includes("AS latest_run_stop_requested"),
+    );
+    assert.lengthOf(multiQueries, 1);
+    for (const multiQuery of multiQueries) {
+      const multiPlan = (yield* sql.unsafe<{ readonly detail: string }>(
+        `EXPLAIN QUERY PLAN ${multiQuery}`,
+        [],
+      )).map((row) => row.detail);
+      assert.isFalse(
+        multiPlan.some((detail) => detail.startsWith("SCAN t ")),
+        multiPlan.join("\n"),
+      );
+    }
+    assert.deepEqual(
+      (yield* store.getShellSnapshot({ location: "active", worktreePaths: [] })).threads,
+      [],
+    );
     yield* sql`UPDATE orchestration_v2_projection_threads
       SET payload_json = json_set(payload_json, '$.group', json_object('id', 'review', 'name', 'Review'))
       WHERE thread_id IN (${id("root")}, ${id("archived-child")})`;

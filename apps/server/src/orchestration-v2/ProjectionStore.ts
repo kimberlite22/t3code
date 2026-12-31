@@ -724,6 +724,7 @@ export interface ShellSnapshotOptions {
    */
   readonly familyOf?: ThreadId;
   readonly worktreePath?: string;
+  readonly worktreePaths?: ReadonlyArray<string>;
   readonly threadIds?: ReadonlyArray<ThreadId>;
   readonly groupId?: string;
 }
@@ -12576,6 +12577,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         activityCandidatesOnly = false,
         familyOf,
         worktreePath,
+        worktreePaths,
         threadIds,
         groupId,
         listedOnly = false,
@@ -12584,8 +12586,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         readonly listedOnly?: boolean;
         readonly awarenessOnly?: boolean;
       } = {},
-    ) =>
-      sql<ShellThreadRow>`
+    ) => {
+      const requestedWorktreePaths =
+        worktreePaths === undefined
+          ? worktreePath === undefined
+            ? undefined
+            : [worktreePath]
+          : worktreePath === undefined
+            ? worktreePaths
+            : [worktreePath, ...worktreePaths];
+      const [singleWorktreePath] = requestedWorktreePaths ?? [];
+      return sql<ShellThreadRow>`
             SELECT
               t.thread_id,
               t.payload_json,
@@ -12786,19 +12797,29 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     WHERE member.thread_id = ${familyOf}
                   )`
             }${
-              worktreePath === undefined
+              requestedWorktreePaths === undefined
                 ? sql``
-                : // Matches orchestration_v2_projection_threads_worktree_path_key_idx, so this never
-                  // scans. SQLite lower() folds only ASCII: Windows paths differing only in the case
-                  // of another letter are not found. readShellSnapshotRows keeps the exact comparison.
-                  sql` AND CASE WHEN json_valid(t.payload_json)
-                    THEN lower(rtrim(replace(trim(json_extract(t.payload_json, '$.worktreePath')), '\\', '/'), '/'))
-                  END = lower(rtrim(replace(trim(${worktreePath}), '\\', '/'), '/'))`
+                : requestedWorktreePaths.length === 0
+                  ? sql` AND 0`
+                  : requestedWorktreePaths.length === 1 && singleWorktreePath !== undefined
+                    ? // Matches orchestration_v2_projection_threads_worktree_path_key_idx, so this never
+                      // scans. SQLite lower() folds only ASCII: Windows paths differing only in the case
+                      // of another letter are not found. readShellSnapshotRows keeps the exact comparison.
+                      sql` AND CASE WHEN json_valid(t.payload_json)
+                        THEN lower(rtrim(replace(trim(json_extract(t.payload_json, '$.worktreePath')), '\\', '/'), '/'))
+                      END = lower(rtrim(replace(trim(${singleWorktreePath}), '\\', '/'), '/'))`
+                    : sql` AND CASE WHEN json_valid(t.payload_json)
+                        THEN lower(rtrim(replace(trim(json_extract(t.payload_json, '$.worktreePath')), '\\', '/'), '/'))
+                      END IN (
+                        SELECT lower(rtrim(replace(trim(value), '\\', '/'), '/'))
+                        FROM json_each(${encodeIdList(requestedWorktreePaths)})
+                      )`
             }${threadIds === undefined ? sql`` : sql` AND t.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))`}${
               groupId === undefined ? sql`` : sql` AND ${indexedField("$.group.id")} = ${groupId}`
             }
             ORDER BY t.updated_at ASC, t.thread_id ASC
           `;
+    };
 
     // A retained fork includes even a deleted source. UNION visits shared ancestors once
     // and stops cycles without loading the source's current work or later history.
@@ -13630,15 +13651,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const readShellSnapshotRows = Effect.fn("ProjectionStore.readShellSnapshotRows")(function* (
       options: ShellSnapshotOptions | undefined,
     ) {
-      const worktreePath = options?.worktreePath;
-      const worktreeKey =
-        worktreePath === undefined ? undefined : normalizeProjectPathForComparison(worktreePath);
-      const targetThreadRows = (yield* selectShellThreadRows(undefined, options)).filter(
-        (row) =>
-          worktreePath === undefined ||
-          (row.worktree_path !== null &&
-            normalizeProjectPathForComparison(row.worktree_path) === worktreeKey),
-      );
+      const requestedWorktreePaths =
+        options?.worktreePaths === undefined
+          ? options?.worktreePath === undefined
+            ? undefined
+            : [options.worktreePath]
+          : options.worktreePath === undefined
+            ? options.worktreePaths
+            : [options.worktreePath, ...options.worktreePaths];
+      const worktreeKeys =
+        requestedWorktreePaths === undefined
+          ? undefined
+          : new Set(requestedWorktreePaths.map(normalizeProjectPathForComparison));
+      const targetThreadRows =
+        worktreeKeys !== undefined && worktreeKeys.size === 0
+          ? []
+          : (yield* selectShellThreadRows(undefined, options)).filter(
+              (row) =>
+                worktreeKeys === undefined ||
+                (row.worktree_path !== null &&
+                  worktreeKeys.has(normalizeProjectPathForComparison(row.worktree_path))),
+            );
       const rows = yield* readShellRows(targetThreadRows);
       const sequenceRows = yield* sql<{ readonly snapshot_sequence: number | null }>`
         SELECT MAX(sequence) AS snapshot_sequence

@@ -824,7 +824,7 @@ export const EnvironmentOrchestrationThreadHistoryQuery = Schema.Struct({
 });
 
 export const EnvironmentOrchestrationWorktreeThreadsQuery = Schema.Struct({
-  worktreePath: TrimmedNonEmptyString,
+  worktreePath: Schema.Union([TrimmedNonEmptyString, Schema.Array(TrimmedNonEmptyString)]),
   includeArchived: Schema.optionalKey(Schema.Literals(["0", "1"])),
 });
 export type EnvironmentOrchestrationWorktreeThreadsQuery =
