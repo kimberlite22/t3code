@@ -60,7 +60,6 @@ import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
 import {
-  assertNotSignOut,
   launchCommandId,
   loadCaller,
   newCommandId,
@@ -384,8 +383,7 @@ const launchesThread = McpToolAccess.startsThreads(
           ? yield* newCommandId()
           : yield* launchCommandId(scope.requestNamespace, input.clientRequestId);
       const attachments = input.attachments ?? [];
-      yield* assertNotSignOut(caller, { text: input.message ?? "", attachments });
-      const asUser = sendsAsUser(caller);
+      const asUser = sendsAsUser(caller, undefined, scope);
       const plainThreadId = ThreadId.make(yield* plainId(commandId));
       const callThreadId = ThreadId.make(commandId);
       if (input.generateTitle === true && !input.message?.trim() && attachments.length === 0)
@@ -699,9 +697,9 @@ const launchesThread = McpToolAccess.startsThreads(
           : {
               initialMessage: {
                 messageId,
-                ...outboundSender(caller),
-                // A linked environment's agent has no thread here; the link names it.
-                ...(caller === undefined && scope.client?.senderThread !== undefined
+                ...outboundSender(caller, undefined, scope),
+                // A linked environment's agent has no thread here; the link names it unless hidden.
+                ...(!asUser && caller === undefined && scope.client?.senderThread !== undefined
                   ? { linkedSender: scope.client.senderThread }
                   : {}),
                 text: input.message ?? "",
@@ -709,8 +707,7 @@ const launchesThread = McpToolAccess.startsThreads(
                 ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
               },
             }),
-        ...outboundAuthor(caller),
-        ...(asUser ? { startedByAgent: true as const } : {}),
+        ...outboundAuthor(caller, undefined, scope),
         ...(linkOrigin === undefined ? {} : { linkOrigin }),
         // Kept only alongside linkOrigin: thread.create drops it otherwise.
         ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),

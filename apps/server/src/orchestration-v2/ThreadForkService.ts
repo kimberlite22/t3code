@@ -109,7 +109,6 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         delegatedFrom: _delegatedFrom,
         workflowRun: _workflowRun,
         swarm: _swarm,
-        startedByAgent: _startedByAgent,
         handoff: _handoff,
         movedSubagentBranches: _movedSubagentBranches,
         // The source's rewind and queued one-off review request stay with the source thread.

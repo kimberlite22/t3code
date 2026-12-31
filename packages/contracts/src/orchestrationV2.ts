@@ -697,11 +697,6 @@ export const OrchestrationV2AppThread = Schema.Struct({
   agentReviewRequestId: Schema.optional(TrimmedNonEmptyString),
   /** What that review was asked for with. */
   agentReviewRequestOnce: Schema.optional(AgentReviewSetup),
-  /**
-   * An agent in a hidden thread started this one, though it reads as the user's own. Project
-   * commands keep an agent's limits. Clients and agents are never shown it.
-   */
-  startedByAgent: Schema.optional(Schema.Literal(true)),
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -3839,8 +3834,6 @@ export const OrchestrationV2Command = Schema.Union([
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
     /** Only the server sets this, for a thread that is a message swarm peer. */
     swarm: Schema.optional(OrchestrationV2SwarmOrigin),
-    /** Only the server sets this; see the thread field. */
-    startedByAgent: Schema.optional(Schema.Literal(true)),
     importedNativeThread: Schema.optional(
       Schema.Struct({
         ref: Schema.Struct({

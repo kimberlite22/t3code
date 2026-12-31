@@ -398,13 +398,16 @@ const make = Effect.gen(function* () {
             : {}),
           message: task,
           clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
-          // The thread there shows it is this thread's subagent, with a way back.
-          delegatedFrom: {
-            environmentId: hereId,
-            threadId: parent.thread.id,
-            // Agents there read this, so a thread hidden from agents goes unnamed.
-            title: parentHidden ? "Another thread" : parent.thread.title,
-          },
+          // Visible parents link the remote child back to themselves; hidden parents leave no trace.
+          ...(parentHidden
+            ? {}
+            : {
+                delegatedFrom: {
+                  environmentId: hereId,
+                  threadId: parent.thread.id,
+                  title: parent.thread.title,
+                },
+              }),
         })
         .pipe(
           Effect.catchIf(

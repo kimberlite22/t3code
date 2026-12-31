@@ -2693,3 +2693,38 @@ it.effect("refuses delegate_task branch on linked environments with a clear reas
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
+
+it.effect(
+  "a hidden parent delegates remotely without leaking delegatedFrom and still wakes on completion",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, b, offers, a } = yield* setupDelegation();
+        yield* a.orchestrator.dispatch({
+          type: "thread.agent-visibility.set",
+          commandId: CommandId.make("command:hide:laptop-parent"),
+          threadId: parentThreadId,
+          hidden: true,
+        });
+        yield* Ref.set(b.sourceHiddenHeaders, []);
+
+        const delegated = yield* delegateToBox(a);
+        expect(yield* Ref.get(thread.delegatedFrom)).toBeNull();
+        expect(yield* Ref.get(b.sourceHiddenHeaders)).toContain("1");
+        expect(delegated.link).toBe(
+          `[Delegated task](t3-thread://v2/${box.environmentId}/${delegated.remoteChild.threadId})`,
+        );
+
+        yield* Ref.set(thread.reply, "Done quietly.");
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        const task = yield* taskResult(a, delegated.taskId);
+        expect(task).toMatchObject({ status: "completed", result: "Done quietly." });
+        const offered = yield* SubscriptionRef.changes(offers).pipe(
+          Stream.filter((seen) => seen.some((offer) => offer.threadId === parentThreadId)),
+          Stream.runHead,
+        );
+        expect(Option.isSome(offered)).toBe(true);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);

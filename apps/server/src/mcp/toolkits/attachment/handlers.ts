@@ -17,7 +17,6 @@ import {
   threadManagementFailure,
 } from "../../OrchestratorMcpService.ts";
 import {
-  assertNotSignOut,
   assertSendableThread,
   assertWorktreeReadyForSend,
   dispatchFailure,
@@ -141,11 +140,10 @@ export const layer = McpToolAccess.toLayer(
               input.attachments,
               projection.messages.flatMap((message) => message.attachments),
             );
-            yield* assertNotSignOut(caller, { text: input.message ?? "", attachments });
             const ids = yield* attachmentSendIds(scope, projection.thread.id, input);
             const { commandId } = ids;
             yield* assertWorktreeReadyForSend(threads, projection.thread, commandId);
-            const messageId = sendsAsUser(caller, projection.thread.id)
+            const messageId = sendsAsUser(caller, projection.thread.id, scope)
               ? MessageId.make(yield* plainId(ids.messageId))
               : ids.messageId;
             const result = yield* sendToThread({
@@ -154,11 +152,11 @@ export const layer = McpToolAccess.toLayer(
               threadId: projection.thread.id,
               commandId,
               messageId,
-              ...outboundSender(caller, projection.thread.id),
+              ...outboundSender(caller, projection.thread.id, scope),
               text: input.message ?? "",
               attachments,
               mode: "auto",
-              ...outboundAuthor(caller, projection.thread.id),
+              ...outboundAuthor(caller, projection.thread.id, scope),
             }).pipe(
               Effect.mapError((error) => {
                 switch (error._tag) {

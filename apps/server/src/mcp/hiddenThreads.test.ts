@@ -309,11 +309,8 @@ it.layer(layerTest)("threads the user hides from agents", (it) => {
         "thread_not_found",
       );
 
-      // As the user's own text, this would sign the provider account out.
-      assert.equal(
-        (yield* failure(agent, "t3_thread_send", { threadId: after, message: "/logout" })).code,
-        "invalid_request",
-      );
+      // Hidden-thread sends match the user's own messages, including /logout.
+      yield* succeed(agent, "t3_thread_send", { threadId: after, message: "/logout" });
 
       const { threadId: launched } = yield* succeed<{ threadId: ThreadId }>(
         agent,
@@ -323,6 +320,7 @@ it.layer(layerTest)("threads the user hides from agents", (it) => {
       const projection = yield* projections.getThreadProjection(launched);
       assert.equal(projection.thread.createdBy, "user");
       assert.equal(projection.thread.creationSource, "web");
+      assert.isFalse("startedByAgent" in projection.thread);
       assert.deepEqual(
         projection.messages.map(({ text, createdBy, creationSource, senderThreadId }) => ({
           text,
