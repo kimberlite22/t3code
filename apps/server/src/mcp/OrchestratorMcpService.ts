@@ -2487,22 +2487,24 @@ const make = Effect.gen(function* () {
       ? [...runsNeedingText, ...reportRuns, taskResultRun]
       : [...runsNeedingText, ...reportRuns];
     const resultRunIds = [...new Set(resultRuns.map((run) => run.id))];
-    const resultRecords = yield* Effect.gen(function* () {
-      const emptyMessages: OrchestrationV2ThreadProjection["messages"] = [];
-      const emptyTurnItems: ReadonlyArray<OrchestrationV2TurnItem> = [];
-      if (resultRunIds.length === 0) {
-        return { messages: emptyMessages, turnItems: emptyTurnItems };
-      }
-      if (runsNeedingText.length > 0) {
-        return yield* threadManagement
-          .getThreadRecords(task.childThreadId, ["messages", "turnItems"], {
-            messageRoles: ["assistant"],
-            messageRunIds: resultRunIds,
-            turnItemRunIds: resultRunIds,
-            turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
-          })
-          .pipe(Effect.mapError(threadManagementFailure));
-      }
+    const emptyMessages: OrchestrationV2ThreadProjection["messages"] = [];
+    const emptyTurnItems: ReadonlyArray<OrchestrationV2TurnItem> = [];
+    let resultRecords: {
+      readonly messages: OrchestrationV2ThreadProjection["messages"];
+      readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
+    };
+    if (resultRunIds.length === 0) {
+      resultRecords = { messages: emptyMessages, turnItems: emptyTurnItems };
+    } else if (runsNeedingText.length > 0) {
+      resultRecords = yield* threadManagement
+        .getThreadRecords(task.childThreadId, ["messages", "turnItems"], {
+          messageRoles: ["assistant"],
+          messageRunIds: resultRunIds,
+          turnItemRunIds: resultRunIds,
+          turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
+        })
+        .pipe(Effect.mapError(threadManagementFailure));
+    } else {
       const messageRecords = yield* threadManagement
         .getThreadRecords(task.childThreadId, ["messages"], {
           messageRoles: ["assistant"],
@@ -2522,16 +2524,20 @@ const make = Effect.gen(function* () {
         (nonEmptyAssistantCount > 1 ||
           (taskResultRun?.status === "failed" && nonEmptyAssistantCount > 0));
       if (!needsEarlierTurnItems) {
-        return { messages: messageRecords.messages, turnItems: emptyTurnItems };
+        resultRecords = { messages: messageRecords.messages, turnItems: emptyTurnItems };
+      } else {
+        const turnItemRecords = yield* threadManagement
+          .getThreadRecords(task.childThreadId, ["turnItems"], {
+            turnItemRunIds: resultRunIds,
+            turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
+          })
+          .pipe(Effect.mapError(threadManagementFailure));
+        resultRecords = {
+          messages: messageRecords.messages,
+          turnItems: turnItemRecords.turnItems,
+        };
       }
-      const turnItemRecords = yield* threadManagement
-        .getThreadRecords(task.childThreadId, ["turnItems"], {
-          turnItemRunIds: resultRunIds,
-          turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
-        })
-        .pipe(Effect.mapError(threadManagementFailure));
-      return { messages: messageRecords.messages, turnItems: turnItemRecords.turnItems };
-    });
+    }
     const resultProjection = {
       providerTurns: childControls.providerTurns,
       messages: [...childControls.messages, ...resultRecords.messages],
