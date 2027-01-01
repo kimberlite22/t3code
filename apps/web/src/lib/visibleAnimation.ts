@@ -11,15 +11,7 @@ let reducedMotion: MediaQueryList | null = null;
 // Chromium still ticks a running steps() animation at display refresh. Sample the
 // paused keyframes on a shared clock, including the long holds between opacity ramps.
 const STEPPED_ANIMATION_NAMES = new Set(["live-tool-shine", "skeleton"]);
-const samples = new Map<
-  Element,
-  Array<{
-    animation: Animation;
-    duration: number;
-    boundaries: number[];
-    next: number;
-  }>
->();
+const samples = new Map<Element, ReturnType<typeof buildSamples>>();
 const dirty = new Set<Element>();
 let moveObserver: MutationObserver | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -40,10 +32,18 @@ function buildSamples(found: Animation[]) {
     const duration = Number(effect.getTiming().duration);
     if (!(duration > 0)) return [];
     const frames = effect.getKeyframes();
+    const holds: Array<{ start: number; end: number }> = [];
+    const skeleton = "animationName" in animation && animation.animationName === "skeleton";
     const boundaries: number[] = [];
     for (const [index, frame] of frames.entries()) {
       const following = frames[index + 1];
       if (!following) break;
+      if (skeleton && frame["opacity"] !== undefined && frame["opacity"] === following["opacity"]) {
+        holds.push({
+          start: frame.computedOffset * duration,
+          end: following.computedOffset * duration,
+        });
+      }
       const steps = Number(/^steps\((\d+)/.exec(frame.easing)?.[1] ?? 1);
       for (let step = 1; step <= steps; step++) {
         const offset =
@@ -51,7 +51,7 @@ function buildSamples(found: Animation[]) {
         boundaries.push(offset * duration);
       }
     }
-    return [{ animation, duration, boundaries, next: 0 }];
+    return [{ animation, duration, boundaries, next: 0, holds, heldUntil: 0 }];
   });
 }
 
@@ -107,7 +107,12 @@ function advanceSteps() {
     for (const sample of active) {
       if (sample.next <= now) {
         const phase = now % sample.duration;
-        sample.animation.currentTime = phase;
+        // Seeking during a hold can trigger a style recalculation. Keep every wake for late timers.
+        if (now >= sample.heldUntil) {
+          sample.animation.currentTime = phase;
+          const hold = sample.holds.find((h) => phase >= h.start && phase < h.end);
+          if (hold) sample.heldUntil = now + (hold.end - phase);
+        }
         const end = sample.boundaries.find((time) => time > phase) ?? sample.duration;
         sample.next = now + (end - phase);
       }
