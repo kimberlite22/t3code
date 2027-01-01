@@ -561,10 +561,13 @@ it.effect(
         creationSource: "web",
       });
       const parentRun = (yield* threads.getThreadRecords(parentId, ["runs"])).runs[0]!;
-      const delegate = (target: ProjectId) =>
+      const delegate = (
+        target: ProjectId,
+        commandId = CommandId.make(`delegate-project:${target}`),
+      ) =>
         threads.dispatch({
           type: "delegated_task.request",
-          commandId: CommandId.make(`delegate-project:${target}`),
+          commandId,
           parentThreadId: parentId,
           parentRunId: parentRun.id,
           parentNodeId: parentRun.rootNodeId!,
@@ -595,7 +598,10 @@ it.effect(
           createdAt: DateTime.formatIso(yield* DateTime.now),
         }),
       );
-      yield* delegate(otherProjectId);
+      expect(yield* Effect.flip(delegate(otherProjectId))).toBeInstanceOf(
+        Orchestrator.OrchestratorCommandPreviouslyRejectedError,
+      );
+      yield* delegate(otherProjectId, CommandId.make("delegate-project:registered"));
       const { subagents } = yield* threads.getThreadRecords(parentId, ["subagents"]);
       expect(subagents).toHaveLength(1);
       const child = (yield* threads.getThreadRecords(subagents[0]!.childThreadId!, [])).thread;
