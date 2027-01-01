@@ -416,6 +416,8 @@ export function createAssetEnvironmentAtoms<R, E>(
 export function createProjectFaviconUrlAtomFamily<R, E>(input: {
   readonly runtime: Atom.AtomRuntime<ProjectFaviconUrls.ProjectFaviconUrls | R, E>;
   readonly imageCache?: ProjectFaviconCache;
+  /** Runs before an icon's first URL is minted. A cached image shows meanwhile. */
+  readonly beforeMint?: Effect.Effect<void>;
   readonly projectClones?: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<ReadonlyArray<ProjectCloneSnapshot>>;
@@ -431,7 +433,10 @@ export function createProjectFaviconUrlAtomFamily<R, E>(input: {
     const target = { environmentId, cwd, faviconPath: path };
     const urlResult = runtime.atom(
       Stream.unwrap(
-        Effect.map(ProjectFaviconUrls.ProjectFaviconUrls, (urls) => urls.changes(target)),
+        (input.beforeMint ?? Effect.void).pipe(
+          Effect.andThen(ProjectFaviconUrls.ProjectFaviconUrls),
+          Effect.map((urls) => urls.changes(target)),
+        ),
       ),
       { initialValue: null },
     );
