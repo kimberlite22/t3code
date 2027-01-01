@@ -75,11 +75,22 @@ export const checkUnexpectedIgnoredFiles = Effect.fn("WorktreeRemoval.checkUnexp
       timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS,
       ...(input.env === undefined ? {} : { env: input.env }),
     });
-    const files = ignored.stdout
-      .split("\0")
-      .filter((entry) => entry.startsWith("!! "))
-      .map((entry) => entry.slice(3))
-      .filter((entryPath) => entryPath !== "" && !isKnownBuildOutput(entryPath));
+    const records = ignored.stdout.split("\0");
+    // Only NUL-terminated paths are complete when Git output was cut off.
+    if (ignored.stdoutTruncated) records.pop();
+    const files: string[] = [];
+    let sourcePath = false;
+    for (const record of records) {
+      // With -z a rename or copy's second record is a bare path, even if it starts with "!! ".
+      if (sourcePath) {
+        sourcePath = false;
+        continue;
+      }
+      sourcePath = /^[RC]|^.[RC]/.test(record);
+      if (!record.startsWith("!! ")) continue;
+      const file = record.slice(3);
+      if (file && !isKnownBuildOutput(file)) files.push(file);
+    }
     if (files.length === 0 || ignored.stdoutTruncated)
       return { truncated: ignored.stdoutTruncated, files };
 

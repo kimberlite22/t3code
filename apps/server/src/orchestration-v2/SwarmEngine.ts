@@ -51,6 +51,11 @@ export interface SwarmWorktreeCheck extends SwarmStranded {
   readonly ignoredFiles?: ReadonlyArray<string>;
   readonly ignoredTruncated?: boolean;
 }
+function ignoredFileDetails(check: SwarmWorktreeCheck) {
+  const paths = check.ignoredFiles?.join(", ");
+  if (!check.ignoredTruncated) return paths;
+  return paths ? `${paths} (list incomplete)` : "list incomplete";
+}
 const stripWorktreeCheck = ({
   ignoredFiles: _ignoredFiles,
   ignoredTruncated: _ignoredTruncated,
@@ -1083,11 +1088,8 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
         if (check._tag === "Failure") {
           note = retained(`inspect failed: ${check.failure.message}`);
         } else if (check.success.working || check.success.dirty || check.success.unmerged) {
-          const dirtyReason = check.success.ignoredTruncated
-            ? "dirty (ignored files could not all be listed)"
-            : check.success.ignoredFiles && check.success.ignoredFiles.length > 0
-              ? `dirty (ignored files: ${check.success.ignoredFiles.join(", ")})`
-              : "dirty";
+          const ignored = ignoredFileDetails(check.success);
+          const dirtyReason = ignored ? `dirty (ignored files: ${ignored})` : "dirty";
           const reasons = [
             ...(check.success.working ? ["working"] : []),
             ...(check.success.dirty ? [dirtyReason] : []),
@@ -1140,13 +1142,10 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
       if (check.dirty || check.unmerged || check.working) stranded.push(check);
     }
     if (stranded.length && !force) {
-      const ignoredDetails = stranded.flatMap((entry) =>
-        entry.ignoredTruncated
-          ? [`${entry.name} (ignored files could not all be listed)`]
-          : entry.ignoredFiles && entry.ignoredFiles.length > 0
-            ? [`${entry.name} (${entry.ignoredFiles.join(", ")})`]
-            : [],
-      );
+      const ignoredDetails = stranded.flatMap((entry) => {
+        const ignored = ignoredFileDetails(entry);
+        return ignored ? [`${entry.name} (${ignored})`] : [];
+      });
       return {
         stranded: stranded.map(stripWorktreeCheck),
         notice:
