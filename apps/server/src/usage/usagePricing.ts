@@ -422,17 +422,12 @@ function promptTokens(totals: UsageTokenTotals): number {
 }
 
 // A tier without the requested speed keeps the base tier's rate for that speed.
-function ratesAt(
-  rate: ModelRate,
-  speed: UsageSpeed,
-  totals: UsageTokenTotals,
-  modelCalls?: number,
-): TokenRates {
+function ratesAt(rate: ModelRate, speed: UsageSpeed, record: PricedRecord): TokenRates {
   let tier: SpeedRates | undefined;
   const tiers = rate.contextTiers;
-  if (tiers.length > 0) {
+  if (!record.requestSizeUnknown && tiers.length > 0) {
     // Tiers apply per request; a multi-call turn sums its calls, so compare the average.
-    const prompt = promptTokens(totals) / Math.max(1, modelCalls ?? 1);
+    const prompt = promptTokens(record.totals) / Math.max(1, record.modelCalls ?? 1);
     for (let i = 0; i < tiers.length; i += 1) {
       const candidate = tiers[i]!;
       if (prompt > candidate.thresholdTokens) {
@@ -515,6 +510,7 @@ export type PricedRecord = Pick<
   | "cacheCreation1hTokens"
   | "speed"
   | "modelCalls"
+  | "requestSizeUnknown"
   | "reportedCostUsd"
 >;
 
@@ -622,7 +618,7 @@ export function accumulateUsagePricing(
     return false;
   }
 
-  const effectiveRates = ratesAt(rate, record.speed, totals, record.modelCalls);
+  const effectiveRates = ratesAt(rate, record.speed, record);
   const hasCacheSavings = effectiveRates.cacheReadCostPerToken !== null;
   if (hasCacheSavings) {
     bucket.cacheSavingsUsd +=
@@ -651,7 +647,7 @@ export function accumulateUsagePricing(
 
   let premiumUsd = 0;
   if (record.speed !== "standard") {
-    const stdRates = ratesAt(rate, "standard", totals, record.modelCalls);
+    const stdRates = ratesAt(rate, "standard", record);
     const stdCacheReadPrice = stdRates.cacheReadCostPerToken ?? stdRates.inputCostPerToken;
     const stdCostUsd =
       totals.uncachedInputTokens * stdRates.inputCostPerToken +
