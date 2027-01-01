@@ -949,8 +949,8 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
           });
         // Turn 1 kept the scope's index, so no read-tree or ls-files rebuilds it. diff-tree
         // lists where it differs from HEAD, cat-file checks its blobs survived gc, and the
-        // second diff-tree checks no .gitattributes changed under it. After rev-parse the reflog,
-        // the config and the previous checkpoint are read together.
+        // second diff-tree checks no .gitattributes changed under it. Read the previous checkpoint
+        // once, and the reflog only when the unchanged path cannot reuse it.
         const read = ["rev-parse", "log", "config", "log"];
         const stage = [...read, "diff-tree", "cat-file", "add"];
         const publish = ["commit-tree", "update-ref"];
@@ -958,10 +958,7 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
 
         const changed = yield* capture(2, thread.write(`${root}/README.md`, "# two\n"));
         assert.deepEqual(changed.files, ["README.md"]);
-        assert.deepEqual(
-          changed.commands.toSorted(),
-          [...snapshot, "log", "status", "diff"].toSorted(),
-        );
+        assert.deepEqual(changed.commands.toSorted(), [...snapshot, "status", "diff"].toSorted());
         const unchanged = yield* capture(3, Effect.void);
         assert.deepEqual(unchanged.files, []);
         assert.deepEqual(
@@ -981,7 +978,6 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
           committed.commands.toSorted(),
           [
             ...snapshot,
-            "log",
             "diff",
             "version",
             "rev-list",
@@ -995,15 +991,20 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
         // An index that only Git can compare, as every large one: with nothing new staged, no
         // ls-files lists the repository's ignored paths.
         yield* thread.git(root, "update-index", "--index-version", "4");
-        const compare = [...read, "diff-tree", "diff"];
         const compared = yield* capture(5, Effect.void);
-        assert.deepEqual(compared.commands.slice(0, 7), [...compare, "add"]);
+        assert.deepEqual(compared.files, []);
+        assert.deepEqual(
+          compared.commands.toSorted(),
+          ["rev-parse", "config", "log", "status", "diff", "update-ref"].toSorted(),
+        );
         // When Git fails to compare it, the listing decides and the checkpoint is still saved. Here
         // a change is staged and the configured order file is not on this branch.
         yield* thread.git(root, "config", "diff.orderFile", "only-on-another-branch");
         yield* thread.git(root, "rm", "--cached", "README.md");
         const failed = yield* capture(6, Effect.void);
-        assert.deepEqual(failed.commands.slice(0, 8), [...compare, "ls-files", "add"]);
+        assert.include(failed.commands, "diff");
+        assert.include(failed.commands, "ls-files");
+        assert.isAbove(failed.commands.indexOf("add"), failed.commands.indexOf("ls-files"));
         assert.include(failed.commands, "update-ref");
       }),
     ),

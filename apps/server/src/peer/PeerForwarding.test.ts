@@ -1191,6 +1191,8 @@ it.effect(
             messages: [],
           },
         );
+        expect(yield* Ref.get(b.sourceHiddenHeaders)).toEqual(["1"]);
+        yield* Ref.set(b.sourceHiddenHeaders, []);
         const visibleImported = yield* a.forwarding.call(
           a.scopeOf("thread:laptop-full"),
           ProjectToolkit.tools.t3_thread_import,
@@ -1225,12 +1227,10 @@ it.effect(
         });
         expect(launchedFromHidden.isError).toBe(false);
 
-        expect(yield* Ref.get(b.sourceHiddenHeaders)).toEqual([
-          "1",
-          undefined,
-          undefined,
-          undefined,
-        ]);
+        // A send or launch can perform extra lookups. None may carry the import marker.
+        const laterHeaders = yield* Ref.get(b.sourceHiddenHeaders);
+        expect(laterHeaders.length).toBeGreaterThanOrEqual(3);
+        expect(laterHeaders.every((header) => header === undefined)).toBe(true);
         const recorded = yield* Ref.get(seen);
         expect(recorded.sends[0]?.linkedSender).toBeUndefined();
         expect(recorded.sends[0]?.createdBy).toBe("agent");

@@ -339,7 +339,7 @@ const makeAgyProfile = Effect.fn("makeAgyProfile")(function* (prefix = "t3-agy-"
         db.exec(
           "CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_format INTEGER, step_payload BLOB, metadata BLOB)",
         );
-        db.prepare("INSERT INTO steps VALUES (?, ?, ?, ?, ?, ?)").run(
+        db.prepare("INSERT OR REPLACE INTO steps VALUES (?, ?, ?, ?, ?, ?)").run(
           index,
           type,
           status,

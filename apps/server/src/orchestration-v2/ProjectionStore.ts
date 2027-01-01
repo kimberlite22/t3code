@@ -8179,17 +8179,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ))
               )
             )
-            -- A subagent of a settled, archived or deleted parent is abandoned work.
-            AND NOT EXISTS (
-              SELECT 1 FROM orchestration_v2_projection_threads parent
-              WHERE json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
-                AND parent.thread_id = json_extract(t.payload_json, '$.lineage.parentThreadId')
-                AND (
-                  json_extract(parent.payload_json, '$.settledOverride') = 'settled'
-                  OR json_extract(parent.payload_json, '$.archivedAt') IS NOT NULL
-                  OR parent.deleted_at IS NOT NULL
-                )
-            )
             AND NOT EXISTS (
               SELECT 1 FROM orchestration_v2_projection_runtime_requests request
               WHERE request.thread_id = t.thread_id AND request.status = 'pending'

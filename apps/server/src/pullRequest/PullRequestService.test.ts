@@ -1534,6 +1534,7 @@ it.effect("stops new reads only for shared rate limits and leaves manual actions
   Effect.gen(function* () {
     let listCalls = 0;
     let actionCalls = 0;
+    let verificationCalls = 0;
     const headSha = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567";
     const service = yield* makeService({
       projects: [
@@ -1549,6 +1550,17 @@ it.effect("stops new reads only for shared rate limits and leaves manual actions
               verdicts: [],
               requestReviewers: true,
               headSha,
+            }),
+          getChangeRequest: () =>
+            Effect.gen(function* () {
+              assert.isTrue(yield* SourceControlRateLimit.Interactive);
+              verificationCalls += 1;
+              return yield* new PullRequestProviderError({
+                provider: SourceControlProviderKind.make("github"),
+                operation: "getChangeRequest",
+                reason: "rate-limited",
+                detail: "The host refused the verification read.",
+              });
             }),
           listChangeRequests: () =>
             Effect.sync(() => {
@@ -1583,7 +1595,8 @@ it.effect("stops new reads only for shared rate limits and leaves manual actions
       service.runAction({ ...reference, action: "merge", expectedHeadSha: headSha }),
     );
 
-    assert.include(pinned.message, "paused due to a rate limit");
+    assert.strictEqual(verificationCalls, 1);
+    assert.include(pinned.message, "The host refused the verification read.");
     assert.lengthOf(scoped.errors, 1);
     assert.strictEqual(listCalls, 2);
     assert.strictEqual(actionCalls, 1);
