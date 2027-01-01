@@ -1811,6 +1811,7 @@ describe("VcsStatusBroadcaster", () => {
         state.currentLocalStatus = baseLocalStatus;
         state.currentRemoteStatus = { ...remoteStatusWithPr, aheadCount: 1 };
         yield* Queue.offer(events, { _tag: "Update", path: "index" });
+        yield* TestClock.adjust(Duration.seconds(1));
         const committed = yield* waitFor((status) => status.aheadCount === 1);
         assert.isFalse(committed.hasWorkingTreeChanges);
         assert.deepStrictEqual(committed.pr, remoteStatusWithPr.pr);

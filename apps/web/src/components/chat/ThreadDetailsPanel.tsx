@@ -236,7 +236,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           environment: visible.environment,
           workspace: visible.workspace,
           openIn: visible.openIn && props.showOpenInPicker,
-          scripts: visible.scripts && props.activeProjectScripts !== undefined,
+          scripts: visible.scripts && !!props.activeProjectScripts?.length,
           branch: offersGit && folderIsRepo && visible.branch,
           // Without a branch selector, linked pull requests and issues still need somewhere to show.
           pullRequests: !(offersGit && folderIsRepo) && visible.branch,

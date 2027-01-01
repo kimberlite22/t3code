@@ -211,7 +211,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
       if (input.deferInline) return NOTHING_INLINE;
       return yield* new ContextHandoffBudgetError();
     }
-    const omittedItemIds = new Set(selected.omittedItemIds);
+    const selectedItemIds = new Set(selected.messages.map((message) => message.itemId));
     const persist = (status: "pending" | "injected" | "inline") =>
       Effect.forEach(
         pending,
@@ -225,9 +225,16 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
                     nativeThreadId,
                     status,
                     ...(input.runId === undefined ? {} : { runId: input.runId }),
-                    omittedItemIds: (handoff.history?.messages ?? [])
-                      .filter((message) => omittedItemIds.has(message.itemId))
-                      .map((message) => message.itemId),
+                    omittedItemIds: [
+                      ...(handoff.history?.omittedItemIds ?? []),
+                      ...(handoff.history?.messages ?? [])
+                        .filter(
+                          (message) =>
+                            !selectedItemIds.has(message.itemId) &&
+                            !input.alreadyDeliveredItemIds.has(message.itemId),
+                        )
+                        .map((message) => message.itemId),
+                    ],
                     itemIds: selected.messages
                       .filter((message) =>
                         handoff.history?.messages.some(

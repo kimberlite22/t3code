@@ -721,25 +721,32 @@ export function FoldedMessageHeader(props: {
       data-scroll-anchor-ignore
       onClick={props.onToggle}
       className={cn(
-        "flex w-full min-w-0 items-center gap-1.5 text-left text-sm focus-visible:outline-2 focus-visible:outline-ring",
+        "flex min-w-0 items-center gap-1.5 text-left text-sm focus-visible:outline-2 focus-visible:outline-ring",
+        props.onOpenLabel ? "flex-1 before:absolute before:inset-0" : "w-full",
         props.inline
           ? "py-1 text-secondary-label hover:text-foreground @max-[32rem]:grid @max-[32rem]:grid-cols-[auto_minmax(0,1fr)_auto] @max-[32rem]:gap-y-0.5"
-          : "rounded-2xl px-3 py-2",
+          : props.onOpenLabel
+            ? "rounded-2xl pr-3 py-2"
+            : "rounded-2xl px-3 py-2",
       )}
     >
-      <Icon className="size-4 shrink-0 stroke-2 text-muted-foreground" />
-      <span
-        className={cn(
-          "shrink-0",
-          props.inline
-            ? "font-medium text-foreground @max-[32rem]:max-w-full"
-            : "text-muted-foreground",
-          props.fitLabel !== true && "max-w-1/2 truncate",
-        )}
-        dir={props.fitLabel === true ? undefined : textDirection(props.label)}
-      >
-        {props.label}
-      </span>
+      {props.onOpenLabel ? null : (
+        <>
+          <Icon className="size-4 shrink-0 stroke-2 text-muted-foreground" />
+          <span
+            className={cn(
+              "shrink-0",
+              props.inline
+                ? "font-medium text-foreground @max-[32rem]:max-w-full"
+                : "text-muted-foreground",
+              props.fitLabel !== true && "max-w-1/2 truncate",
+            )}
+            dir={props.fitLabel === true ? undefined : textDirection(props.label)}
+          >
+            {props.label}
+          </span>
+        </>
+      )}
       {/* Mentioned macOS paths can be NFD; compose them like the chips in the body. */}
       <span
         className={cn(
@@ -839,11 +846,6 @@ function UserTimelineRow({
     sender?.title?.trim();
   const senderLabel =
     wake?.label || senderTitle || gt({ context: "sender of a message from another agent" })`Agent`;
-  // Only an environment this client is connected to can open the sender's thread there.
-  const linkedSenderEnvironmentId = row.message.linkedSender?.environmentId ?? null;
-  const hasLinkedSenderEnvironment = useEnvironmentLabel(linkedSenderEnvironmentId) !== null;
-  const canOpenSender =
-    senderRef !== null && (linkedSenderEnvironmentId === null || hasLinkedSenderEnvironment);
   const resolvedContext = resolveUserMessageContext({ ...row.message, text: userMessage.text });
   const body = splitUserMessageFileQuotes(resolvedContext.text, resolvedContext.records);
   const annotationImages = new Map(
@@ -1349,7 +1351,7 @@ function UserTimelineRow({
             expanded={expanded}
             onToggle={() => setExpanded((value) => !value)}
             onOpenLabel={
-              canOpenSender && canOpenThreads
+              senderRef !== null && canOpenThreads
                 ? () => ctx.onOpenThread(senderRef.threadId, senderRef.environmentId)
                 : undefined
             }

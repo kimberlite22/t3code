@@ -370,7 +370,7 @@ interface ClearedLayoutCommand {
 }
 
 // Git stores branches as files, so a name also collides with one it nests under or contains.
-export const collides = (existing: string, candidate: string) =>
+const collides = (existing: string, candidate: string) =>
   existing === candidate ||
   existing.startsWith(`${candidate}/`) ||
   candidate.startsWith(`${existing}/`);

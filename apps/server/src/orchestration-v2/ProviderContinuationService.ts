@@ -301,11 +301,17 @@ export const layer = Layer.effectDiscard(
           }
           return yield* clearWake(request);
         }
-        // Unpersisted message_text wakes (such as Codex background commands or native subagents)
-        // are not held in a volatile sleep fiber because a server restart would drop them;
-        // delegated completions are persisted in SQLite and buffered wakes live only in the live adapter.
+        // A linked result goes straight to the orchestrator's durable queue. It knows whether
+        // recovery is armed and releases held results on a resume or the user's next message.
+        // Buffer notifications and detached completions here only when that queue cannot hold them.
+        const completionRun =
+          request.delegatedCompletion === undefined
+            ? undefined
+            : projection.runs.find((run) => run.id === request.delegatedCompletion?.parentRunId);
         const canDeferForUsageLimit =
-          request.delegatedCompletion !== undefined || request.delivery !== "message_text";
+          request.delegatedCompletion === undefined
+            ? request.delivery !== "message_text"
+            : completionRun?.providerThreadId !== request.providerThreadId;
         if (canDeferForUsageLimit) {
           const initialShell = yield* threads.getThreadShell(request.threadId);
           if (

@@ -1284,9 +1284,10 @@ export const layer: Layer.Layer<
       nativeFork: Effect.Success<ReturnType<typeof makeNativeFork>>,
     ) {
       const { runId, threadId } = input;
+      let projection!: Effect.Success<ReturnType<typeof projectionStore.getTurnStartContext>>;
       const prepared = yield* withCheckoutLease(
         Effect.gen(function* () {
-          const projection = yield* projectionStore.getTurnStartContext(input.threadId, runId);
+          projection = yield* projectionStore.getTurnStartContext(input.threadId, runId);
           const run = projection.runs.find((candidate) => candidate.id === runId);
           if (run === undefined) {
             return yield* new ProviderTurnStartError({
@@ -2012,7 +2013,7 @@ export const layer: Layer.Layer<
                 });
 
           return {
-            projection,
+            ready: true as const,
             run,
             rootNode,
             attempt,
@@ -2048,13 +2049,8 @@ export const layer: Layer.Layer<
           };
         }),
       );
-      if (
-        typeof prepared !== "object" ||
-        !("projection" in prepared) ||
-        prepared.projection === undefined
-      )
+      if (typeof prepared !== "object" || !("ready" in prepared) || prepared.ready !== true)
         return prepared;
-      let { projection } = prepared;
       const {
         run,
         rootNode,

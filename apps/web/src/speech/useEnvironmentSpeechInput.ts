@@ -439,6 +439,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     // Once this editor shows another draft, its environment and cleanup must not see this one.
     const startContext = readContext();
     const persistent = latestRef.current.input.persistentDraft ?? null;
+    const audioTarget = latestRef.current.input.audioTarget;
     // Belongs to the editor, not its selection, so it holds after the caret moves or the draft goes off screen.
     const appendBoundary = latestRef.current.input.appendBoundary;
     // While this editor shows the owner, the live editor is the draft; otherwise the stored one.
@@ -448,18 +449,18 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       forceDictation: latestRef.current.input.forceDictation === true,
       attachRecording: rawAudio
         ? async (samples, addition, signal) => {
-            const current = latestRef.current.input;
-            const wav = await encodeVoiceRecording(
+            const recording = await encodeVoiceRecording(
               samples,
               getClientSettings().voiceRawAudioCompression,
-              current.audioTarget,
+              audioTarget,
             );
             signal.throwIfAborted();
+            const current = latestRef.current.input;
             if (live()) {
               if (!current.disabled && current.attachAudio)
-                return current.attachAudio(wav, addition);
+                return current.attachAudio(recording, addition);
             } else if (persistent?.attachStoredAudio && persistent.readStoredText() !== null) {
-              return persistent.attachStoredAudio(wav, addition);
+              return persistent.attachStoredAudio(recording, addition);
             }
             throw new VoiceTranscriptionError({
               code: "unavailable",

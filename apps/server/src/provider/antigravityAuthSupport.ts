@@ -727,6 +727,12 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
       )
       .pipe(
         Effect.mapError((cause) => {
+          if (cause.reason._tag === "NotFound" || cause.message.includes("ENOENT")) {
+            return authSupportError(
+              `Antigravity browser suppression could not be verified because ${helperExecutable} was not found.`,
+              cause,
+            );
+          }
           if (!isHelperResourceFailure(cause.cause)) return cause;
           return authSupportError(
             ANTIGRAVITY_HELPER_RESOURCE_MESSAGE,

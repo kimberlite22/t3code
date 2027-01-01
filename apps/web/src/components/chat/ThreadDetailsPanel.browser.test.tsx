@@ -428,6 +428,7 @@ function Panel({
       startFromOrigin={false}
       onStartFromOriginChange={noop}
       onComposerFocusRequest={noop}
+      onOpenChanges={fixture.openChanges}
       onRunProjectScript={noop}
       onAddProjectScript={scriptResult}
       onUpdateProjectScript={scriptResult}

@@ -686,25 +686,3 @@ export function accumulateUsagePricing(
   }
   return hasCacheSavings;
 }
-
-/** Reasoning tokens are already included in outputTokens; do not charge twice. */
-export function priceUsage(
-  table: RateTable,
-  record: PricedRecord,
-  overrides?: RateTable,
-): Omit<PricedUsageWithSavings, "cacheSavingsUsd"> {
-  const { cacheSavingsUsd: _savings, ...priced } = priceUsageWithCacheSavings(
-    table,
-    record,
-    overrides,
-  );
-  return priced;
-}
-
-export function cacheSavingsUsd(
-  table: RateTable,
-  record: PricedRecord,
-  overrides?: RateTable,
-): number {
-  return priceUsageWithCacheSavings(table, record, overrides).cacheSavingsUsd ?? 0;
-}

@@ -825,59 +825,53 @@ it.each(["off screen", "remounted during the read"])(
   "attaches a raw recording to its original draft (%s)",
   async (where) => {
     setup({ destination: "env-a" });
-    const key = "t3code:voice-raw-audio:v1";
-    localStorage.setItem(key, "true");
-    try {
-      const attachStored = vi.fn();
-      const view = (owner: string, instance: number) => (
-        <>
-          <Probe
-            key={instance}
-            ownerKey={owner}
-            persistent
-            acceptsAudio
-            attachStoredAudio={(wav) => attachStored(owner, wav)}
-          />
-          <GlobalVoiceInputIndicator />
-        </>
+    mocks.settings = { voiceRawAudio: true, voiceRawAudioCompression: "none" };
+    const attachStored = vi.fn();
+    const view = (owner: string, instance: number) => (
+      <>
+        <Probe
+          key={instance}
+          ownerKey={owner}
+          persistent
+          acceptsAudio
+          attachStoredAudio={(wav) => attachStored(owner, wav)}
+        />
+        <GlobalVoiceInputIndicator />
+      </>
+    );
+    await using screen = await render(view("original", 1));
+    await act(() => mocks.voice.start());
+    const read = Promise.withResolvers<Response>();
+    using _fetch = stubGlobal("fetch", () => read.promise);
+    if (where === "off screen") {
+      await screen.rerender(view("other", 1));
+      await page.getByRole("button", { name: "Stop voice input" }).click();
+    } else {
+      await act(() => {
+        void mocks.voice.stop();
+      });
+      await screen.rerender(view("original", 2));
+    }
+    const samples = Float32Array.of(0.5, -0.5);
+    read.resolve(new Response(samples.buffer));
+    if (where === "off screen") {
+      await vi.waitFor(() =>
+        expect(attachStored).toHaveBeenCalledExactlyOnceWith(
+          "original",
+          expect.objectContaining({ mimeType: "audio/wav", bytes: encodeSpeechWav(samples) }),
+        ),
       );
-      await using screen = await render(view("original", 1));
-      await act(() => mocks.voice.start());
-      const read = Promise.withResolvers<Response>();
-      using _fetch = stubGlobal("fetch", () => read.promise);
-      if (where === "off screen") {
-        await screen.rerender(view("other", 1));
-        await page.getByRole("button", { name: "Stop voice input" }).click();
-      } else {
-        await act(() => {
-          void mocks.voice.stop();
-        });
-        await screen.rerender(view("original", 2));
-      }
-      const samples = Float32Array.of(0.5, -0.5);
-      read.resolve(new Response(samples.buffer));
-      if (where === "off screen") {
-        await vi.waitFor(() =>
-          expect(attachStored).toHaveBeenCalledExactlyOnceWith(
-            "original",
-            encodeSpeechWav(samples),
-          ),
-        );
-        expect(mocks.committed).not.toHaveBeenCalled();
-      } else {
-        await vi.waitFor(() => expect(mocks.committed).toHaveBeenCalledOnce());
-        expect(attachStored).not.toHaveBeenCalled();
-      }
-    } finally {
-      localStorage.removeItem(key);
+      expect(mocks.committed).not.toHaveBeenCalled();
+    } else {
+      await vi.waitFor(() => expect(mocks.committed).toHaveBeenCalledOnce());
+      expect(attachStored).not.toHaveBeenCalled();
     }
   },
 );
 
 it("does not restore a raw recording to a draft discarded during the read", async () => {
   setup({ destination: "env-a" });
-  const key = "t3code:voice-raw-audio:v1";
-  localStorage.setItem(key, "true");
+  mocks.settings = { voiceRawAudio: true, voiceRawAudioCompression: "none" };
   const store = useComposerDraftStore.getState();
   const thread = scopeThreadRef(EnvironmentId.make(THREAD_ENV), ThreadId.make("voice-discard"));
   try {
@@ -905,7 +899,6 @@ it("does not restore a raw recording to a draft discarded during the read", asyn
     expect(attachStored).not.toHaveBeenCalled();
     expect(mocks.committed).not.toHaveBeenCalled();
   } finally {
-    localStorage.removeItem(key);
     store.clearComposerContent(thread);
   }
 });

@@ -3012,7 +3012,6 @@ const make = Effect.gen(function* () {
       repository: project.repository,
       host: project.host,
     };
-    // A low quota or a pause refuses the full read and so stops the write. Keep it that way.
     const seen =
       typeof seenHead === "string" &&
       project.api.admitsRead !== undefined &&
@@ -3021,7 +3020,10 @@ const make = Effect.gen(function* () {
       ? seenHead
       : (yield* project.api
           .getChangeRequest({ ...ref, number: input.number })
-          .pipe(Effect.mapError(toPullRequestError(operation)))).headSha;
+          .pipe(
+            Effect.provideService(SourceControlRateLimit.Interactive, true),
+            Effect.mapError(toPullRequestError(operation)),
+          )).headSha;
     if (typeof head === "string" && isHeadSha(head, expected)) return head;
     return yield* new PullRequestOperationError({
       operation,

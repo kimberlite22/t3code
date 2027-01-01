@@ -9659,58 +9659,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const run = usageLimitBlockedRun(projection.runs, projection.turnItems, null);
       const recovery = projection.thread.limitRecovery;
       const now = yield* DateTime.now;
-      const parentThreadId = projection.thread.lineage.parentThreadId;
-      let abandonedDelegatedTask = false;
-      if (
-        projection.thread.lineage.relationshipToParent === "subagent" &&
-        parentThreadId !== null
-      ) {
-        const parentShell = yield* projectionStore
-          .getThreadShell(parentThreadId)
-          .pipe(mapDispatchError(command));
-        if (
-          parentShell === null ||
-          parentShell.deletedAt !== null ||
-          parentShell.archivedAt !== null ||
-          parentShell.settledOverride === "settled"
-        ) {
-          abandonedDelegatedTask = true;
-        } else {
-          const targetTaskId =
-            run?.delegatedTaskId ??
-            (projection.thread.forkedFrom?.type === "node"
-              ? projection.thread.forkedFrom.nodeId
-              : undefined);
-          if (targetTaskId !== undefined) {
-            const { subagents } = yield* projectionStore
-              .getThreadRecords(parentThreadId, ["subagents"], { subagentIds: [targetTaskId] })
-              .pipe(mapDispatchError(command));
-            abandonedDelegatedTask = subagents.some(
-              (task) =>
-                task.origin === "app_owned" &&
-                task.childThreadId === projection.thread.id &&
-                task.completionDelivery?.state === "disposed",
-            );
-          }
-        }
-      }
-      if (abandonedDelegatedTask) {
-        if (recovery?.autoResume === true) {
-          yield* emit(
-            events,
-            command,
-          )({
-            type: "thread.metadata-updated",
-            threadId: command.threadId,
-            occurredAt: now,
-            payload: {
-              ...projection.thread,
-              limitRecovery: { ...recovery, autoResume: false, snooze: false },
-            },
-          });
-        }
-        return;
-      }
       if (
         run?.id !== command.usageLimitContinuationOfRunId ||
         threadShellFromProjection(projection).lastErrorClass !== "usage_limit" ||
@@ -9771,6 +9719,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             parent.settledOverride === "settled" ||
             parent.archivedAt != null ||
             parent.deletedAt != null;
+        }
+        if (!abandoned && projection.thread.lineage.relationshipToParent === "subagent") {
+          const parentThreadId = projection.thread.lineage.parentThreadId;
+          const taskId =
+            run.delegatedTaskId ??
+            (projection.thread.forkedFrom?.type === "node"
+              ? projection.thread.forkedFrom.nodeId
+              : undefined);
+          if (parentThreadId !== null && taskId !== undefined) {
+            const { subagents } = yield* projectionStore
+              .getThreadRecords(parentThreadId, ["subagents"], { subagentIds: [taskId] })
+              .pipe(mapDispatchError(command));
+            abandoned = subagents.some(
+              (task) =>
+                task.origin === "app_owned" &&
+                task.childThreadId === projection.thread.id &&
+                task.completionDelivery?.state === "disposed",
+            );
+          }
         }
         if (abandoned) {
           yield* emit(
@@ -19805,7 +19772,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? options.resultRun
             : undefined
           : delegatedTaskResultRun(
-              taskRuns,
+              effectiveRuns,
               options.task.cancelledRunId === undefined ? childControls.messages : [],
               options.limitedRunIds,
             );
@@ -23086,13 +23053,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           turnItemStatuses: ["pending"],
           runtimeRequestStatuses: ["pending"],
           omitSettledSubagents: true,
-          providerThreadsWithPendingBackgroundTasksOnly: true,
+          ...(taskId === undefined ? { providerThreadsWithPendingBackgroundTasksOnly: true } : {}),
         },
       );
       const { limitedRunIds, subagents } = yield* readDelegatedWaitState(childThreadId, records);
       const child = { ...records, subagents };
       if (taskId !== undefined) {
-        const runs = delegatedTaskRuns(child, taskId);
+        const runs = delegatedTaskEffectiveRuns(delegatedTaskRuns(child, taskId), child);
         const run = delegatedTaskResultRun(runs, child.messages, limitedRunIds);
         if (
           run === undefined ||
