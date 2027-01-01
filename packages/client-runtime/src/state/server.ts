@@ -1391,6 +1391,22 @@ export function createServerEnvironmentAtoms<R, E>(
       ),
     );
   });
+  const databaseStorageStatuses = Atom.family((environmentIdsKey: string) => {
+    const sources = (JSON.parse(environmentIdsKey) as EnvironmentId[]).map((environmentId) => ({
+      environmentId,
+      atom: databaseStorage({ environmentId, input: {} }),
+    }));
+    return Atom.make((get) =>
+      sources.flatMap(({ environmentId, atom }) => {
+        const result = get(atom);
+        return result._tag === "Success" && result.value !== null
+          ? [{ environmentId, status: result.value }]
+          : [];
+      }),
+    ).pipe(
+      Atom.withLabel(`environment-data:server:database-storage-statuses:${environmentIdsKey}`),
+    );
+  });
   const swarmUpdates = createEnvironmentSubscriptionAtomFamily(runtime, {
     label: "environment-data:server:swarm-changes",
     subscribe: (input: EnvironmentRpcInput<typeof WS_METHODS.swarmSubscribe>) =>
@@ -1512,6 +1528,7 @@ export function createServerEnvironmentAtoms<R, E>(
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
     databaseStorage,
+    databaseStorageStatuses,
     databaseCompactionRecommendations,
     reclaimDatabaseSpace: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:reclaim-database-space",

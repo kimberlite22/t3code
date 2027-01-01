@@ -10,6 +10,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -24,6 +25,39 @@ import { forkParked } from "../serverActivation.ts";
 const RECLAIM_PAGES_PER_PASS = 1024;
 const RECLAIM_BATCH_SIZE = 4;
 const COMPACTION_INTERVAL = Duration.hours(6);
+const STORAGE_SAMPLES_FILE = "storage-size-samples.json";
+const STORAGE_SAMPLE_MAX = 120;
+const STORAGE_SAMPLE_MIN_AGE_MS = 30_000;
+const STORAGE_SAMPLE_MAX_WINDOW_MS = 2 * 60 * 60_000;
+const PROVIDERS_SCAN_INTERVAL_MS = 15 * 60_000;
+
+const StorageSizeSample = Schema.Struct({
+  at: Schema.Number,
+  stateDatabaseBytes: Schema.Number,
+  providersBytes: Schema.Number,
+  providersScannedAt: Schema.Number,
+});
+type StorageSizeSample = typeof StorageSizeSample.Type;
+
+const encodeStorageSizeSamples = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Array(StorageSizeSample)),
+);
+
+const isStorageSizeSample = (value: unknown): value is StorageSizeSample =>
+  typeof value === "object" &&
+  value !== null &&
+  "at" in value &&
+  "stateDatabaseBytes" in value &&
+  "providersBytes" in value &&
+  "providersScannedAt" in value &&
+  typeof value.at === "number" &&
+  Number.isFinite(value.at) &&
+  typeof value.stateDatabaseBytes === "number" &&
+  Number.isFinite(value.stateDatabaseBytes) &&
+  typeof value.providersBytes === "number" &&
+  Number.isFinite(value.providersBytes) &&
+  typeof value.providersScannedAt === "number" &&
+  Number.isFinite(value.providersScannedAt);
 
 export class DatabaseStorage extends Context.Service<
   DatabaseStorage,
@@ -56,6 +90,59 @@ const make = Effect.gen(function* () {
   const pending = yield* DatabaseMaintenance.ReclaimOnExit;
   const failure = DatabaseMaintenance.reclaimFailurePath(path, config.dbPath);
   let reclaimFailure = Option.getOrUndefined(yield* fs.readFileString(failure).pipe(Effect.option));
+  const providersDir = path.join(config.stateDir, "providers");
+  const samplesPath = path.join(config.stateDir, STORAGE_SAMPLES_FILE);
+  const storedSamples = yield* fs.readFileString(samplesPath).pipe(
+    Effect.map((text): ReadonlyArray<StorageSizeSample> => {
+      try {
+        const parsed: unknown = JSON.parse(text);
+        return Array.isArray(parsed) ? parsed.filter(isStorageSizeSample) : [];
+      } catch {
+        return [];
+      }
+    }),
+    Effect.orElseSucceed(() => []),
+  );
+  const samples = [...storedSamples].slice(-STORAGE_SAMPLE_MAX);
+  let providersScan: { readonly bytes: number; readonly scannedAt: number } | undefined = (() => {
+    const last = samples.at(-1);
+    return last !== undefined
+      ? { bytes: last.providersBytes, scannedAt: last.providersScannedAt }
+      : undefined;
+  })();
+  const fileBytes = (file: string) =>
+    fs.stat(file).pipe(
+      Effect.map((info) => Number(info.size)),
+      Effect.orElseSucceed(() => 0),
+    );
+  const directoryBytes = Effect.fnUntraced(function* (root: string) {
+    let total = 0;
+    const walk = (dir: string): Effect.Effect<void> =>
+      fs.readDirectory(dir).pipe(
+        Effect.orElseSucceed(() => []),
+        Effect.flatMap((entries) =>
+          Effect.forEach(
+            entries,
+            (entry) => {
+              const full = path.join(dir, entry);
+              return fs.stat(full).pipe(
+                Effect.flatMap((info) =>
+                  info.type === "Directory"
+                    ? walk(full)
+                    : Effect.sync(() => {
+                        total += Number(info.size);
+                      }),
+                ),
+                Effect.orElseSucceed(() => undefined),
+              );
+            },
+            { concurrency: 8, discard: true },
+          ),
+        ),
+      );
+    yield* walk(root);
+    return total;
+  });
 
   // The notice shows host-shell quoting verbatim; desktop needs its launcher because t3 is absent from PATH.
   const { command: compactCommand } = yield* resolveHostCliCommand("doctor", [
@@ -103,9 +190,48 @@ const make = Effect.gen(function* () {
       incrementalVacuum,
     };
   });
+  const growthPerHour = (
+    nowMs: number,
+    current: StorageSizeSample,
+    pick: (sample: StorageSizeSample) => number,
+    requireNewProvidersScan: boolean,
+  ) => {
+    const baseline = samples.find(
+      (sample) =>
+        nowMs - sample.at >= STORAGE_SAMPLE_MIN_AGE_MS &&
+        nowMs - sample.at <= STORAGE_SAMPLE_MAX_WINDOW_MS &&
+        (!requireNewProvidersScan || sample.providersScannedAt !== current.providersScannedAt),
+    );
+    if (baseline === undefined) return null;
+    const hours = (nowMs - baseline.at) / 3_600_000;
+    return (pick(current) - pick(baseline)) / hours;
+  };
   const publishStatus = Effect.gen(function* () {
     if (!doctorTargetsThisDatabase) return;
     const { databaseBytes, reclaimableBytes, incrementalVacuum } = yield* readPages;
+    const nowMs = yield* Clock.currentTimeMillis;
+    if (
+      providersScan === undefined ||
+      nowMs - providersScan.scannedAt >= PROVIDERS_SCAN_INTERVAL_MS
+    ) {
+      providersScan = { bytes: yield* directoryBytes(providersDir), scannedAt: nowMs };
+    }
+    const stateDatabaseBytes =
+      (yield* fileBytes(config.dbPath)) +
+      (yield* fileBytes(`${config.dbPath}-wal`)) +
+      (yield* fileBytes(`${config.dbPath}-shm`));
+    const sample: StorageSizeSample = {
+      at: nowMs,
+      stateDatabaseBytes,
+      providersBytes: providersScan.bytes,
+      providersScannedAt: providersScan.scannedAt,
+    };
+    if (samples.at(-1)?.at !== nowMs) {
+      samples.push(sample);
+      if (samples.length > STORAGE_SAMPLE_MAX)
+        samples.splice(0, samples.length - STORAGE_SAMPLE_MAX);
+      yield* fs.writeFileString(samplesPath, encodeStorageSizeSamples(samples)).pipe(Effect.ignore);
+    }
     const next: DatabaseStorageStatus = {
       databaseBytes,
       reclaimableBytes,
@@ -113,6 +239,20 @@ const make = Effect.gen(function* () {
       compactCommand,
       canReclaim: openedFile !== null,
       ...(reclaimFailure === undefined ? {} : { reclaimFailure }),
+      stateDatabaseFileBytes: stateDatabaseBytes,
+      stateDatabaseGrowthBytesPerHour: growthPerHour(
+        nowMs,
+        sample,
+        (entry) => entry.stateDatabaseBytes,
+        false,
+      ),
+      providersBytes: sample.providersBytes,
+      providersGrowthBytesPerHour: growthPerHour(
+        nowMs,
+        sample,
+        (entry) => entry.providersBytes,
+        true,
+      ),
     };
     // Every set reaches each open Storage page; most passes change nothing.
     if (!Equal.equals(yield* SubscriptionRef.get(statusRef), next)) {
