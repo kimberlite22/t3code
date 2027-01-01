@@ -36,6 +36,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as TestClock from "effect/testing/TestClock";
@@ -44,8 +45,15 @@ import { vi } from "vite-plus/test";
 import { cursorMcpServers, cursorRuntimeAgentPolicy, makeCursorAgentOptions } from "./adapter.ts";
 import * as CursorAgentSdk from "./CursorAgentSdk.ts";
 import * as CursorSdk from "./CursorSdk.ts";
-import { CURSOR_TEST_LAYER, cursorRunResult, openCursorHarness } from "./fakeCursorRunner.ts";
+import {
+  CURSOR_TEST_LAYER,
+  cursorRunResult,
+  makeCursorRunner,
+  openCursorHarness,
+  reopenCursorHarness,
+} from "./fakeCursorRunner.ts";
 import { loadCursorSqlite } from "./sdk.ts";
+import { cursorWebToolCall, type CursorWebToolUpdate } from "./webTools.ts";
 import { cursorWorkspaceMcpServers } from "./workspaceMcpServers.ts";
 
 // The SDK reads CURSOR_BACKEND_URL once when it loads, before any test body runs. The server
@@ -427,8 +435,8 @@ describe("CursorAdapter", () => {
           Effect.succeed({
             agentId,
             runId,
-            // Cursor runs web search and fetch on its side: it lists the requests but sends no
-            // tool-call updates for them.
+            // Cursor lists the requests of tools the SDK leaves out, such as tool lookups and
+            // waits, but sends no tool-call updates for them.
             wait: Effect.gen(function* () {
               for (const [stepId, callCount] of [8, 8, 0].entries()) {
                 yield* emitDelta({ type: "step-started", stepId });
@@ -445,7 +453,7 @@ describe("CursorAdapter", () => {
           }),
       });
       const { terminal } = yield* thread.turn("hi");
-      assert.isFalse(cancelled, "the run was cancelled while it was still using web tools");
+      assert.isFalse(cancelled, "the run was cancelled while it was still using tools");
       assert.equal(terminal.status, "completed");
     }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );
@@ -731,11 +739,12 @@ describe("CursorAdapter", () => {
       let createdAgents = 0;
       let teamBlocksT3 = false;
       let outage = false;
+      let checkpointed = true;
 
       const setDeviceAccess = (device: boolean) =>
         seedMcpSession(threadId, { capabilities: device ? ["device", "preview"] : [] });
 
-      const { harness, thread } = yield* openCursorHarness({
+      let { harness, thread } = yield* openCursorHarness({
         threadId,
         open: (openInput) => {
           const agentId = openInput.agentId ?? `native-cursor-device-${++createdAgents}`;
@@ -743,6 +752,7 @@ describe("CursorAdapter", () => {
             agentId,
             listMessages: Effect.succeed([]),
             close: Effect.void,
+            runCheckpointed: () => Effect.succeed(checkpointed),
             rewindAfterRun: (runId) =>
               rewindFails
                 ? Effect.fail(
@@ -816,7 +826,7 @@ describe("CursorAdapter", () => {
         },
       });
 
-      // Starts at run 5: a conversation from before device instructions existed, now resumed.
+      // Starts at run 5: a conversation from before T3 saved what it delivered, now resumed.
       let runOrdinal = 4;
       let lastProviderTurn: OrchestrationV2ProviderTurn | undefined;
       let notices = 0;
@@ -846,6 +856,7 @@ describe("CursorAdapter", () => {
         lastProviderTurn = harness.providerTurns().find((t) => t.runAttemptId === turn.attemptId);
         notices = harness.turnItems(turn).filter((item) => item.type === "system_notice").length;
         const sent = sentMessages.at(-1)!;
+        assert.notInclude(sent, "use your native tool", "Cursor's own subagents block the turn");
         return [
           sent.includes("## T3 Code orchestration"),
           sent.includes("## T3 Code devices"),
@@ -856,10 +867,50 @@ describe("CursorAdapter", () => {
       const told = (orch: boolean, dev: boolean, runtime: boolean) =>
         [orch, dev, dev, runtime] as const;
 
+      const reopen = Effect.fn("CursorInstructions.reopen")(function* (
+        stored = thread.currentProviderThread(),
+      ) {
+        ({ harness, thread } = yield* reopenCursorHarness(harness, stored));
+      });
+
       yield* setDeviceAccess(true);
-      assert.deepEqual(yield* send(), told(false, true, true));
+      assert.deepEqual(yield* send(false, true), told(true, true, true));
+      assert.include(sentMessages.at(-1)!, "Use `delegate_task` for subagents");
       assert.deepEqual(yield* send(), told(false, false, false));
+      yield* reopen();
+      assert.deepEqual(
+        yield* send(false, true),
+        told(false, false, true),
+        "a new session knows what the conversation was told",
+      );
+
+      const stored = thread.currentProviderThread();
+      yield* reopen({
+        ...stored,
+        nativeMetadata: {
+          ...stored.nativeMetadata,
+          deliveredInstructions: {
+            ...stored.nativeMetadata!.deliveredInstructions!,
+            instructions: "digest-of-older-wording",
+          },
+        },
+      });
+      checkpointed = false;
+      assert.deepEqual(
+        yield* send(false, true, { status: "error" }),
+        told(true, true, true),
+        "changed instructions are sent again",
+      );
+      checkpointed = true;
+      yield* reopen();
+      assert.deepEqual(
+        yield* send(false, true),
+        told(true, true, true),
+        "instructions in a dropped prompt are not recorded",
+      );
+
       yield* send(true);
+      yield* reopen();
       assert.deepEqual(yield* send(), told(true, true, true), "compaction drops instructions");
       yield* setDeviceAccess(false);
       assert.deepEqual(yield* send(), told(false, false, false));
@@ -905,6 +956,7 @@ describe("CursorAdapter", () => {
         told(false, false, false),
         "a failed auto-compaction keeps delivered instructions",
       );
+      yield* reopen();
       assert.deepEqual(
         yield* send(false, undefined, { model: "gemini-4-neon" }),
         told(true, true, true),
@@ -939,6 +991,7 @@ describe("CursorAdapter", () => {
       assert.equal(harness.session.providerSession.startupPhase, "launch");
       assert.deepEqual(rewoundAfter, [keptTurn.nativeTurnRef?.nativeId]);
       assert.deepEqual(rewound.providerThread.nativeThreadRef, beforeRollbackRef);
+      yield* reopen();
       assert.deepEqual(
         yield* send(false, true, { model: "gemini-4-neon" }),
         told(true, true, true),
@@ -951,6 +1004,7 @@ describe("CursorAdapter", () => {
         rolledBack.providerThread.nativeThreadRef?.nativeId,
         priorThread.nativeThreadRef?.nativeId,
       );
+      assert.isUndefined(rolledBack.providerThread.nativeMetadata?.deliveredInstructions);
       assert.deepEqual(
         yield* send(false, false, { model: "gemini-4-neon" }),
         told(true, true, true),
@@ -967,6 +1021,13 @@ describe("CursorAdapter", () => {
       assert.deepEqual(yield* send(), told(false, false, false));
       assert.isUndefined(sentServers.at(-1));
       assert.equal(notices, 0, "later turns skip the blocked server without another notice");
+      teamBlocksT3 = false;
+      yield* reopen();
+      assert.deepEqual(
+        yield* send(),
+        told(false, false, true),
+        "turns without T3's tools keep what was delivered before",
+      );
     }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );
 
@@ -979,7 +1040,9 @@ describe("CursorAdapter", () => {
       const runEnds: Array<Deferred.Deferred<"finished" | "cancelled">> = [];
       const runDeltas: Array<(update: InteractionUpdate) => Effect.Effect<void>> = [];
 
+      yield* seedMcpSession(ThreadId.make("cursor-steer-thread"));
       const { harness, thread } = yield* openCursorHarness({
+        threadId: ThreadId.make("cursor-steer-thread"),
         agentId: "native-cursor-steer",
         runCheckpointed: (runId) =>
           Effect.succeed(checkpointedRuns.has(runId ?? `native-cursor-run-${sentMessages.length}`)),
@@ -1053,10 +1116,17 @@ describe("CursorAdapter", () => {
       );
       assert.lengthOf(sentMessages, 0);
 
+      const instructionCopies = (index: number) =>
+        sentMessages[index]!.split("## T3 Code orchestration").length - 1;
+      const savedInstructions = () =>
+        thread.currentProviderThread().nativeMetadata?.deliveredInstructions?.instructions;
+
       const firstPrompt = "Write me a 1000 word story about a dog.";
       const steerText = "No wait, a pig please.";
       yield* thread.startTurn(firstPrompt, { runOrdinal: 1 });
       const firstProviderTurn = yield* interruptRunning(1);
+      yield* harness.awaitEventOf("turn.terminal", (e) => e.runOrdinal === 1);
+      assert.isUndefined(savedInstructions(), "Cursor dropped the first prompt");
       assert.isTrue(
         yield* harness.session.nativeTurnKept!({
           providerThread: thread.currentProviderThread(),
@@ -1068,8 +1138,10 @@ describe("CursorAdapter", () => {
       assert.include(sentMessages[1]!, steerText);
       assert.include(sentMessages[1]!, firstPrompt);
       assert.include(sentMessages[1]!, "<runtime_info>");
+      assert.equal(instructionCopies(1), 1);
 
       yield* finishRun(1, 2);
+      assert.isDefined(savedInstructions());
       yield* thread.startTurn("Now a cow.", { runOrdinal: 3 });
       assert.notInclude(sentMessages[2]!, firstPrompt);
       assert.notInclude(sentMessages[2]!, "<runtime_info>");
@@ -1115,8 +1187,19 @@ describe("CursorAdapter", () => {
       yield* resume(11, neonSelection);
       assert.strictEqual(sentMessages[10], "");
       yield* finishRun(10, 11);
+      assert.isUndefined(savedInstructions());
       yield* thread.startTurn("After resume.", { runOrdinal: 12, modelSelection: neonSelection });
       assert.include(sentMessages[11]!, "as gemini-4-neon");
+      assert.equal(instructionCopies(11), 1);
+
+      // A replayed request delivers the instructions its dropped run carried.
+      yield* interruptRunning(12);
+      yield* resume(13, neonSelection);
+      assert.strictEqual(sentMessages[12], sentMessages[11]);
+      checkpointedRuns.add("native-cursor-run-13");
+      yield* interruptRunning(13);
+      yield* harness.awaitEventOf("turn.terminal", (e) => e.runOrdinal === 13);
+      assert.isDefined(savedInstructions(), "Cursor kept the stopped run's prompt");
     }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );
 
@@ -1582,6 +1665,119 @@ describe("CursorAdapter", () => {
     }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );
 
+  it.effect("shows web searches and fetches, once across a reconnect, and settles open ones", () =>
+    Effect.gen(function* () {
+      const web = (
+        type: CursorWebToolUpdate["type"],
+        callId: string,
+        name: string,
+        raw: unknown,
+        modelCallId = "before-reconnect",
+      ): CursorWebToolUpdate => ({
+        type,
+        callId,
+        modelCallId,
+        toolCall: cursorWebToolCall(name, raw),
+      });
+      const search = { searchTerm: "mercury planet" };
+      const page = { url: "https://example.com" };
+      const missing = { url: "https://example.com/missing" };
+      const stopped = yield* Deferred.make<void>();
+      const { harness, thread } = yield* openCursorHarness({
+        onSend: Effect.fn("CursorWeb.onSend")(function* ({ emitDelta, agentId, runId }) {
+          const fetched = web("tool-call-completed", "fetch", "webFetchToolCall", {
+            args: page,
+            result: { success: { ...page, markdown: "x".repeat(50_000) } },
+          });
+          for (const update of [
+            web("tool-call-started", "search", "webSearchToolCall", { args: search }),
+            web("tool-call-started", "fetch", "webFetchToolCall", { args: page }),
+            fetched,
+            // After a reconnect Cursor starts the step's calls again, finished ones too.
+            web("tool-call-started", "search", "webSearchToolCall", { args: search }, "after"),
+            web("tool-call-started", "fetch", "webFetchToolCall", { args: page }, "after"),
+            { ...fetched, modelCallId: "after" },
+            web(
+              "tool-call-completed",
+              "search",
+              "webSearchToolCall",
+              {
+                args: search,
+                result: {
+                  success: {
+                    references: [
+                      {
+                        title: "Web search results",
+                        chunk:
+                          "Links:\n1. [[PDF] Mercury\n(planet)](https://example.org/Mercury_(planet))\n2. [Facts](https://example.org/facts)\n\nSynthesis:\n1. [Not a hit](https://example.org/other)",
+                      },
+                      {
+                        title: "Facts",
+                        url: "https://example.org/facts",
+                        chunk: "Full page text written to file: /tmp/facts.txt",
+                      },
+                    ],
+                  },
+                },
+              },
+              "after",
+            ),
+            web("tool-call-completed", "missing", "webFetchToolCall", {
+              args: missing,
+              result: { error: { ...missing, error: "404 Not Found" } },
+            }),
+            web("tool-call-started", "open", "webSearchToolCall", {
+              args: { searchTerm: "venus" },
+            }),
+          ]) {
+            yield* emitDelta(update);
+          }
+          return {
+            agentId,
+            runId,
+            wait: Deferred.await(stopped).pipe(Effect.as(cursorRunResult("cancelled"))),
+            cancel: Deferred.succeed(stopped, undefined).pipe(Effect.asVoid),
+          };
+        }),
+      });
+      const turn = yield* thread.startTurn("Look up Mercury.");
+      yield* turn.awaitStarted();
+      yield* turn.interrupt();
+      yield* turn.awaitTerminal();
+
+      assert.deepEqual(
+        harness
+          .turnItems(turn)
+          .flatMap((item) =>
+            item.type === "web_search"
+              ? [{ status: item.status, patterns: item.patterns, results: item.results }]
+              : [],
+          ),
+        [
+          {
+            status: "completed",
+            patterns: ["mercury planet"],
+            results: [
+              { title: "[PDF] Mercury (planet)", url: "https://example.org/Mercury_(planet)" },
+              { title: "Facts", url: "https://example.org/facts" },
+            ],
+          },
+          {
+            status: "completed",
+            patterns: [page.url],
+            results: [{ url: page.url, snippet: `${"x".repeat(500)}...` }],
+          },
+          {
+            status: "failed",
+            patterns: [missing.url],
+            results: [{ url: missing.url, snippet: "404 Not Found" }],
+          },
+          { status: "interrupted", patterns: ["venus"], results: undefined },
+        ],
+      );
+    }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
+
   it.effect("fills a Cursor Task child from its saved steps where live updates fell short", () =>
     Effect.gen(function* () {
       const { events, childThreadId } = yield* runCursorTaskTurn(
@@ -1611,6 +1807,15 @@ describe("CursorAdapter", () => {
           savedReadStep("open", "open.json"),
           savedReadStep("live", "live.json"),
           savedReadStep("saved", "saved.json"),
+          {
+            toolCall: {
+              toolCallId: "saved-fetch",
+              webFetchToolCall: {
+                args: { url: "https://example.com" },
+                result: { success: { url: "https://example.com", markdown: "Example" } },
+              },
+            },
+          },
           { assistantMessage: { text: "Saved answer." } },
         ],
       );
@@ -1619,6 +1824,8 @@ describe("CursorAdapter", () => {
         if (e.type !== "turn_item.updated" || e.turnItem.threadId !== childThreadId) continue;
         if (e.turnItem.type === "dynamic_tool")
           finalItems.set(e.turnItem.title ?? "", e.turnItem.status);
+        else if (e.turnItem.type === "web_search")
+          finalItems.set(e.turnItem.results?.[0]?.url ?? "", e.turnItem.status);
         else if (e.turnItem.type === "assistant_message")
           finalItems.set(e.turnItem.text, e.turnItem.status);
       }
@@ -1627,6 +1834,7 @@ describe("CursorAdapter", () => {
         "Read lost.json": "interrupted",
         "Read live.json": "completed",
         "Read saved.json": "completed",
+        "https://example.com": "completed",
         "Saved answer.": "completed",
       });
     }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
@@ -2145,6 +2353,70 @@ describe("CursorAdapter", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.live("receives the web tool calls the SDK leaves out of its updates", () =>
+    Effect.gen(function* () {
+      const { home, backend } = yield* liveCursorEnv("cursor-web-tools-");
+      const str = (field: number, value: string) => protoField(field, Buffer.from(value));
+      // InteractionUpdate.tool_call_completed (3) > ToolCall (2) > one tool with args and result.
+      const completed = (callId: string, tool: number, args: Buffer, result: Buffer) =>
+        protoField(
+          3,
+          Buffer.concat([
+            str(1, callId),
+            protoField(
+              2,
+              protoField(tool, Buffer.concat([protoField(1, args), protoField(2, result)])),
+            ),
+          ]),
+        );
+      const url = "https://example.com";
+      backend.updates.push(
+        completed("lookup", 44, str(1, "cursor"), protoField(1)),
+        completed(
+          "fetch",
+          37,
+          str(1, url),
+          protoField(1, Buffer.concat([str(1, url), str(2, "Example Domain")])),
+        ),
+        // The SDK reports reads by itself, so this one ends the wait.
+        completed("read", 8, str(1, "README.md"), protoField(1)),
+      );
+      const runner = yield* CursorAgentSdk.makeCursorAgentSdkRunner(() => undefined).pipe(
+        Effect.provide(CursorSdk.layer),
+      );
+      const session = yield* Effect.acquireRelease(
+        runner.open({
+          operation: "create",
+          options: liveAgentOptions("composer-2", home, "cursor-web-tools", "auto-accept-edits"),
+          threadId: ThreadId.make("cursor-web-tools"),
+          providerSessionId: ProviderSessionId.make("cursor-web-tools"),
+        }),
+        (session) => Effect.ignore(session.close),
+      );
+      const received: Array<unknown> = [];
+      const done = yield* Deferred.make<void>();
+      const run = yield* session.send({
+        message: "Fetch example.com",
+        onDelta: (update) =>
+          Effect.suspend(() => {
+            if (update.type !== "tool-call-completed") return Effect.void;
+            if (update.callId === "read") return Deferred.succeed(done, undefined);
+            received.push(update.toolCall);
+            return Effect.void;
+          }),
+      });
+      yield* Deferred.await(done);
+      yield* run.cancel;
+      assert.deepEqual(received, [
+        {
+          type: "webFetch",
+          args: { query: url },
+          result: { status: "success", value: { results: [{ url, snippet: "Example Domain" }] } },
+        },
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it("maps runtime modes to the SDK sandbox and auto-review controls", () => {
     const base = { interactionMode: "default" as const, cwd: "/tmp/cursor-adapter" };
     type Policy = Parameters<typeof cursorRuntimeAgentPolicy>[0];
@@ -2337,13 +2609,8 @@ describe("CursorAdapter", () => {
           }),
         );
         const projectDir = workspace.replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-|-$/g, "");
-        const disabledPath = path.join(
-          home,
-          ".cursor",
-          "projects",
-          projectDir,
-          "mcp-disabled.json",
-        );
+        const cursorData = path.join(scratch, "cursor-data");
+        const disabledPath = path.join(cursorData, "projects", projectDir, "mcp-disabled.json");
         yield* fileSystem.makeDirectory(path.dirname(disabledPath), { recursive: true });
         yield* fileSystem.writeFileString(disabledPath, JSON.stringify(["off"]));
 
@@ -2352,10 +2619,13 @@ describe("CursorAdapter", () => {
         const t3Servers = cursorMcpServers(yield* mcpSessions.read(threadId));
         let openedWith: CursorAgentSdk.CursorAgentSdkOpenInput["options"] | undefined;
         const sentWith: Array<Record<string, unknown> | undefined> = [];
+        // The worker runs with the instance's environment, whatever the host's says.
         const withHomeEnv = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
           effect.pipe(
-            Effect.provideService(HostProcess.HomeDirectory, home),
-            Effect.provideService(HostProcess.Environment, {}),
+            Effect.provideService(HostProcess.HomeDirectory, path.join(scratch, "host")),
+            Effect.provideService(HostProcess.Environment, {
+              CURSOR_DATA_DIR: path.join(scratch, "host"),
+            }),
           );
 
         const { thread } = yield* withHomeEnv(
@@ -2363,8 +2633,8 @@ describe("CursorAdapter", () => {
             threadId,
             cwd,
             environment: {
-              HOME: path.join(scratch, "override"),
-              CURSOR_DATA_DIR: path.join(scratch, "override"),
+              HOME: home,
+              CURSOR_DATA_DIR: cursorData,
               DOCS_TOKEN: "docs-token",
               MCP_TYPE: "stdio",
             },
@@ -2634,6 +2904,85 @@ describe("CursorAdapter", () => {
       assert.equal(gone.providerSession.startupPhase, "launch");
     }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );
+
+  it.effect("moves to changed workspace variables without ending background shells", () =>
+    Effect.gen(function* () {
+      const login = (token: string, account: string) => ({
+        environment: { GH_TOKEN: Redacted.make(token, { label: `github.com/${account}` }) },
+      });
+      const opened: Array<string | undefined> = [];
+      const wakes: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
+      let closed = 0;
+      let startShell = false;
+      let report: (event: CursorAgentSdk.CursorBackgroundShellEvent) => Effect.Effect<void> = () =>
+        Effect.void;
+      const shell = { id: "1", pid: 10, command: "sleep 60" };
+      const runner = makeCursorRunner({
+        agentId: "native-cursor-env",
+        onSend: Effect.fn("CursorEnv.onSend")(function* ({ input, agentId, runId }) {
+          report = input.onBackgroundShell!;
+          if (startShell) {
+            yield* report({ ...shell, type: "started", stop: () => {} });
+            yield* report({ ...shell, id: "2", type: "started", stop: () => {} });
+          }
+          startShell = false;
+          return {
+            agentId,
+            runId,
+            wait: Effect.succeed(cursorRunResult("finished", { id: runId })),
+            cancel: Effect.void,
+          };
+        }),
+      });
+      const { harness, thread } = yield* openCursorHarness({
+        runtimePolicy: login("token-1", "work"),
+        continuationRequests: {
+          offer: (request) => Effect.sync(() => wakes.push(request)),
+          take: Effect.never,
+        },
+        open: (input) =>
+          runner.open(input).pipe(
+            Effect.map((session) => {
+              opened.push(
+                ProviderAdapter.runtimePolicyEnvironment({ environment: input.env ?? {} }).GH_TOKEN,
+              );
+              return { ...session, close: Effect.sync(() => void (closed += 1)) };
+            }),
+          ),
+      });
+
+      yield* thread.turn("same token");
+      assert.deepEqual(opened, ["token-1"]);
+      yield* thread.turn("renewed", { runtimePolicy: login("token-2", "work") });
+      // Reads outside a turn carry the session's opening policy and keep the live agent.
+      yield* harness.session.resumeThread({ providerThread: thread.currentProviderThread() });
+      assert.deepEqual(opened, ["token-1", "token-2"]);
+      assert.equal(closed, 1);
+
+      startShell = true;
+      yield* thread.turn("start a shell", { runtimePolicy: login("token-2", "work") });
+      yield* thread.turn("renewed again", { runtimePolicy: login("token-3", "work") });
+      const endShell = (id: string, stopped: boolean) =>
+        report({ ...shell, id, type: "ended", stopped, exitCode: 0, outputPath: undefined });
+      const notification = {
+        runtimePolicy: login("token-4", "home"),
+        createdBy: "agent",
+        creationSource: "server",
+      } as const;
+      // Nobody resends the wake for a finished shell, so it runs on the open agent.
+      yield* endShell("2", false);
+      yield* thread.turn(wakes[0]!.detail!, { ...notification, messageId: wakes[0]!.messageId! });
+      // Other notifications, such as delegated results, wait for the new account.
+      const refused = yield* Effect.flip(thread.startTurn("other account", notification));
+      assert.equal(makeProviderFailure({ cause: refused }).code, "background_work_running");
+      assert.deepEqual(opened, ["token-1", "token-2"]);
+      assert.equal(closed, 1);
+
+      yield* endShell("1", true);
+      yield* thread.turn("other account", { runtimePolicy: login("token-4", "home") });
+      assert.deepEqual(opened, ["token-1", "token-2", "token-4"]);
+    }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
 });
 
 const liveAgentOptions = (model: string, cwd: string, threadId: string, runtimeMode: RuntimeMode) =>
@@ -2723,12 +3072,17 @@ const fakeCursorBackend = Effect.gen(function* () {
     Buffer.concat([Buffer.from([0x08, 0x01]), protoField(15, Buffer.from("ctx")), protoField(10)]),
   );
   const models = ["composer-2"];
-  const runFrame = Buffer.alloc(5 + requestContextExec.length);
-  runFrame.writeUInt32BE(requestContextExec.length, 1);
-  requestContextExec.copy(runFrame, 5);
+  const updates: Array<Buffer> = [];
+  const frame = (message: Buffer) => {
+    const framed = Buffer.alloc(5 + message.length);
+    framed.writeUInt32BE(message.length, 1);
+    message.copy(framed, 5);
+    return framed;
+  };
   const backend = {
     requestContext,
     models,
+    updates,
     teamPolicy: undefined as
       | { readonly blockAllMcp?: boolean; readonly allowOnly?: string }
       | undefined,
@@ -2779,7 +3133,8 @@ const fakeCursorBackend = Effect.gen(function* () {
           return;
         case "/agent.v1.AgentService/RunSSE":
           response.writeHead(200, { "content-type": "application/connect+proto" });
-          response.write(runFrame);
+          response.write(frame(requestContextExec));
+          for (const update of updates) response.write(frame(protoField(1, update)));
           return;
         case "/aiserver.v1.BidiService/BidiAppend": {
           const appended = protoGet(Buffer.concat(chunks), 1);

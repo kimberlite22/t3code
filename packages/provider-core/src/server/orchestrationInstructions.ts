@@ -68,6 +68,7 @@ ${t3CodeOrchestrationSections(true, options).join("\n\n")}
 `;
 
 export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = t3CodeOrchestrationInstructions();
+const T3_CODE_DELEGATE_ONLY_INSTRUCTIONS = t3CodeOrchestrationSections(false).join("\n\n");
 
 export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
 
@@ -243,8 +244,12 @@ export function stripT3PromptInstructions(text: string): string {
   return text.slice(...t3UserTextRange(text));
 }
 
-const orchestrationInstructions = (hasDeviceTools: boolean, hasBrowserTools: boolean) =>
-  T3_CODE_ORCHESTRATION_INSTRUCTIONS +
+const orchestrationInstructions = (
+  hasDeviceTools: boolean,
+  hasBrowserTools: boolean,
+  nativeSubagents = true,
+) =>
+  (nativeSubagents ? T3_CODE_ORCHESTRATION_INSTRUCTIONS : T3_CODE_DELEGATE_ONLY_INSTRUCTIONS) +
   (hasBrowserTools ? `\n${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()}\n` : "") +
   (hasDeviceTools ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS}\n` : "");
 
@@ -261,6 +266,8 @@ export function t3OrchestrationPrompt(input: {
   readonly orchestrationDelivered: boolean;
   readonly deviceInstructionsDelivered: boolean;
   readonly browserInstructionsDelivered: boolean;
+  /** False sends every subagent through `delegate_task`, for providers whose own block the turn. */
+  readonly nativeSubagents?: boolean;
   /** Guidance for this provider's own tools, sent until `providerInstructionsDelivered`. */
   readonly providerInstructions?: string;
   readonly providerInstructionsDelivered?: boolean;
@@ -276,7 +283,13 @@ export function t3OrchestrationPrompt(input: {
             ? T3_CODE_DEVICE_TOOL_INSTRUCTIONS
             : undefined,
         ]
-      : [orchestrationInstructions(input.hasDeviceTools, input.hasBrowserTools)]),
+      : [
+          orchestrationInstructions(
+            input.hasDeviceTools,
+            input.hasBrowserTools,
+            input.nativeSubagents,
+          ),
+        ]),
     input.providerInstructionsDelivered === true ? undefined : input.providerInstructions,
   ].flatMap((part) => (part === undefined ? [] : [part.trim()]));
   return instructions.length === 0
