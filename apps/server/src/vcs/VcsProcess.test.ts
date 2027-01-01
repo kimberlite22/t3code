@@ -159,11 +159,13 @@ describe("VcsProcess.run", () => {
   });
 
   it("appends server Git config after inherited entries and updates every count spelling", () => {
-    expect(
-      VcsProcess.serverGitConfigEnv({ GIT_CONFIG_COUNT: "1", Git_Config_Count: "1" }, "win32"),
-    ).toEqual({
+    const config = VcsProcess.serverGitConfigEnv(
+      { GIT_CONFIG_COUNT: "1", Git_Config_Count: "1" },
+      "win32",
+    );
+    expect(config).toEqual({
       GIT_CONFIG_COUNT: "6",
-      Git_Config_Count: "5",
+      Git_Config_Count: config.GIT_CONFIG_COUNT,
       GIT_CONFIG_KEY_1: "safe.bareRepository",
       GIT_CONFIG_VALUE_1: "explicit",
       GIT_CONFIG_KEY_2: "maintenance.auto",

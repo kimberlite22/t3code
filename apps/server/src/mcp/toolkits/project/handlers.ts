@@ -690,7 +690,7 @@ const launchesThread = McpToolAccess.startsThreads(
           )?.supportedRuntimeModes,
         });
       }
-      const launchedFrom = McpInvocationContext.callerThread(scope);
+      const launchedFrom = asUser ? undefined : McpInvocationContext.callerThread(scope);
       // Only the link's own session names a parent or a workflow run there. An agent in a thread
       // a link started inherits `linkOrigin`, but no parent or run would own what it claimed.
       const fromLink = scope.client?.linked === true;

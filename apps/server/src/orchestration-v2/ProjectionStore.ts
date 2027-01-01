@@ -1642,7 +1642,8 @@ export const projectionReadsStoredRow = (event: OrchestrationV2DomainEvent) =>
   event.type === "thread.pull-request-link-updated" ||
   event.type === "thread.visit-recorded" ||
   (event.type === "provider-thread.updated" &&
-    pendingBackgroundTasksNeedStamps(event.payload.pendingBackgroundTasks ?? [])) ||
+    (event.runId != null ||
+      pendingBackgroundTasksNeedStamps(event.payload.pendingBackgroundTasks ?? []))) ||
   (event.type === "provider-turn.updated" && event.payload.tokenUsage === undefined);
 
 /** The projection stamps what adapters leave out of the tasks it stores. */
@@ -4283,15 +4284,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               break;
             }
             case "provider-thread.updated": {
-              const existingRows = yield* readProjectionRow(
-                writes,
-                sql<PayloadRow>`
+              const needsPrior = projectionReadsStoredRow(event);
+              const existingRows = needsPrior
+                ? yield* readProjectionRow(
+                    writes,
+                    sql<PayloadRow>`
                     SELECT payload_json
                     FROM orchestration_v2_projection_provider_threads
                     WHERE provider_thread_id = ${event.payload.id}
                     LIMIT 1
                   `,
-              );
+                  )
+                : [];
               const existing = existingRows[0];
               const payloadJson = yield* encodeProviderThreadPayload(
                 attributePendingBackgroundTasks(
@@ -4344,7 +4348,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 first_run_ordinal = excluded.first_run_ordinal,
                 last_run_ordinal = excluded.last_run_ordinal,
                 updated_at = excluded.updated_at,
-                payload_json = excluded.payload_json
+                                  -- An update without a run cannot receive background work. Preserve its owner's
+                  -- links in the upsert so ordinary metadata updates need no preliminary read.
+                  payload_json = ${
+                    needsPrior
+                      ? sql`excluded.payload_json`
+                      : sql`CASE
+                    WHEN json_type(payload_json, '$.backgroundWorkReceivers') = 'array'
+                    THEN json_set(excluded.payload_json, '$.backgroundWorkReceivers',
+                                  json_extract(payload_json, '$.backgroundWorkReceivers'))
+                    ELSE excluded.payload_json
+                  END`
+                  }
             `);
               if (
                 event.cleanup !== true &&

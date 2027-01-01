@@ -517,43 +517,32 @@ const layerBase: Layer.Layer<
 
     // Serialize commit and publish without holding the SQLite write lock across publish waits.
     const publishLane = yield* Semaphore.make(1);
-    const publishInOrder = <A, E, R>(
-      commit: (restore: typeof Effect.interruptible) => Effect.Effect<A, E, R>,
-      publish: (committed: A) => Effect.Effect<void>,
+    const withPublishLane = <A, E, R>(
+      write: (restore: typeof Effect.interruptible) => Effect.Effect<A, E, R>,
     ) =>
       Effect.uninterruptibleMask((restore) =>
-        // Cancellation may wait for or roll back the transaction. Once it commits,
-        // every subscriber must hear about it before this writer can exit.
-        // Otherwise a failed child run can leave its parent's task running.
         restore(publishLane.take(1)).pipe(
-          Effect.andThen(
-            commit(restore).pipe(Effect.tap(publish), Effect.ensuring(publishLane.release(1))),
-          ),
+          Effect.andThen(write(restore).pipe(Effect.ensuring(publishLane.release(1)))),
         ),
       );
 
-    // Waiting for the writer stays interruptible. Once the batch is sent it can commit, so from there
-    // publication completes even if the caller was interrupted meanwhile.
+    const publishInOrder = <A, E, R>(
+      commit: (restore: typeof Effect.interruptible) => Effect.Effect<A, E, R>,
+      publish: (committed: A) => Effect.Effect<void>,
+    ) => withPublishLane((restore) => commit(restore).pipe(Effect.tap(publish)));
+
+    // Waiting for the writer stays interruptible. Once sent, the batch may commit even if the
+    // caller is interrupted, so publish exactly what SQLite confirmed before releasing the lane.
     const commitAtomicAndPublish = <A, E, R>(
       commit: (batch: SqlClient.SqlClient["batch"]) => Effect.Effect<A, E, R>,
       publish: (committed: A) => Effect.Effect<void>,
     ) =>
-      Effect.uninterruptibleMask((restore) => {
-        let holdsLane = false;
+      withPublishLane((restore) => {
         let committedResult: { readonly value: A } | undefined;
-        const takeLane = publishLane.take(1).pipe(
-          Effect.andThen(
-            Effect.sync(() => {
-              holdsLane = true;
-            }),
-          ),
-          Effect.uninterruptible,
-        );
         return restore(
           NodeSqliteClient.withAtomicBatches(sql, (batch) =>
             Effect.uninterruptible(
-              takeLane.pipe(
-                Effect.andThen(commit(batch)),
+              commit(batch).pipe(
                 Effect.tap((value) =>
                   sql.afterCommit(
                     Effect.sync(() => {
@@ -567,11 +556,7 @@ const layerBase: Layer.Layer<
         ).pipe(
           Effect.ensuring(
             Effect.suspend(() =>
-              (committedResult !== undefined ? publish(committedResult.value) : Effect.void).pipe(
-                Effect.ensuring(
-                  Effect.suspend(() => (holdsLane ? publishLane.release(1) : Effect.void)),
-                ),
-              ),
+              committedResult !== undefined ? publish(committedResult.value) : Effect.void,
             ),
           ),
         );

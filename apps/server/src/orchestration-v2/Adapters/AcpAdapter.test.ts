@@ -3165,6 +3165,7 @@ describe("AcpAdapter", () => {
       Effect.gen(function* () {
         const scheduled = yield* Deferred.make<Duration.Input>();
         let sendLate = Effect.void;
+        let replyPending = true;
         const acp = yield* openAcpHarness({
           testHooks: {
             onDeferredFinalizeScheduled: (delay) =>
@@ -3172,7 +3173,7 @@ describe("AcpAdapter", () => {
           },
           flavor: {
             deferFinalizeForBackgroundWork: true,
-            hasPendingReply: () => Effect.succeed(true),
+            hasPendingReply: () => Effect.succeed(replyPending),
             executedModel: () => sendLate.pipe(Effect.as(undefined)),
           },
           runtime: {
@@ -3198,7 +3199,9 @@ describe("AcpAdapter", () => {
           },
         });
         const turn = yield* acp.thread.startTurn("run");
-        yield* TestClock.adjust(yield* Deferred.await(scheduled));
+        const delay = yield* Deferred.await(scheduled);
+        replyPending = false;
+        yield* TestClock.adjust(delay);
         yield* turn.awaitTerminal();
         const rows = acp.items().filter((item) => item.type === "command_execution");
         const row = rows.findLast((item) => item.input === "make");

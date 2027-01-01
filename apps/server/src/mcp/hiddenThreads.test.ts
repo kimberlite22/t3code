@@ -341,6 +341,7 @@ it.layer(layerTest)("threads the user hides from agents", (it) => {
       const createdThread = (yield* projections.getThreadProjection(created[0]!.threadId)).thread;
       assert.equal(createdThread.createdBy, "user");
       assert.isTrue(createdThread.startedByAgent);
+      assert.isUndefined(createdThread.launchedFrom);
       assert.deepEqual(
         projection.messages.map(({ text, createdBy, creationSource, senderThreadId }) => ({
           text,
