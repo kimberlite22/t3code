@@ -295,6 +295,8 @@ export const OrchestrationV2AppThreadLineage = Schema.Struct({
   workflowStep: Schema.optional(Schema.Boolean),
   /** A peer thread of a message swarm, which the thread's `swarm` origin names. */
   swarmPeer: Schema.optional(Schema.Boolean),
+  /** A subagent delegated into a project chosen for it, where it stays when its parent moves. */
+  ownProject: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2AppThreadLineage = typeof OrchestrationV2AppThreadLineage.Type;
 

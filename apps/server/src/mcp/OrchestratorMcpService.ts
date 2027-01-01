@@ -2649,7 +2649,7 @@ const make = Effect.gen(function* () {
         Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
       );
       options = savedModelOptions(
-        resolveProjectSettings(settings, input.parent.thread.projectId).settings,
+        resolveProjectSettings(settings, input.projectId ?? input.parent.thread.projectId).settings,
         provider,
         model,
       );
@@ -4185,25 +4185,30 @@ const make = Effect.gen(function* () {
           "branch can only be used with isolation 'worktree'.",
         );
       }
+      const ownFolder =
+        otherProject === undefined || isRetryOfAcceptedDelegation
+          ? undefined
+          : yield* threadLaunch
+              .admitChild({ commandId, projectId: childProjectId, text: input.task })
+              .pipe(Effect.mapError((error) => failure("invalid_request", error.message)));
+      const prepareWorktree =
+        input.isolation === "worktree" && !isRetryOfAcceptedDelegation && ownFolder === undefined;
       const nonGitProject =
-        input.isolation === "worktree" && !isRetryOfAcceptedDelegation
-          ? yield* threadLaunch.isNonGitProject(childProjectId)
-          : false;
-      if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation && nonGitProject) {
+        prepareWorktree && (yield* threadLaunch.isNonGitProject(childProjectId));
+      if (ownFolder !== undefined) {
+        workspaceStrategy = { type: "existing_worktree", worktreePath: ownFolder };
+      } else if (nonGitProject) {
         const repositories = yield* childRepositories();
         // A plain project folder has no commit of its own: each repository starts from the
         // parent's branch where it has it, and `HEAD` leaves it on its default branch.
         workspaceStrategy = {
           type: "worktree",
           baseRef: sourceBranch ?? "HEAD",
+          ...(otherProject === undefined ? {} : { startFromOrigin: true }),
           ...(input.branch === undefined ? {} : { branch: input.branch }),
           ...repositories,
         };
-      } else if (
-        input.isolation === "worktree" &&
-        !isRetryOfAcceptedDelegation &&
-        otherProject !== undefined
-      ) {
+      } else if (prepareWorktree && otherProject !== undefined) {
         // The parent's commit is not in this repository, so the child starts from its default
         // branch, freshly fetched, and not from whatever its folder has checked out.
         const { workspaceRoot } = otherProject;
@@ -4215,7 +4220,7 @@ const make = Effect.gen(function* () {
           startFromOrigin: true,
           ...(yield* childRepositories()),
         };
-      } else if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
+      } else if (prepareWorktree) {
         const project = yield* requireProject(parent.thread.projectId);
         const base = yield* gitDriver
           .resolveCommit({
@@ -4294,7 +4299,7 @@ const make = Effect.gen(function* () {
           branch: freeBranchName(input.branch, branchLists),
         };
       }
-      if (otherProject !== undefined && workspaceStrategy !== undefined) {
+      if (otherProject !== undefined && workspaceStrategy?.type === "worktree") {
         yield* threadLaunch
           .checkWorktreeBase({ projectId: childProjectId, workspaceStrategy })
           .pipe(
@@ -4630,6 +4635,19 @@ const make = Effect.gen(function* () {
           return yield* failure(
             "parent_not_active",
             "Thread creation requires an active run owned by this MCP provider session.",
+          );
+        }
+        // Checked for the whole batch first, so a refusal creates nothing.
+        if (
+          input.threads.some(
+            ({ target }) =>
+              PeerForwarding.remoteTarget(scope, target?.environmentId) !== undefined ||
+              (target?.projectId !== undefined && target.projectId !== parent.thread.projectId),
+          )
+        ) {
+          return yield* failure(
+            "invalid_request",
+            "create_threads makes threads in this thread's project. Omit target.projectId and target.environmentId, or use t3_thread_launch with projectId or environmentId for another one.",
           );
         }
         const parentNodeId = parentRun.rootNodeId;
