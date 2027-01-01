@@ -4795,19 +4795,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         });
 
       // The run-update listener places failure holds after the terminal event commits.
-      const awaitHeld = (key: string) =>
-        Effect.gen(function* () {
-          const run = yield* runFor(key);
-          yield* eventSink.stream({ threadId, afterSequence: 0, eventType: "run.updated" }).pipe(
-            Stream.filter(
-              (stored) =>
-                stored.event.type === "run.updated" &&
-                stored.event.payload.id === run.id &&
-                stored.event.payload.queueHeld === true,
-            ),
-            Stream.runHead,
-          );
-        });
+      const awaitHeld = (runId: RunId) =>
+        eventSink.stream({ threadId, afterSequence: 0, eventType: "run.updated" }).pipe(
+          Stream.filter(
+            (stored) =>
+              stored.event.type === "run.updated" &&
+              stored.event.payload.id === runId &&
+              stored.event.payload.queueHeld === true,
+          ),
+          Stream.runHead,
+        );
       return { send, runFor, end, startedRunIds, releasedAfter, awaitHeld };
     });
 
@@ -4861,23 +4858,24 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         yield* eventSink.write({ events: [event] });
         yield* reactor.handle(event);
       });
-      const wakeStatus = Effect.map(
-        orchestrator.getThreadProjection(threadId),
-        ({ runs }) =>
-          runs.find(
-            ({ userMessageId }) =>
-              userMessageId === `message:delegated-task-question:${threadId}:${requestId}`,
-          )?.status,
+      const wakeRun = Effect.map(orchestrator.getThreadProjection(threadId), ({ runs }) =>
+        runs.find(
+          ({ userMessageId }) =>
+            userMessageId === `message:delegated-task-question:${threadId}:${requestId}`,
+        ),
       );
 
       yield* updateQuestion("pending");
       yield* parent.end("work", "failed");
-      assert.equal(yield* wakeStatus, "queued");
+      const question = yield* wakeRun;
+      assert.isDefined(question);
+      assert.equal(question.status, "queued");
+      yield* parent.awaitHeld(question.id);
       assert.equal((yield* orchestrator.getThreadShell(threadId))?.status, "failed");
 
       yield* TestClock.adjust("1 second");
       yield* updateQuestion("resolved");
-      assert.equal(yield* wakeStatus, "cancelled");
+      assert.equal((yield* wakeRun)?.status, "cancelled");
       assert.equal((yield* orchestrator.getThreadShell(threadId))?.status, "failed");
     }).pipe(Effect.provide(DelegatedTaskQuestionReactor.layer)),
   );
@@ -4903,7 +4901,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           workspacePreparation: { type: "worktree", baseRef: "main" },
           startedAt: null,
         });
-        yield* dispatcher.awaitHeld("held");
+        yield* dispatcher.awaitHeld((yield* dispatcher.runFor("held")).id);
         if (release !== "unresolved") yield* dispatcher.send("later", "agent", true);
         // The failed setup never produced the thread's worktree.
         const { thread } = yield* orchestrator.getThreadProjection(threadId);
