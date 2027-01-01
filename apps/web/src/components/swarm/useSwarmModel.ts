@@ -5,7 +5,10 @@ import {
   formatSelectedEffort,
   formatSubagentEffort,
 } from "@t3tools/client-runtime/state/thread-execution";
-import type { EnvironmentId, ModelSelection, ScopedThreadRef, SwarmPeer } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { SwarmPeer } from "@t3tools/contracts/swarm";
 import { useMessages } from "gt-react";
 
 import { providersIgnoringCheckedAtAtom } from "~/state/server";

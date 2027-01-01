@@ -1,17 +1,20 @@
-import type {
-  ChatAttachment,
-  ModelSelection,
-  OrchestrationV2ThreadProjection,
-  ThreadTokenUsageSnapshot,
-  OrchestrationV2ContextHandoff,
-  OrchestrationV2HistoricalMessage,
-  OrchestrationV2ProviderThread,
-  OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
-import { isCompactionCommandMessage, withMessageSenderNote } from "@t3tools/contracts";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ContextHandoff,
+  type OrchestrationV2HistoricalMessage,
+  type OrchestrationV2ProviderThread,
+  type OrchestrationV2Run,
+  type OrchestrationV2TurnItem,
+  isCompactionCommandMessage,
+  withMessageSenderNote,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ThreadTokenUsageSnapshot } from "@t3tools/contracts/providerRuntime";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 
 import * as Config from "effect/Config";
+import * as DateTime from "effect/DateTime";
 
 export const DEFAULT_HANDOFF_TOKEN_CAP = 16_000;
 const HANDOFF_BYTE_CAP = 64_000;
@@ -71,6 +74,40 @@ export function latestNativeContextUsage(
   return latest;
 }
 
+/** The `/compact` run that rewrote the native context after `reportedAt`, making that usage stale. */
+export function compactionSinceUsage<
+  Run extends Pick<
+    OrchestrationV2Run,
+    "providerThreadId" | "status" | "startedAt" | "userMessageId"
+  >,
+>(
+  projection: {
+    readonly runs: ReadonlyArray<Run>;
+    readonly messages: ReadonlyArray<
+      Pick<
+        OrchestrationV2ThreadProjection["messages"][number],
+        "id" | "role" | "text" | "attachments"
+      >
+    >;
+  },
+  providerThreadId: OrchestrationV2ProviderThread["id"],
+  reportedAt: string,
+) {
+  const compactions = new Set(
+    projection.messages.filter(isCompactionCommandMessage).map((message) => message.id),
+  );
+  if (compactions.size === 0) return undefined;
+  const reported = Date.parse(reportedAt);
+  return projection.runs.findLast(
+    (run) =>
+      run.status === "completed" &&
+      run.providerThreadId === providerThreadId &&
+      compactions.has(run.userMessageId) &&
+      run.startedAt !== null &&
+      DateTime.toEpochMillis(run.startedAt) > reported,
+  );
+}
+
 /** Native occupancy survives selection changes; the previous model window and compaction threshold do not. */
 export function contextUsageForHandoff(input: {
   readonly sameNativeThread: boolean;
@@ -111,6 +148,19 @@ export function handoffByteCap(tokenCap: number): number {
   return Math.min(HANDOFF_BYTE_CAP, tokenCap * 4);
 }
 
+/** The tokens a handoff shares with the native session. None are left once that session fills it. */
+export function handoffWindow(input: {
+  readonly providerThread: Pick<OrchestrationV2ProviderThread, "contextUsage">;
+  readonly modelContextWindow?: number | undefined;
+}): number {
+  const usage = input.providerThread.contextUsage;
+  return Math.min(
+    input.modelContextWindow ?? usage?.maxTokens ?? 128_000,
+    usage?.maxTokens ?? Infinity,
+    usage?.autoCompactThreshold ?? Infinity,
+  );
+}
+
 // One UTF-8 byte per remaining token keeps the native context window reservation pessimistic.
 export function handoffBudget(input: {
   readonly tokenCap: number;
@@ -121,11 +171,7 @@ export function handoffBudget(input: {
   readonly modelContextWindow?: number | undefined;
 }): number {
   const usage = input.providerThread.contextUsage;
-  const window = Math.min(
-    input.modelContextWindow ?? usage?.maxTokens ?? 128_000,
-    usage?.maxTokens ?? Infinity,
-    usage?.autoCompactThreshold ?? Infinity,
-  );
+  const window = handoffWindow(input);
   const native = usage?.usedTokens ?? input.nativeContextEstimate;
   const current =
     Buffer.byteLength(JSON.stringify(input.userText)) + attachmentTokenAllowance(input.attachments);
@@ -179,6 +225,21 @@ export function historicalMessage(
         item.output ?? "",
       ].join("\n");
       break;
+    case "dynamic_tool":
+      // Handoff reads strip tool arguments and results; the item ID lets the next provider read them.
+      text = `Tool call: ${item.toolName ?? "unknown"} (arguments and result not included)`;
+      break;
+    case "web_search": {
+      const refs = new Set([
+        ...(item.patterns ?? []),
+        ...(item.results ?? []).flatMap((result) => result.url ?? []),
+      ]);
+      const listed = [...refs]
+        .slice(0, 5)
+        .map((ref) => ref.slice(0, 300).replace(/[\uD800-\uDBFF]$/u, ""));
+      text = `Web search: ${listed.join(", ") || item.title} (results not included)`;
+      break;
+    }
     case "error":
       text = item.failure.message;
       break;
@@ -203,6 +264,10 @@ export function historicalMessage(
     providerThreadId: item.providerThreadId,
     status: item.status,
     kind: item.type,
+    ...(item.type === "user_message" &&
+    (item.createdBy !== "user" || item.scheduledTaskId !== undefined)
+      ? { automatedPrompt: true }
+      : {}),
     // History drops attachments, so classify now; a /compact with files is an ordinary prompt.
     ...(item.type === "user_message" &&
     isCompactionCommandMessage({ role: "user", text: item.text })
@@ -232,7 +297,8 @@ function renderHistoricalMessage(
   previous?: OrchestrationV2HistoricalMessage,
 ): string {
   const source = sameHistoricalRun(message, previous) ? sameRunSource : fullSource(message);
-  return `[Historical ${message.role}; ${message.kind}; ${source}; item=${message.itemId}; status=${message.status}${message.runStatus === undefined ? "" : `; run-status=${message.runStatus}`}]\n${message.text}`;
+  const attached = `${message.attachedComments === undefined ? "" : `\n${message.attachedComments}`}${message.attachedExcerpts === undefined ? "" : `\n${message.attachedExcerpts}`}`;
+  return `[Historical ${message.role}; ${message.kind}; ${source}; item=${message.itemId}; status=${message.status}${message.runStatus === undefined ? "" : `; run-status=${message.runStatus}`}]\n${message.text}${attached}`;
 }
 
 export function historyResponseItems(
@@ -278,8 +344,15 @@ export function historyCost(
   );
 }
 
+export type HistoricalAttachedContext = Pick<
+  OrchestrationV2HistoricalMessage,
+  "attachedComments" | "attachedExcerpts"
+>;
+
 const MAX_LISTED_OMITTED_ITEMS = 20;
 const CONVERSATION_KINDS = new Set(["user_message", "assistant_message", "proposed_plan", "error"]);
+// These carry only a name and an item ID, so they never stand in for the newest outcome.
+const REFERENCE_KINDS = new Set(["dynamic_tool", "web_search"]);
 
 const historicalItemCost = (message: OrchestrationV2HistoricalMessage) =>
   Math.max(
@@ -341,6 +414,11 @@ function makeContextBuilder(input: {
 
 export function selectHistory(input: {
   readonly messages: ReadonlyArray<OrchestrationV2HistoricalMessage>;
+  /** Comments and excerpts for the message at an index, asked only of messages that were selected. */
+  readonly attached?: (
+    index: number,
+    message: OrchestrationV2HistoricalMessage,
+  ) => HistoricalAttachedContext | undefined;
   readonly humanMessageIds?: ReadonlySet<string>;
   readonly replayPreparedHistory?: boolean;
   readonly coverage: string;
@@ -363,15 +441,47 @@ export function selectHistory(input: {
     if (cost > remaining) return;
     selected.add(index);
     remaining -= cost;
+    // Only conversation messages carry attached context, and they are all placed before it is asked for.
+    if (input.attached !== undefined) unasked.push(index);
+  };
+  const expanded = new Map<number, OrchestrationV2HistoricalMessage>();
+  const expand = (index: number, context: HistoricalAttachedContext, added: string) => {
+    // Both delivery forms escape the added text the same way, so its own size is the whole cost.
+    const extra = jsonByteLength(`\n${added}`) - 2;
+    if (extra > remaining) return false;
+    expanded.set(index, { ...(expanded.get(index) ?? messages[index]!), ...context });
+    remaining -= extra;
+    return true;
+  };
+  const unasked: Array<number> = [];
+  const excerpts: Array<readonly [index: number, attachedExcerpts: string]> = [];
+  // What the user attached goes in before later picks can take its room: no read recovers it,
+  // unlike an omitted item. It is added to a message that already has its place, never weighed
+  // with it. Within a batch every comment comes before any excerpt.
+  const addAttached = () => {
+    for (const index of unasked.splice(0)) {
+      const { attachedComments, attachedExcerpts } =
+        input.attached?.(index, messages[index]!) ?? {};
+      // An excerpt is no use without the comment made on it.
+      if (attachedComments !== undefined && !expand(index, { attachedComments }, attachedComments))
+        continue;
+      if (attachedExcerpts !== undefined) excerpts.push([index, attachedExcerpts]);
+    }
+    for (const [index, attachedExcerpts] of excerpts.splice(0)) {
+      expand(index, { attachedExcerpts }, attachedExcerpts);
+    }
   };
   // Tool items also carry role "assistant", so priority goes by kind. Conversation fills before
   // tool activity, except the latest activity item (the newest outcome) and the latest file change.
   const isTurn = (message: OrchestrationV2HistoricalMessage) =>
     CONVERSATION_KINDS.has(message.kind);
-  // The original request slots include agent and scheduled messages. Only recovery below
-  // has author information, from the source turn items before they become stored history.
   const isRequest = (message: OrchestrationV2HistoricalMessage) =>
     message.kind === "user_message" && !message.usageLimitResume && !isCompactionCommand(message);
+  const isUserInstruction = (message: OrchestrationV2HistoricalMessage) =>
+    !message.automatedPrompt && isRequest(message);
+  tryAdd(messages.findLastIndex(isUserInstruction));
+  tryAdd(messages.findIndex(isUserInstruction));
+  // An automated prompt may be the thread's brief: it yields to typed instructions, not to a reply.
   const latestInstruction = messages.findLastIndex(isRequest);
   tryAdd(latestInstruction);
   tryAdd(messages.findLastIndex((message) => message.kind === "assistant_message"));
@@ -386,11 +496,15 @@ export function selectHistory(input: {
   tryAdd(
     messages.findLastIndex((message) => isRequest(message) && hasSkillInvocation(message.text)),
   );
-  tryAdd(messages.findLastIndex((message) => !isTurn(message)));
+  tryAdd(
+    messages.findLastIndex((message) => !isTurn(message) && !REFERENCE_KINDS.has(message.kind)),
+  );
   tryAdd(messages.findLastIndex((message) => message.kind === "file_change"));
+  addAttached();
   for (let index = messages.length - 1; index >= 0; index--) {
     if (isTurn(messages[index]!)) tryAdd(index);
   }
+  addAttached();
   for (let index = messages.length - 1; index >= 0; index--) tryAdd(index);
   const recoveredItemIds: Array<OrchestrationV2HistoricalMessage["itemId"]> = [];
   if (
@@ -409,8 +523,7 @@ export function selectHistory(input: {
     }
     if (missed.length > 0) {
       remaining += sharedRunSavings(messages, selected);
-      // Stored messages have no author metadata. At delivery, only restore the complete
-      // prepared history. A smaller window must still use the original selection order.
+      // Restore a complete prepared history or keep the original selection order.
       const baseline = input.replayPreparedHistory ? new Set(selected) : undefined;
       for (const index of missed) {
         tryAdd(index);
@@ -426,12 +539,18 @@ export function selectHistory(input: {
       }
     }
   }
+  addAttached();
   const omittedItemIds = messages
     .filter((_, index) => !selected.has(index))
     .map((message) => message.itemId);
   const omittedItems = maxOmitted - selected.size;
   return {
-    messages: messages.filter((_, index) => selected.has(index)),
+    messages:
+      expanded.size === 0
+        ? messages.filter((_, index) => selected.has(index))
+        : Array.from(selected)
+            .sort((a, b) => a - b)
+            .map((index) => expanded.get(index) ?? messages[index]!),
     omittedItemIds,
     context: contextFor(selected.size, omittedItems, [...priorOmittedIds, ...omittedItemIds]),
     omittedItems,
@@ -445,6 +564,11 @@ export function selectHistory(input: {
  */
 export function selectDeliveredHistory(input: {
   readonly messages: ReadonlyArray<OrchestrationV2HistoricalMessage>;
+  /** Comments and excerpts for the message at an index, asked only of messages that were selected. */
+  readonly attached?: (
+    index: number,
+    message: OrchestrationV2HistoricalMessage,
+  ) => HistoricalAttachedContext | undefined;
   readonly deferredIndices: ReadonlySet<number>;
   readonly coverage: string;
   readonly omittedItems: number;
@@ -453,9 +577,18 @@ export function selectDeliveredHistory(input: {
   readonly baselineOmittedItemIds: ReadonlyArray<string>;
   readonly budget: number;
 }) {
-  const baselineMessages = input.messages.filter((_, index) => !input.deferredIndices.has(index));
+  const baselineIndices = input.messages.flatMap((_, index) =>
+    input.deferredIndices.has(index) ? [] : [index],
+  );
+  const baselineMessages = baselineIndices.map((index) => input.messages[index]!);
   const baseline = selectHistory({
     messages: baselineMessages,
+    ...(input.attached
+      ? {
+          attached: (index: number, message: OrchestrationV2HistoricalMessage) =>
+            input.attached?.(baselineIndices[index]!, message),
+        }
+      : {}),
     coverage: input.coverage,
     omittedItems: input.baselineOmittedItems,
     omittedItemIds: input.baselineOmittedItemIds,
@@ -467,13 +600,14 @@ export function selectDeliveredHistory(input: {
     if (input.deferredIndices.has(index)) continue;
     if (
       baseCursor < baseline.messages.length &&
-      input.messages[index] === baseline.messages[baseCursor]
+      input.messages[index]?.itemId === baseline.messages[baseCursor]?.itemId
     ) {
       selected.add(index);
       baseCursor++;
     }
   }
   if (selected.size === input.messages.length) return baseline;
+  const baselineById = new Map(baseline.messages.map((message) => [message.itemId, message]));
   const { maxOmitted, widestIds, priorOmittedIds, contextFor } = makeContextBuilder({
     messages: input.messages,
     coverage: input.coverage,
@@ -484,7 +618,9 @@ export function selectDeliveredHistory(input: {
   let remaining =
     input.budget - historyCost([], contextFor(input.messages.length, maxOmitted, widestIds, true));
   for (const index of selected) {
-    remaining -= historicalItemCost(input.messages[index]!);
+    remaining -= historicalItemCost(
+      baselineById.get(input.messages[index]!.itemId) ?? input.messages[index]!,
+    );
   }
   remaining += sharedRunSavings(input.messages, selected);
   const recoveredItemIds: Array<OrchestrationV2HistoricalMessage["itemId"]> = [];
@@ -507,7 +643,9 @@ export function selectDeliveredHistory(input: {
     .map((message) => message.itemId);
   const omittedItems = maxOmitted - selected.size;
   const context = contextFor(selected.size, omittedItems, [...priorOmittedIds, ...omittedItemIds]);
-  const candidateMessages = input.messages.filter((_, index) => selected.has(index));
+  const candidateMessages = input.messages
+    .filter((_, index) => selected.has(index))
+    .map((message) => baselineById.get(message.itemId) ?? message);
   if (historyCost(candidateMessages, context) > input.budget) return baseline;
   return {
     messages: candidateMessages,

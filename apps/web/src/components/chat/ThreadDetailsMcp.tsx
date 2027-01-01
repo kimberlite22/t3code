@@ -1,5 +1,6 @@
-import type { ThreadMcpInsights } from "@t3tools/contracts";
-import type { AsyncResult, Atom } from "effect/reactivity";
+import type { ThreadMcpInsights } from "@t3tools/contracts/agentTools";
+import type * as AsyncResult from "effect/reactivity/AsyncResult";
+import type * as Atom from "effect/reactivity/Atom";
 import { T, useGT, Var } from "gt-react";
 import { CableIcon, ChevronRightIcon, RefreshCwIcon } from "lucide-react";
 import { Fragment, useId, useState } from "react";

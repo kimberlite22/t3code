@@ -7,7 +7,8 @@ import {
   swarmLook,
   swarmSnippet,
 } from "@t3tools/client-runtime/swarm";
-import type { ScopedThreadRef, SwarmDetails, SwarmMessage, SwarmPeer } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { SwarmDetails, SwarmMessage, SwarmPeer } from "@t3tools/contracts/swarm";
 import { formatTokens } from "@t3tools/shared/usageFormat";
 import * as DateTime from "effect/DateTime";
 import { T, useGT, useLocale, Var } from "gt-react";
@@ -270,6 +271,7 @@ function PeerRow({
   const elapsed =
     state === "working" && startedAt ? (
       <AgentElapsed
+        environmentId={threadRef.environmentId}
         agent={{
           status: "running",
           startedAt: DateTime.formatIso(startedAt),

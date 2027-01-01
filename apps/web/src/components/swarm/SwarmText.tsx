@@ -1,5 +1,6 @@
 import { swarmMember, swarmMentions } from "@t3tools/client-runtime/swarm";
-import type { ScopedThreadRef, SwarmDetails, SwarmPeer } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { SwarmDetails, SwarmPeer } from "@t3tools/contracts/swarm";
 import {
   formatComposerContextHref,
   toComposerContextId,

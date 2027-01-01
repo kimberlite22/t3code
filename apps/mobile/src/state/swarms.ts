@@ -4,8 +4,9 @@ import {
   createSwarmListAtom,
   NO_SWARMS,
 } from "@t3tools/client-runtime/state/swarms";
-import type { ScopedThreadRef, SwarmSummary } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { SwarmSummary } from "@t3tools/contracts/swarm";
+import * as Atom from "effect/reactivity/Atom";
 import { useMemo } from "react";
 
 import { environmentCatalog } from "../connection/catalog";

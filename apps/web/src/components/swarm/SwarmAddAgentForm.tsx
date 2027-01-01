@@ -1,13 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { isValidSwarmAgentName, normalizeSwarmAgentName } from "@t3tools/client-runtime/swarm";
-import type {
-  EnvironmentId,
-  ModelSelection,
-  ProjectId,
-  ProviderInstanceId,
-  ScopedThreadRef,
-  SwarmPeer,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { SwarmPeer } from "@t3tools/contracts/swarm";
 import { createModelSelection } from "@t3tools/shared/model";
 import { T, useGT, useMessages } from "gt-react";
 import { XIcon } from "lucide-react";
@@ -95,7 +92,7 @@ export function SwarmAgentModelControls({
         modelOptionsByInstance={model.optionsByInstance}
         isComposerOwned={false}
         disabled={disabled}
-        triggerAriaLabel={gt`Model for new agents: ${{ model: shown.model }}`}
+        settingLabel={gt`Model for new agents: ${{ model: shown.model }}`}
         onInstanceModelChange={(instanceId: ProviderInstanceId, slug: string) => {
           // Picking the same model again keeps its effort and other options.
           if (instanceId === shown.instanceId && slug === shown.model) return;

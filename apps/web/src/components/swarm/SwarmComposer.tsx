@@ -7,12 +7,10 @@ import {
   swarmMentions,
   swarmMentionTargets,
 } from "@t3tools/client-runtime/swarm";
-import type {
-  EnvironmentId,
-  ScopedThreadRef,
-  ServerProviderSkill,
-  SwarmDetails,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ServerProviderSkill } from "@t3tools/contracts/server";
+import type { SwarmDetails } from "@t3tools/contracts/swarm";
 import * as Schema from "effect/Schema";
 import { T, useGT, useMessages } from "gt-react";
 import {

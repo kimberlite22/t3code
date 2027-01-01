@@ -1,8 +1,10 @@
 import {
   OrchestratorMcpFailure,
-  OrchestrationV2DispatchCommandResult,
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadInterruptResult,
+} from "@t3tools/contracts/orchestratorMcp";
+import { OrchestrationV2DispatchCommandResult } from "@t3tools/contracts/orchestrationV2";
+import {
   Swarm,
   SwarmPeer,
   SwarmStranded,
@@ -11,8 +13,8 @@ import {
   SwarmMessage,
   SwarmDetails,
   SwarmPage,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/swarm";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 
@@ -20,7 +22,10 @@ import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Stream from "effect/Stream";
-import { HttpBody, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { PeerLinks } from "./PeerLinks.ts";
 import { PeerMcpClient } from "./PeerMcpClient.ts";
 import { invalid, SwarmReply, type Host } from "../orchestration-v2/SwarmEngine.ts";

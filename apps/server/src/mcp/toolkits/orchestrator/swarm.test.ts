@@ -65,8 +65,12 @@ it.effect("offers the three schemas through search with no direct registration",
       expect(exposure.isListed("fixed", tool.name, "deferred-proxy")).toBe(false);
     }
     const matches = yield* exposure.search("fixed", "swarm_*", { mode: "deferred-proxy" });
-    expect(matches.map((t) => t.name).sort()).toEqual(["swarm_manage", "swarm_post", "swarm_read"]);
-    for (const entry of matches)
+    expect(matches.tools.map((t) => t.name).sort()).toEqual([
+      "swarm_manage",
+      "swarm_post",
+      "swarm_read",
+    ]);
+    for (const entry of matches.tools)
       expect(entry.inputSchema).toMatchObject({
         type: "object",
         properties: { swarmId: { type: "string" } },

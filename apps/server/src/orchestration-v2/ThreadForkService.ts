@@ -1,5 +1,5 @@
+import { ContextTransferId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  ContextTransferId,
   OrchestrationV2Actor,
   OrchestrationV2AppThread,
   OrchestrationV2ContextSourcePoint,
@@ -11,8 +11,7 @@ import {
   OrchestrationV2ThreadProjection,
   sideChatContextThreadId,
   ThreadGroup,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -103,15 +102,18 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
           cause: forkableSourceRunStatusError(sourceRun),
         });
       }
-      // The remote parent delegated the source thread, not its forks.
-      // Nor is a fork a step of the run or a peer of the swarm its source was in, or part of its move.
+      // The remote parent delegated the source thread, and an agent launched it, not its forks.
+      // Nor is a fork a step of the run its source was one of, or part of its move.
       const {
         delegatedFrom: _delegatedFrom,
+        launchedFrom: _launchedFrom,
         delegatedFromHidden: _delegatedFromHidden,
         workflowRun: _workflowRun,
         swarm: _swarm,
         startedByAgent: _startedByAgent,
         handoff: _handoff,
+        movedFrom: _movedFrom,
+        settleOnMerge: _settleOnMerge,
         movedSubagentBranches: _movedSubagentBranches,
         // The source's rewind and queued one-off review request stay with the source thread.
         rollbackRequestId: _rollbackRequestId,
@@ -129,16 +131,18 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         ...(input.group === undefined ? {} : { group: input.group }),
         // PR context follows the conversation; watches and review ownership stay with the source.
         pullRequests: input.sourceProjection.thread.pullRequests?.map(
-          ({ watch: _watch, reviewTarget: _reviewTarget, ...link }) => link,
+          ({ watch: _watch, endedWatch: _endedWatch, reviewTarget: _reviewTarget, ...link }) =>
+            link,
         ),
         createdBy: input.createdBy,
         creationSource: input.creationSource,
         id: input.targetThreadId,
         title: input.title ?? `${input.sourceProjection.thread.title} fork`,
-        // The source's title job and rename stay with the source thread.
+        // The source's title job and rename stay with the source thread. An agent's title is a
+        // chosen name; the one a client sends is a stand-in ("X fork") the first message replaces.
         titleRegeneration: null,
         lastTitleRegeneration: null,
-        titleRenamed: false,
+        titleRenamed: input.createdBy === "agent" && input.title !== undefined,
         activeProviderThreadId: null,
         lineage: {
           parentThreadId: input.sourceProjection.thread.id,
@@ -170,6 +174,7 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         autoSettleDisabledAt: null,
         // A guest link belongs to the thread it was made for.
         guestShare: null,
+        lastResultAt: null,
         lastVisitedAt: null,
         // A fork is a new thread; it does not inherit how often the source was opened.
         opens: null,

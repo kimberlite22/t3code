@@ -18,15 +18,10 @@ import {
   swarmMember,
   swarmRecipients,
 } from "@t3tools/client-runtime/swarm";
-import {
-  AuthOrchestrationOperateScope,
-  type ContextMenuItem,
-  type ContextMenuSource,
-  type ScopedThreadRef,
-  type SwarmDetails,
-  type SwarmMessage,
-  type SwarmPeer,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { ContextMenuItem, ContextMenuSource } from "@t3tools/contracts/ipc";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { SwarmDetails, SwarmMessage, SwarmPeer } from "@t3tools/contracts/swarm";
 import { useNavigate } from "@tanstack/react-router";
 import { msg, useGT, useMessages } from "gt-react";
 import {

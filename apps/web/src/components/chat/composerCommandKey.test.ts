@@ -37,6 +37,7 @@ function setup(prompt: string, composerRichTextEnabled: boolean) {
         focus: vi.fn(),
         focusAt: vi.fn(),
         focusAtEnd: vi.fn(),
+        focusWhereLeft: vi.fn(),
         pasteAtCodeBlockEnd: () => false,
         readSelectionRange: () => ({ start: prompt.length, end: prompt.length }),
         captureAttachmentInsertion: () => undefined,
@@ -53,13 +54,13 @@ function setup(prompt: string, composerRichTextEnabled: boolean) {
       },
     },
     composerMenuItemsRef: { current: [] },
-    activeComposerMenuItemRef: { current: null },
+    readActiveComposerMenuItemId: () => null,
     setComposerDraftPrompt: vi.fn(),
     setComposerDraftThreadContexts: vi.fn(),
     setComposerDraftEnvironmentContexts: vi.fn(),
     setComposerCursor: vi.fn(),
     setComposerTrigger: vi.fn(),
-    setComposerHighlightedItemId: vi.fn(),
+    clearComposerHighlight: vi.fn(),
     dismissComposerTrigger: vi.fn(),
     nudgeComposerMenuHighlight: vi.fn(),
     onSelectComposerItem: vi.fn(),
@@ -164,6 +165,20 @@ it("sends a command with optional parts left on Enter, and takes the next part o
   expect(input.onSelectComposerItem).not.toHaveBeenCalled();
   expect(onKey("Tab", keyEvent("Tab", false))).toBe(true);
   expect(input.onSelectComposerItem).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["README.md", true],
+  ["README.md an", false],
+])("Escape for an @%s search without results is taken: %s", (query, taken) => {
+  const { input } = setup(`@${query}`, true);
+  const onKey = composerCommandKeyHandler({
+    ...input,
+    resolveActiveComposerTrigger: () => ({
+      trigger: { kind: "path", query, rangeStart: 0, rangeEnd: query.length + 1 },
+    }),
+  });
+  expect(onKey("Escape", keyEvent("Escape", false))).toBe(taken);
 });
 
 describe("composer menu arrows", () => {

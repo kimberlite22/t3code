@@ -3,16 +3,13 @@ import {
   type ProviderSkillSourceKind,
 } from "@t3tools/client-runtime/providerSkills";
 import type { CommandChoice, CommandHelp } from "@t3tools/client-runtime/composer-command-help";
-import type {
-  EnvironmentId,
-  EnvironmentMachineKind,
-  PullRequestContextMetadata,
-  ScopedThreadRef,
-  ServerProviderSkill,
-  ServerProviderSlashCommand,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { PullRequestContextMetadata } from "@t3tools/contracts/composerContext";
+import type { EnvironmentMachineKind, ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ServerProviderSkill, ServerProviderSlashCommand } from "@t3tools/contracts/server";
 import type { ComposerTriggerKind } from "@t3tools/shared/composerTrigger";
 import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
+import { LegendList } from "@legendapp/list/react-native";
 import { type M, msg, useMessages } from "gt-react-native";
 import { memo } from "react";
 import { Pressable, ScrollView, StyleSheet, View, type ViewStyle } from "react-native";
@@ -28,6 +25,12 @@ import type { MessageResolver } from "../../i18n/messages";
 import { cn } from "../../lib/cn";
 import type { ModelOption } from "../../lib/modelOptions";
 import { pullRequestStatus } from "../pull-requests/pullRequestStatus";
+
+const MAX_LIST_HEIGHT = 180;
+// Mounting every row only gets slow well past this; below it, plain rows cost less than a list.
+const MAX_PLAIN_ROWS = 50;
+const ESTIMATED_ROW_HEIGHT = 42;
+
 export type ComposerCommandItem =
   | {
       readonly id: string;
@@ -87,6 +90,7 @@ export type ComposerCommandItem =
       readonly option: ModelOption;
       readonly label: string;
       readonly description: string;
+      readonly modelSearchText: string;
     };
 
 interface ComposerCommandPopoverProps {
@@ -258,31 +262,47 @@ export const ComposerCommandPopover = memo(function ComposerCommandPopover(
   // UIKit can treat the results as the screen's main scroll view and resize the menu mid-swipe.
   usePreventHeaderMinimization();
   const label = groupLabel(props.triggerKind, props.items, m);
+  const renderRow = ({ item, index }: { item: ComposerCommandItem; index: number }) => (
+    <CommandRow
+      key={item.id}
+      item={item}
+      onPress={() => props.onSelect(item)}
+      isLast={index === props.items.length - 1}
+      isSlashSkill={props.triggerKind === "slash-command" && item.type === "skill"}
+    />
+  );
 
   return (
     <PopoverSurface>
       {label ? (
         <View className="px-3.5 pt-2.5 pb-1">
-          <Text className="text-3xs font-t3-bold tracking-[0.8px] uppercase text-foreground-muted">
-            {label}
+          <Text className="text-3xs font-t3-bold tracking-[0.8px] text-foreground-muted">
+            {label.toUpperCase()}
           </Text>
         </View>
       ) : null}
-      {props.items.length > 0 ? (
+      {props.items.length > MAX_PLAIN_ROWS ? (
+        // oxlint-disable-next-line t3code/require-registered-list-scroll -- Floats above the composer, outside the screen's own scroll view.
+        <LegendList
+          data={props.items}
+          keyExtractor={(item) => item.id}
+          renderItem={renderRow}
+          extraData={renderRow}
+          estimatedItemSize={ESTIMATED_ROW_HEIGHT}
+          estimatedListSize={{ height: MAX_LIST_HEIGHT, width: 0 }}
+          showImmediately
+          recycleItems={false}
+          keyboardShouldPersistTaps="always"
+          showsVerticalScrollIndicator={false}
+          style={{ height: MAX_LIST_HEIGHT, flexGrow: 0, flexShrink: 1 }}
+        />
+      ) : props.items.length > 0 ? (
         <ScrollView
-          className="max-h-[180px]"
+          style={{ maxHeight: MAX_LIST_HEIGHT }}
           keyboardShouldPersistTaps="always"
           showsVerticalScrollIndicator={false}
         >
-          {props.items.map((item, index) => (
-            <CommandRow
-              key={item.id}
-              item={item}
-              onPress={() => props.onSelect(item)}
-              isLast={index === props.items.length - 1}
-              isSlashSkill={props.triggerKind === "slash-command" && item.type === "skill"}
-            />
-          ))}
+          {props.items.map((item, index) => renderRow({ item, index }))}
         </ScrollView>
       ) : props.help !== null ? null : (
         <View className="px-3.5 py-2.5">

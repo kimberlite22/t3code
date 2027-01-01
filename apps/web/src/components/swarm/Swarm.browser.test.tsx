@@ -1,19 +1,12 @@
 import { RegistryContext } from "@effect/atom-react";
-import {
-  AuthOrchestrationReadScope,
-  EnvironmentId,
-  OrchestratorMcpFailure,
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
-  type AuthSessionState,
-  type SwarmDetails,
-  type SwarmMessage,
-  type SwarmPeer,
-  type SwarmSummary,
-} from "@t3tools/contracts";
+import { AuthOrchestrationReadScope, type AuthSessionState } from "@t3tools/contracts/auth";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { SwarmDetails, SwarmMessage, SwarmPeer, SwarmSummary } from "@t3tools/contracts/swarm";
 import * as Effect from "effect/Effect";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 

@@ -2,7 +2,8 @@ import {
   resolveSideThreadOpenTarget,
   type SideThreadOpenIntent,
 } from "@t3tools/client-runtime/side-thread";
-import type { ScopedThreadRef, SwarmPeer } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { SwarmPeer } from "@t3tools/contracts/swarm";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import type { ComponentProps } from "react";

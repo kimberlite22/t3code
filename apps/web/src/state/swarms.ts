@@ -5,9 +5,10 @@ import {
   NO_SWARMS,
   type EnvironmentSwarm,
 } from "@t3tools/client-runtime/state/swarms";
-import type { ScopedThreadRef, SwarmSummary } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { SwarmSummary } from "@t3tools/contracts/swarm";
 import { type SwarmLook, swarmLook } from "@t3tools/client-runtime/swarm";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 
 import { environmentCatalog } from "../connection/catalog";
 import { serverEnvironment } from "./server";

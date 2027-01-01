@@ -2,15 +2,16 @@ import type {
   AgentReviewStartInput,
   AgentReviewStartResult,
   AgentReviewThread,
-  EnvironmentId,
-  ExecutionEnvironmentCapabilities,
-  ModelSelection,
-  OrchestrationV2ThreadShell,
-  ThreadId,
+} from "@t3tools/contracts/agentReview";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import type {
   WingmanLookInput,
   WingmanLookResult,
   WingmanThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/wingman";
 import {
   parseCheckerCommand,
   type ThreadChecker,

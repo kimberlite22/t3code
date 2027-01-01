@@ -6,7 +6,7 @@ import {
   type SettingRowsContext,
 } from "@t3tools/client-runtime/setting-rows";
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { MenuAction } from "@react-native-menu/menu";
 import { msg, useMessages } from "gt-react-native";
 import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from "react";

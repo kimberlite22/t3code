@@ -1,5 +1,6 @@
 import { resolveMediaSource } from "@t3tools/client-runtime/media-source";
-import type { EnvironmentId, SwarmDetails } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { SwarmDetails } from "@t3tools/contracts/swarm";
 import { useState } from "react";
 
 import { useProject, useThreadWorkspace } from "~/state/entities";

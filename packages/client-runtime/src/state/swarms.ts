@@ -1,13 +1,10 @@
-import {
-  AuthOrchestrationReadScope,
-  type AuthSessionState,
-  type EnvironmentId,
-  type OrchestrationV2DelegatedFrom,
-  type ScopedThreadRef,
-  type SwarmSummary,
-  type ThreadId,
-} from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { AuthOrchestrationReadScope, type AuthSessionState } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2DelegatedFrom } from "@t3tools/contracts/orchestrationV2";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { SwarmSummary } from "@t3tools/contracts/swarm";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
 import { arrayElementsEqual, parseThreadKey, threadKey } from "./entities.ts";

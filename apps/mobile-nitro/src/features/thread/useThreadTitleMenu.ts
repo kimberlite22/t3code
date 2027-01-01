@@ -11,7 +11,8 @@ import {
   threadTitleActions,
   threadTitleDeadline,
 } from "@t3tools/client-runtime/state/thread-list";
-import { AuthOrchestrationOperateScope, type EnvironmentId } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { msg } from "gt-i18n";
 import { useMessages } from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -41,6 +42,10 @@ export function useThreadTitleMenu(
         ? m(msg({ context: "verb, thread action" })`Pin`)
         : m(msg({ context: "verb, thread action" })`Unpin`),
   };
+  const settle = {
+    id: "settleThread",
+    title: m(msg({ context: "verb, thread action" })`Settle`),
+  };
   const primary = {
     id: menu.primary,
     title:
@@ -48,7 +53,7 @@ export function useThreadTitleMenu(
         ? m(msg("Wake thread"))
         : menu.primary === "unsettleThread"
           ? m(msg({ context: "verb, thread action" })`Un-settle`)
-          : m(msg({ context: "verb, thread action" })`Settle`),
+          : settle.title,
   };
   const snooze = { id: "snooze", title: m(msg("Snooze until")) };
   const hidden = thread.hiddenFromAgents === true;
@@ -67,6 +72,7 @@ export function useThreadTitleMenu(
     primary,
     ...(config.environment.capabilities.threadHideFromAgents ? [visibility] : []),
     ...checkers,
+    ...(menu.settleSnoozed ? [settle] : []),
   ];
   return {
     items: items.map(({ id, title }) => ({ id, title, group: "thread", on: false })),
@@ -84,6 +90,7 @@ export function useThreadTitleMenu(
         if (action !== null) await Actions.checkThread(thread, action);
         return;
       }
+      if (id === settle.id) return void Actions.settleThread(thread);
       if (id !== snooze.id || !menu.snooze) return;
       const choices = threadTitleSnoozes(new Date(), config.settings.snoozePresets, m);
       const index = await chooseOption(snooze.title, [

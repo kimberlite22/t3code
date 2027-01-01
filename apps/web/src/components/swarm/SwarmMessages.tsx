@@ -10,13 +10,9 @@ import {
   swarmMessagePreview,
   swarmRecipients,
 } from "@t3tools/client-runtime/swarm";
-import type {
-  EnvironmentId,
-  ScopedThreadRef,
-  SwarmDetails,
-  SwarmMessage,
-  SwarmPeer,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { SwarmDetails, SwarmMessage, SwarmPeer } from "@t3tools/contracts/swarm";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { T, useGT, Var } from "gt-react";
 import { ArrowDownIcon, GitCommitHorizontalIcon, ReplyIcon, UserIcon } from "lucide-react";

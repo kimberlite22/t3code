@@ -132,6 +132,43 @@ interface CachedRow {
   readonly record: UsageRecord | null;
 }
 
+// What an OpenCode 1 fork keeps of a reply it copies under a new id.
+const copiedUsageKey = (record: UsageRecord) =>
+  [
+    record.timestampMs,
+    record.model,
+    record.totals.uncachedInputTokens,
+    record.totals.cachedInputTokens,
+    record.totals.cacheCreationTokens,
+    record.totals.outputTokens,
+    record.totals.reasoningTokens,
+    record.reportedCostUsd,
+  ].join("\0");
+
+// OpenCode 1 copies replies under new IDs without recording the parent. A copy predates
+// its own session. Count the original, or one remaining copy if the original was deleted.
+function omitCopiedReplies(records: UsageRecord[], sessions: ReadonlyMap<string, number>) {
+  if (sessions.size === 0) return records;
+  const copied = (record: UsageRecord) =>
+    record.dedupeKey !== null && record.timestampMs < (sessions.get(record.sessionId) ?? 0);
+  const copies = new Set<string>();
+  for (const record of records) if (copied(record)) copies.add(copiedUsageKey(record));
+  if (copies.size === 0) return records;
+  const counted = new Set<string>();
+  for (const record of records) {
+    if (copied(record)) continue;
+    const key = copiedUsageKey(record);
+    if (copies.has(key)) counted.add(key);
+  }
+  return records.filter((record) => {
+    if (!copied(record)) return true;
+    const key = copiedUsageKey(record);
+    if (counted.has(key)) return false;
+    counted.add(key);
+    return true;
+  });
+}
+
 interface CachedDatabaseSnapshot {
   readonly fullStamp: string;
   readonly coveredSinceMs: number;
@@ -149,7 +186,7 @@ interface CachedRootScan {
 }
 
 const OPENCODE_CACHE_FILE_NAME = "usage-opencode-cache-v1.json";
-const OPENCODE_CACHE_VERSION = 4 as const;
+const OPENCODE_CACHE_VERSION = 5 as const;
 const OPENCODE_DB_NAME_PATTERN = /^opencode(?:-[a-zA-Z0-9_-]+)?\.db$/;
 const PERSIST_DEBOUNCE_MS = 2_000;
 
@@ -679,6 +716,7 @@ type OpenCodeWorkerMessage =
   | {
       readonly ok: true;
       readonly missingTables: boolean;
+      readonly sessionStarts: ReadonlyArray<readonly [string, number]>;
       readonly forks: ReadonlyArray<
         readonly [
           string,
@@ -1158,7 +1196,10 @@ try {
     });
   }
 
-  payload = { ok: true, missingTables, forks: [...forks], tables: tableResults };
+  const sessionStarts = tables.has("message") && tables.has("session") && columnsOf("session").has("time_created")
+    ? db.prepare("SELECT id, time_created FROM session").all().map(row => [row.id, row.time_created])
+    : [];
+  payload = { ok: true, missingTables, sessionStarts, forks: [...forks], tables: tableResults };
 } catch {
   payload = { ok: false, sqlError: true };
   transferList = [];
@@ -1346,7 +1387,8 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
               }
               return yield* dbScanPool.withPermit(
                 Effect.gen(function* () {
-                  const dbRecords: UsageRecord[] = [];
+                  let dbRecords: UsageRecord[] = [];
+                  let sessionStarts = new Map<string, number>();
                   let missingTables = false;
                   let sqlFailed = false;
                   let scannedRows = 0;
@@ -1373,6 +1415,7 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
                       sqlFailed = true;
                     } else {
                       missingTables = workerResult.missingTables;
+                      sessionStarts = new Map(workerResult.sessionStarts);
                       const forks = new Map(workerResult.forks);
                       const original = (sessionId: string, seq: number, created: number) => {
                         const visited = new Set<string>();
@@ -1525,6 +1568,17 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
                         sql
                           .unsafe<{ readonly name: unknown }>(`PRAGMA table_info(${table})`)
                           .pipe(Effect.map((rows) => new Set(rows.map((row) => row.name))));
+                      if (
+                        tables.has("message") &&
+                        tables.has("session") &&
+                        (yield* columnsOf("session")).has("time_created")
+                      ) {
+                        const rows = yield* sql.unsafe<{
+                          readonly id: string;
+                          readonly time_created: number;
+                        }>("SELECT id, time_created FROM session");
+                        sessionStarts = new Map(rows.map((row) => [row.id, row.time_created]));
+                      }
                       const forks = new Map<
                         string,
                         {
@@ -1854,6 +1908,7 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
                       }),
                     );
                   }
+                  dbRecords = omitCopiedReplies(dbRecords, sessionStarts);
                   if (!sqlFailed) {
                     dbSnapshotCache.set(dbPath, {
                       fullStamp,

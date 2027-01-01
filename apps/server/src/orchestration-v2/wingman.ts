@@ -1,8 +1,8 @@
-import {
-  DEFAULT_WINGMAN_CHECKS,
-  type OrchestrationV2PlanStep,
-  type OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+import { DEFAULT_WINGMAN_CHECKS } from "@t3tools/contracts/wingman";
+import type {
+  OrchestrationV2PlanStep,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import { WingmanLookOutput } from "@t3tools/provider-core/server/textGenerationOperations";
 import { limitSection } from "@t3tools/provider-core/server/textGenerationUtils";
 import { extractJsonObject } from "@t3tools/shared/schemaJson";

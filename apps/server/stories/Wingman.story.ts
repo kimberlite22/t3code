@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { WingmanSettingsPatch, WingmanVerdict } from "@t3tools/contracts";
+import type { WingmanSettingsPatch, WingmanVerdict } from "@t3tools/contracts/wingman";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";

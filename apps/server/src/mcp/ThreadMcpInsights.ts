@@ -1,10 +1,10 @@
 import {
   AgentToolsListError,
-  type McpStartupFailure,
-  type ThreadId,
   type ThreadMcpCatalogEntry,
   type ThreadMcpInsights,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/agentTools";
+import type { McpStartupFailure } from "@t3tools/contracts/server";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";

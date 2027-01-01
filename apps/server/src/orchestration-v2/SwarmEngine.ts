@@ -1,5 +1,5 @@
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
-  OrchestratorMcpFailure,
   Swarm,
   SwarmPeer,
   SwarmMessage,
@@ -9,10 +9,8 @@ import {
   type SwarmDetails,
   type SwarmStranded,
   type SwarmSummary,
-  type ThreadId,
-  type ProjectId,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/swarm";
+import type { ThreadId, ProjectId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -23,7 +21,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { Fragment } from "effect/sql/Statement";
+import type * as Statement from "effect/sql/Statement";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { alerts, mentions, resolveDelivery, totals, wakeText } from "./SwarmBoard.ts";
@@ -190,7 +188,7 @@ export const makeEngine = Effect.fn("SwarmEngine.make")(function* (host: Host) {
   // Names whose thread is still launching and has no row yet, with their swarm.
   const joining = new Map<string, string>();
   // Only hold reports when a stalled peer can eventually release them.
-  const held = (id: Fragment, readSeq: Fragment) => {
+  const held = (id: Statement.Fragment, readSeq: Statement.Fragment) => {
     const starting = [
       ...joining.values(),
       ...[...delivering.values()].flatMap((d) => (d.name === "coordinator" ? [] : [d.id])),

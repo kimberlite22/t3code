@@ -18,9 +18,13 @@ import {
   type ComposerTrigger,
   collapseExpandedComposerCursor,
   composerSubmissionIntentForKey,
+  isComposerMenuShown,
 } from "../../composer-logic";
 import { promptSuggestionToAccept } from "./usePromptSuggestion";
-import { type EnvironmentContextRecord, type ThreadContextRecord } from "@t3tools/contracts";
+import type {
+  EnvironmentContextRecord,
+  ThreadContextRecord,
+} from "@t3tools/contracts/composerContext";
 import { composerTargetKey } from "../../composerDraftStore";
 import {
   type ComposerListEdit,
@@ -61,7 +65,7 @@ export function composerCommandKeyHandler(input: {
   readonly promptRef: ChatComposerProps["promptRef"];
   readonly composerEditorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly composerMenuItemsRef: RefObject<ComposerCommandItem[]>;
-  readonly activeComposerMenuItemRef: RefObject<ComposerCommandItem | null>;
+  readonly readActiveComposerMenuItemId: () => string | null;
   readonly setComposerDraftPrompt: (
     target: ChatComposerProps["composerDraftTarget"],
     prompt: string,
@@ -76,7 +80,7 @@ export function composerCommandKeyHandler(input: {
   ) => void;
   readonly setComposerCursor: Dispatch<SetStateAction<number>>;
   readonly setComposerTrigger: (trigger: ComposerTrigger | null) => void;
-  readonly setComposerHighlightedItemId: Dispatch<SetStateAction<string | null>>;
+  readonly clearComposerHighlight: () => void;
   readonly dismissComposerTrigger: (trigger: ComposerTrigger | null) => void;
   readonly nudgeComposerMenuHighlight: (key: "ArrowDown" | "ArrowUp") => void;
   readonly onSelectComposerItem: (item: ComposerCommandItem) => void;
@@ -119,13 +123,13 @@ export function composerCommandKeyHandler(input: {
     promptRef,
     composerEditorRef,
     composerMenuItemsRef,
-    activeComposerMenuItemRef,
+    readActiveComposerMenuItemId,
     setComposerDraftPrompt,
     setComposerDraftThreadContexts,
     setComposerDraftEnvironmentContexts,
     setComposerCursor,
     setComposerTrigger,
-    setComposerHighlightedItemId,
+    clearComposerHighlight,
     dismissComposerTrigger,
     nudgeComposerMenuHighlight,
     onSelectComposerItem,
@@ -153,7 +157,7 @@ export function composerCommandKeyHandler(input: {
     setComposerDraftEnvironmentContexts(composerDraftTarget, mentions.environmentContexts);
     setComposerCursor(collapseExpandedComposerCursor(nextPrompt, nextPrompt.length));
     setComposerTrigger(null);
-    setComposerHighlightedItemId(null);
+    clearComposerHighlight();
   };
 
   const navigatePromptHistory = (
@@ -271,7 +275,7 @@ export function composerCommandKeyHandler(input: {
         key === "ArrowRight")
         ? resolveActiveComposerTrigger().trigger
         : null;
-    const menuIsActive = trigger !== null;
+    const menuIsActive = isComposerMenuShown(trigger, composerMenuItemsRef.current.length);
     if (key === "Escape") {
       if (event.isComposing || event.keyCode === 229) return false;
       if (!menuIsActive && promptSuggestion !== null && promptRef.current.length === 0) {
@@ -291,8 +295,8 @@ export function composerCommandKeyHandler(input: {
       const currentItems = composerMenuItemsRef.current;
       // Enter runs a command with optional parts left, so only Tab takes one that isn't highlighted.
       const selectedItem =
-        activeComposerMenuItemRef.current ??
-        (trigger.kind === "command-field" && key !== "Tab" ? undefined : currentItems[0]);
+        currentItems.find((item) => item.id === readActiveComposerMenuItemId()) ??
+        (trigger?.kind === "command-field" && key !== "Tab" ? undefined : currentItems[0]);
       if (
         (key === "ArrowDown" || key === "ArrowUp") &&
         currentItems.length > 0 &&
@@ -314,7 +318,7 @@ export function composerCommandKeyHandler(input: {
         onSelectComposerItem(selectedItem);
         return true;
       }
-      if (key === "Tab" && trigger.kind === "command-field" && readCommandHelp()?.complete) {
+      if (key === "Tab" && trigger?.kind === "command-field" && readCommandHelp()?.complete) {
         const end = promptRef.current.length;
         return applyPromptReplacement(end, end, " ");
       }

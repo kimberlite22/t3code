@@ -6,7 +6,8 @@ import {
   swarmPeerThreadTarget,
   type SwarmAgentState,
 } from "@t3tools/client-runtime/swarm";
-import type { EnvironmentId, SwarmSummary } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { SwarmSummary } from "@t3tools/contracts/swarm";
 import { msg, T, useGT, useMessages, Var } from "gt-react-native";
 import { StyleSheet, View } from "react-native";
 

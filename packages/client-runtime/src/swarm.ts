@@ -1,11 +1,11 @@
-import type {
-  EnvironmentId,
-  OrchestrationV2ThreadShell,
-  SwarmDetails,
-  SwarmMessage,
-  SwarmPeer,
-} from "@t3tools/contracts";
-import { SwarmAgentName } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import {
+  type SwarmDetails,
+  type SwarmMessage,
+  type SwarmPeer,
+  SwarmAgentName,
+} from "@t3tools/contracts/swarm";
 import * as Schema from "effect/Schema";
 
 import { markdownText } from "./state/subagentDisplay.ts";

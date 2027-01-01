@@ -2,8 +2,8 @@ import { useAtomValue } from "@effect/atom-react";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import { currentSwarm } from "@t3tools/client-runtime/state/swarms";
 import { swarmAgentState } from "@t3tools/client-runtime/swarm";
-import type { ScopedThreadRef } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import * as Atom from "effect/reactivity/Atom";
 
 import type { AgentsTabStatus } from "../components/RightPanelTabs";
 import { swarmAtoms } from "./swarms";

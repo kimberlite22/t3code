@@ -5,7 +5,7 @@ import {
   wingmanChecksPatch,
   wingmanChecksText,
 } from "@t3tools/client-runtime/wingman";
-import { DEFAULT_WINGMAN_SETTINGS, type WingmanSettings } from "@t3tools/contracts";
+import { DEFAULT_WINGMAN_SETTINGS, type WingmanSettings } from "@t3tools/contracts/wingman";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import * as Equal from "effect/Equal";
 import { useGT, useMessages } from "gt-react";
@@ -207,7 +207,11 @@ function WingmanModelPicker(props: {
   const modelOptionsByInstance = props.agent
     ? getCustomModelOptionsByInstance
     : getTextGenerationModelOptionsByInstance;
-  const disabledReason = useScopedModelDisabledReason(settings, entries, !props.agent);
+  const disabledReason = useScopedModelDisabledReason(
+    props.agent ? "wingmanAgent" : "wingman",
+    settings,
+    entries,
+  );
   const shown = (props.mixed ? null : selection) ?? NO_PROVIDER_MODEL_SELECTION;
   const entry = entries.find(({ instanceId }) => instanceId === shown.instanceId);
   return (
@@ -225,7 +229,7 @@ function WingmanModelPicker(props: {
           shown.model,
         )}
         triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-        triggerAriaLabel={gt`Wingman's model`}
+        settingLabel={gt`Wingman's model`}
         {...(props.mixed
           ? { triggerLabel: gt({ context: "values differ across targets" })`Mixed` }
           : selection === null

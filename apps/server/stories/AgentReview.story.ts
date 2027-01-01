@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
-import { type AgentReviewSettingsPatch, ProviderInstanceId } from "@t3tools/contracts";
+import type { AgentReviewSettingsPatch } from "@t3tools/contracts/agentReview";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 

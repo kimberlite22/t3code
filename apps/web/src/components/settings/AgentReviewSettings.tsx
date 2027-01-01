@@ -13,7 +13,7 @@ import {
   type AgentReviewer,
   type AgentReviewSettings,
   DEFAULT_AGENT_REVIEW_SETTINGS,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/agentReview";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import * as Equal from "effect/Equal";
 import { T, useGT, useMessages } from "gt-react";
@@ -350,7 +350,7 @@ function ReviewerList(props: {
       ? providersByEnvironment.get(environment.environmentId)
       : undefined) ?? EMPTY_SERVER_PROVIDERS;
   const entries = providerInstanceEntriesFor(providers, settings, target?.projectId ?? null);
-  const disabledReason = useScopedModelDisabledReason(settings, entries);
+  const disabledReason = useScopedModelDisabledReason("agentReview", settings, entries);
   const modelOptions = getCustomModelOptionsByInstance(settings, providers);
   const candidates = entries
     .filter((entry) => entry.enabled && entry.isAvailable)
@@ -394,7 +394,7 @@ function ReviewerList(props: {
                   modelSelection.model,
                 )}
                 triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                triggerAriaLabel={gt`Model of reviewer ${{ number: index + 1 }}`}
+                settingLabel={gt`Model of reviewer ${{ number: index + 1 }}`}
                 getModelDisabledReason={disabledReason}
                 onInstanceModelChange={(instanceId, model) => {
                   const reason = disabledReason(instanceId, model);

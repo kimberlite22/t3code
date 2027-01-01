@@ -1,4 +1,5 @@
-import type { EnvironmentId, SwarmDetails, SwarmMessage } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { SwarmDetails, SwarmMessage } from "@t3tools/contracts/swarm";
 import { useState } from "react";
 
 import { useEnvironmentQuery } from "~/state/query";

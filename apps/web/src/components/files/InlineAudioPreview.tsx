@@ -5,7 +5,8 @@ import {
   mediaViewFailureReason,
 } from "@t3tools/client-runtime/media-failure";
 import { mediaFileReference, mediaUrlReference } from "@t3tools/client-runtime/media-reference";
-import type { AssetResource, EnvironmentId } from "@t3tools/contracts";
+import type { AssetResource } from "@t3tools/contracts/assets";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useMessages } from "gt-react";
 import { use, useEffect, useRef, useState } from "react";
 

@@ -5,7 +5,7 @@ import {
   type SettingRowsContext,
 } from "@t3tools/client-runtime/setting-rows";
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { msg } from "gt-i18n";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 import { type ReactNode, useEffect, useRef, useState } from "react";

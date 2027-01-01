@@ -2,7 +2,8 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { currentSwarm } from "@t3tools/client-runtime/state/swarms";
 import { SWARM_COORDINATOR } from "@t3tools/client-runtime/swarm";
-import type { ScopedThreadRef, SwarmControl, SwarmDetails, SwarmSummary } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { SwarmControl, SwarmDetails, SwarmSummary } from "@t3tools/contracts/swarm";
 import { T, useGT, useMessages } from "gt-react";
 import {
   CheckIcon,

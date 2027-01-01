@@ -1,12 +1,6 @@
-import {
-  isOrchestrationV2WorkActive,
-  type Swarm,
-  type SwarmManage,
-  type SwarmPeer,
-  type SwarmPost,
-  type SwarmRead,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { isOrchestrationV2WorkActive } from "@t3tools/contracts/orchestrationV2";
+import type { Swarm, SwarmManage, SwarmPeer, SwarmPost, SwarmRead } from "@t3tools/contracts/swarm";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   backgroundWorkHoldsCompletion,
   turnItemUpdateCanEndBackgroundWork,
@@ -21,7 +15,9 @@ import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { EnvironmentAuth } from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
 import { forkParked } from "../serverActivation.ts";

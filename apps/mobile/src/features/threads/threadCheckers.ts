@@ -13,7 +13,7 @@ import {
   type ThreadCheckerAction,
   type ThreadCheckerRequest,
 } from "@t3tools/client-runtime/thread-checkers";
-import type { ModelSelection } from "@t3tools/contracts";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { msg, type M } from "gt-react-native";
 
 import * as Dialog from "../../components/ui/Dialog";

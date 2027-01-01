@@ -3,9 +3,9 @@ import type {
   OrchestrationV2ProviderTurn,
   OrchestrationV2RunAttempt,
   OrchestrationV2UsageLimits,
-  ProviderInstanceId,
-  ServerProviderUsageLimits,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
 import { formatDuration, resetCountdown } from "@t3tools/shared/usageLimits";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

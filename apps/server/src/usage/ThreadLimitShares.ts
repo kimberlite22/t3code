@@ -1,14 +1,12 @@
+import { MessageId, RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  MessageId,
   OrchestrationV2DelegatedTaskUsage,
   OrchestrationV2UsageLimits,
-  ProviderInstanceId,
-  RunId,
-  type ServerProvider,
-  type ThreadId,
   type ThreadLimitShares,
-  UsageReadError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { UsageReadError } from "@t3tools/contracts/usage";
 import type { UsageRecord } from "@t3tools/provider-core/server/usage";
 import { sumTurnTokens } from "@t3tools/shared/turnTokens";
 import { antigravityWindowLimitsModel } from "@t3tools/shared/usageLimits";
@@ -666,7 +664,7 @@ export const make = Effect.gen(function* () {
               account.instanceIds.some((id) => id === instanceId) ? readings : [],
             ),
           })),
-          rates,
+          rates: rates ?? new Map(),
         }),
       );
     },

@@ -1,4 +1,4 @@
-import type { OrchestrationV2DelegatedTaskUsage } from "@t3tools/contracts";
+import type { OrchestrationV2DelegatedTaskUsage } from "@t3tools/contracts/orchestrationV2";
 
 type Tokens = OrchestrationV2DelegatedTaskUsage["tokens"];
 

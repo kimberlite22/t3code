@@ -2,7 +2,7 @@ import type {
   AgentReviewer,
   AgentReviewSettings,
   AgentReviewSettingsPatch,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/agentReview";
 import {
   buildProviderOptionSelectionsFromDescriptors,
   createModelSelection,

@@ -4,7 +4,7 @@ import type {
   resolveThreadDetailsCardLayout,
   resolveThreadUsageCardLayout,
 } from "./threadDetailsCardLayout";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
 /** The inline details card's measured full-density height at a card width. */
 export interface DetailsCardMeasurement {

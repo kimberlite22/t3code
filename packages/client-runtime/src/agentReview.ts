@@ -6,9 +6,9 @@ import {
   type AgentReviewSettings,
   type AgentReviewTrigger,
   DEFAULT_AGENT_REVIEW_CHECKS,
-  type ModelSelection,
-  type ServerSettingsPatch,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/agentReview";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ServerSettingsPatch } from "@t3tools/contracts/settings";
 import * as Equal from "effect/Equal";
 import { mSource, msg, type M } from "gt-i18n";
 

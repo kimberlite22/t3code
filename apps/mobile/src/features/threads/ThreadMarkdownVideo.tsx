@@ -24,6 +24,7 @@ export function ThreadMarkdownVideo(props: {
   readonly thumbnailVisible?: boolean;
   readonly onPlaybackStart?: () => void;
   readonly borderRadius?: number;
+  readonly loneMaxWidth?: number;
 }) {
   const m = useMessages();
   const { source } = props;
@@ -64,6 +65,7 @@ export function ThreadMarkdownVideo(props: {
       onRetryUnavailable={canRetryMediaFailure(failure?.reason) ? refreshAssetUrl : undefined}
       actionsSource={source.actionsSource}
       borderRadius={props.borderRadius}
+      loneMaxWidth={props.loneMaxWidth}
     />
   );
 }

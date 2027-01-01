@@ -3,13 +3,14 @@ import {
   type AgentReviewSettings,
   type AgentReviewVerdict,
   DEFAULT_AGENT_REVIEW_CHECKS,
+} from "@t3tools/contracts/agentReview";
+import {
   isOrchestrationV2WorkActive,
-  MessageId,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
-  type RunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { MessageId, type RunId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

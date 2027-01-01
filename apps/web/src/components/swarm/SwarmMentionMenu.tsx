@@ -6,7 +6,8 @@ import {
   swarmAgentState,
   swarmLook,
 } from "@t3tools/client-runtime/swarm";
-import type { ScopedThreadRef, SwarmDetails, SwarmPeer } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { SwarmDetails, SwarmPeer } from "@t3tools/contracts/swarm";
 import { useGT } from "gt-react";
 import { PlusIcon, UsersIcon } from "lucide-react";
 import { type ReactNode, useLayoutEffect, useRef } from "react";

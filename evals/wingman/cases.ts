@@ -1,4 +1,5 @@
-import type { OrchestrationV2TurnItem, WingmanVerdict } from "@t3tools/contracts";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
+import type { WingmanVerdict } from "@t3tools/contracts/wingman";
 import * as DateTime from "effect/DateTime";
 import type { WingmanRecord } from "../../apps/server/src/orchestration-v2/wingman.ts";
 

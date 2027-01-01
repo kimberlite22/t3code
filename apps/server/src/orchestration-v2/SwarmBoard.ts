@@ -1,4 +1,4 @@
-import type { SwarmMessage, SwarmPeer, SwarmTokens } from "@t3tools/contracts";
+import type { SwarmMessage, SwarmPeer, SwarmTokens } from "@t3tools/contracts/swarm";
 
 export function mentions(text: string) {
   const names = Array.from(

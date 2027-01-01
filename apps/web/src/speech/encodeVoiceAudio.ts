@@ -1,4 +1,4 @@
-import type { VoiceRawAudioCompression } from "@t3tools/contracts";
+import type { VoiceRawAudioCompression } from "@t3tools/contracts/settings";
 import {
   encodeSpeechWav,
   muxOggOpus,

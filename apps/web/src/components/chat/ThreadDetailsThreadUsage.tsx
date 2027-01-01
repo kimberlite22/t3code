@@ -6,13 +6,8 @@ import {
   type ThreadUsageAccount,
   type ThreadUsageTurn,
 } from "@t3tools/client-runtime/state/thread-usage";
-import type {
-  EnvironmentId,
-  MessageId,
-  OrchestrationV2Run,
-  ThreadId,
-  ThreadLimitShares,
-} from "@t3tools/contracts";
+import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Run, ThreadLimitShares } from "@t3tools/contracts/orchestrationV2";
 import { isAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";

@@ -1,4 +1,4 @@
-import type { WingmanVerdict } from "@t3tools/contracts";
+import type { WingmanVerdict } from "@t3tools/contracts/wingman";
 
 // Short words that are common in one of these languages and rare in the others. Wingman writes a
 // sentence or two, so a few of them settle it. Text in a language not listed reads as unknown.

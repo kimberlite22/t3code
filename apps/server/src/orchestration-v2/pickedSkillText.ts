@@ -1,4 +1,5 @@
-import type { ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { isSkillDisabled } from "@t3tools/shared/agentTools";
 import {

@@ -1,13 +1,13 @@
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import type {
-  AgentReviewVerdict,
-  ModelSelection,
-  OrchestrationV2Subagent,
   OrchestrationV2TurnItemStatus,
   OrchestrationV2ThreadShell,
-  OrchestrationProjectShell,
-  ServerProvider,
-  WingmanVerdict,
-} from "@t3tools/contracts";
+  OrchestrationV2Subagent,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { AgentReviewVerdict } from "@t3tools/contracts/agentReview";
+import type { WingmanVerdict } from "@t3tools/contracts/wingman";
 import type { ThreadChecker } from "@t3tools/shared/composerTrigger";
 import { formatModelSlugName, resolveSelectableModel } from "@t3tools/shared/model";
 import { fileDisplayName } from "@t3tools/shared/path";
@@ -271,7 +271,11 @@ export function markdownText(markdown: string): string {
   if (!/[[#*`_-]/.test(markdown)) return markdown;
   return (
     markdown
-      .replace(/!?\[([^\]]+)\]\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\)/g, "$1")
+      // Brackets that are no link are matched and kept whole: retrying from each `[` is quadratic.
+      .replace(
+        /!?\[([^\]]+)(?:$|\](\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\))?)/g,
+        (match, label: string, destination?: string) => (destination === undefined ? match : label),
+      )
       .replace(/^[ \t]*[-*][ \t]+/gm, "")
       .replace(/^[ \t]{0,3}#{1,6}[ \t]+(?=\S)/gm, "")
       // Odd parts are code spans, where `*` and `_` are literal.

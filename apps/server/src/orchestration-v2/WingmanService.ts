@@ -1,22 +1,26 @@
 import {
   CommandId,
-  isOrchestrationV2WorkActive,
-  isProviderTextGenerationCapable,
   MessageId,
-  type ModelSelection,
+  type NodeId,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  isOrchestrationV2WorkActive,
   type OrchestrationV2AppThread,
   type OrchestrationV2Notification,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
-  type NodeId,
-  type RunId,
-  type ThreadId,
+} from "@t3tools/contracts/orchestrationV2";
+import { isProviderTextGenerationCapable } from "@t3tools/contracts/server";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
   WingmanLookError,
   type WingmanLookInput,
   type WingmanLookResult,
   type WingmanSettings,
   type WingmanSetup,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/wingman";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Clock from "effect/Clock";

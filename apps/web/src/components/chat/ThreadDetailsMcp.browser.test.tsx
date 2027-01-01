@@ -1,5 +1,6 @@
-import { AsyncResult, Atom } from "effect/reactivity";
-import type { ThreadMcpInsights } from "@t3tools/contracts";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import type { ThreadMcpInsights } from "@t3tools/contracts/agentTools";
 import { expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import "~/index.css";

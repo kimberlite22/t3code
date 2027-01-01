@@ -7,8 +7,10 @@ import {
   swarmPeerThreadTarget,
   type SwarmAgentState,
 } from "@t3tools/client-runtime/swarm";
-import type { EnvironmentId, SwarmSummary } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { SwarmSummary } from "@t3tools/contracts/swarm";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
 import { Text, View } from "nitro-ui-renderer";
 

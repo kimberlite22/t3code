@@ -4,7 +4,7 @@ import { assert, it } from "@effect/vitest";
 import {
   OrchestrationV2AppThreadJson,
   OrchestrationV2RuntimeRequestJson,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as FileSystem from "effect/FileSystem";

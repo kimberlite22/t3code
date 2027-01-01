@@ -4,7 +4,8 @@ import {
   agentReviewRoundLimits,
 } from "@t3tools/client-runtime/agent-review";
 import { CHECKER_TEXTS, type ThreadChecker } from "@t3tools/client-runtime/thread-checkers";
-import type { ModelSelection, ScopedThreadRef } from "@t3tools/contracts";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { createModelSelection } from "@t3tools/shared/model";
 import { T, useGT, useMessages } from "gt-react";
 import { XIcon } from "lucide-react";
@@ -334,7 +335,7 @@ function CheckerModelPicker(props: {
         modelOptionsByInstance={optionsByInstance}
         isComposerOwned={false}
         triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-        triggerAriaLabel={props.label}
+        settingLabel={props.label}
         {...(props.model === undefined ? { triggerLabel: gt`Follow settings` } : {})}
         onInstanceModelChange={(instanceId, model) => {
           // Picking the same model again keeps its effort and other options.

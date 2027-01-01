@@ -1,4 +1,4 @@
-import type { ThreadMcpCatalogEntry } from "@t3tools/contracts";
+import type { ThreadMcpCatalogEntry } from "@t3tools/contracts/agentTools";
 import { claudeMcpToolPrefix } from "@t3tools/shared/mcpApp";
 
 function bytes(value: unknown): number {

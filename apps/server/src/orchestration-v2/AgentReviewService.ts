@@ -6,13 +6,14 @@ import {
   type AgentReviewStartInput,
   type AgentReviewStartResult,
   type AgentReviewThread,
-  CommandId,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Run,
-  resolveProjectProviderInstanceEnabled,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/agentReview";
+import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
+import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import {
   backgroundWorkHoldsCompletion,
@@ -48,7 +49,7 @@ import {
   type ReviewSpan,
 } from "./agentReview.ts";
 import { modelName, pickedForChecker } from "./checkerModel.ts";
-import { checkpointRefForScopeOrdinal, turnStartRef } from "./CheckpointService.ts";
+import { checkpointRefForScopeOrdinal } from "./CheckpointService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { cancelledBeforeStart, restartContinuationBlockReason } from "./RestartBackgroundNote.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -293,8 +294,7 @@ const make = Effect.gen(function* () {
         scopeId,
         ordinalWithinScope: Math.max(0, first.ordinalWithinScope - 1),
       }).pipe(Effect.provideService(Digest.Digest, digest));
-      const start = turnStartRef(first.ref);
-      const from = (yield* exists(start)) ? start : (yield* exists(baseline)) ? baseline : null;
+      const from = (yield* exists(baseline)) ? baseline : null;
       const since =
         span.round > 1
           ? ordered.findLast(({ runId }) => runId === previous[0]?.review.runId)?.ref

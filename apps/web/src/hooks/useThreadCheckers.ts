@@ -7,7 +7,8 @@ import {
   type ThreadCheckerRequest,
   threadCheckerActionOf,
 } from "@t3tools/client-runtime/thread-checkers";
-import type { ModelSelection, ScopedThreadRef } from "@t3tools/contracts";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { type M, msg, useMessages } from "gt-react";
 
 import type { ThreadActionMenuId } from "../components/threadActionMenu.logic";

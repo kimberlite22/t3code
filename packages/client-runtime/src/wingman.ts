@@ -1,10 +1,10 @@
 import {
   DEFAULT_WINGMAN_CHECKS,
-  isProviderTextGenerationCapable,
   type WingmanSettings,
   type WingmanSettingsPatch,
   type WingmanWhenStuck,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/wingman";
+import { isProviderTextGenerationCapable } from "@t3tools/contracts/server";
 import { mSource, msg } from "gt-i18n";
 
 import {

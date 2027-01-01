@@ -1,4 +1,7 @@
-import type { OrchestrationV2DelegatedTaskUsage, ThreadLimitShares } from "@t3tools/contracts";
+import type {
+  OrchestrationV2DelegatedTaskUsage,
+  ThreadLimitShares,
+} from "@t3tools/contracts/orchestrationV2";
 import { sumTurnTokens } from "@t3tools/shared/turnTokens";
 
 type Tokens = OrchestrationV2DelegatedTaskUsage["tokens"];

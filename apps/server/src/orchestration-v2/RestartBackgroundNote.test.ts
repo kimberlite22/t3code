@@ -2,17 +2,21 @@ import { assert, it } from "@effect/vitest";
 import {
   MessageId,
   NodeId,
-  ProviderDriverKind,
   ProviderThreadId,
   RunAttemptId,
   RunId,
   TurnItemId,
-  type OrchestrationV2Run,
-  type OrchestrationV2Subagent,
-  type OrchestrationV2TurnItem,
-  type ThreadPullRequestLink,
-  type ThreadPullRequestWatch,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2Subagent,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type {
+  ThreadPullRequestLink,
+  ThreadPullRequestWatch,
+} from "@t3tools/contracts/threadPullRequest";
 import * as DateTime from "effect/DateTime";
 
 import {
@@ -160,6 +164,26 @@ it("counts a prompted mid-turn or chained continuation as delivering the note", 
       lost,
     );
   }
+
+  // Cut after its agent acted on the note: only the work this run itself lost is still owed.
+  const command = [{ kind: "shell" as const, id: "command", label: "sleep 900" }];
+  const cutAgain = {
+    ...unstarted,
+    restartCancelledBackgroundWork: command,
+    restartNoteRead: true as const,
+  };
+  const cutTurns = [cutTurn, { ...turnFor(cutAgain), status: "cancelled" as const }];
+  assert.deepEqual(restartContinuationNote(cutAgain, [cut, cutAgain], cutTurns, []).work, command);
+  assert.deepEqual(
+    pendingRestartCancelledBackgroundWork({
+      runs: [cut, cutAgain, later],
+      providerTurns: cutTurns,
+      compactionMessageIds: () => new Set(),
+      run: later,
+      attempts: [],
+    }),
+    command,
+  );
 
   const steered = { ...unstarted, activeAttemptId: RunAttemptId.make("attempt:replacement") };
   const attempts = [{ id: unstarted.activeAttemptId!, runId: steered.id }];
@@ -545,8 +569,8 @@ it("follows the receiver follow-up's later runs and orders results by completion
     effective.map((run) => run.id),
     [r17.id, r19.id, r21.id, r22.id],
   );
-  assert.equal(delegatedTaskResultRun([r19, r20])?.id, r19.id);
-  assert.equal(delegatedTaskResultRun(effective)?.id, r22.id);
+  assert.equal(delegatedTaskResultRun([r19, r20], [], new Set())?.id, r19.id);
+  assert.equal(delegatedTaskResultRun(effective, [], new Set())?.id, r22.id);
 
   // Higher-ordinal owner that ran first still picks the receiver that finished later.
   const ownerFirst = delegatedTaskEffectiveRuns([r20], {
@@ -554,5 +578,5 @@ it("follows the receiver follow-up's later runs and orders results by completion
     messages: [],
     providerThreads: [{ backgroundWorkReceivers: [{ ownerRunId: r20.id, receiverRunId: r19.id }] }],
   });
-  assert.equal(delegatedTaskResultRun(ownerFirst)?.id, r19.id);
+  assert.equal(delegatedTaskResultRun(ownerFirst, [], new Set())?.id, r19.id);
 });
