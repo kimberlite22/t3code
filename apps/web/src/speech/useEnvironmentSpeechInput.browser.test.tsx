@@ -778,6 +778,25 @@ it("does not re-render the recording editor for microphone levels", async () => 
   expect(mocks.renders).toBe(renders);
 });
 
+it("retries kept dictation before using a new raw audio preference", async () => {
+  setup({ destination: "env-a" });
+  mocks.settings = { voiceRawAudio: false };
+  mocks.transcripts.push(new Error("Transcription failed"), "recovered");
+  await using screen = await render(<Probe ownerKey="thread-a" acceptsAudio />);
+  await act(() => mocks.voice.start());
+  await act(() => mocks.voice.stop());
+  expect(mocks.voice.state.hasRetainedRetry).toBe(true);
+
+  mocks.settings = { voiceRawAudio: true };
+  await screen.rerender(<Probe ownerKey="thread-a" acceptsAudio />);
+  expect(mocks.voice.rawAudio).toBe(false);
+  await act(() => mocks.voice.start());
+  expect(mocks.microphoneRequests).toEqual(["env-a"]);
+  expect(mocks.transcribeCalls).toEqual(["env-a", "env-a"]);
+  expect(mocks.committed).toHaveBeenCalledExactlyOnceWith("recovered", expect.anything());
+  expect(mocks.voice.rawAudio).toBe(true);
+});
+
 it("never falls back to transcription when raw audio is enabled", async () => {
   setup({ destination: "env-a" });
   mocks.settings = { voiceRawAudio: true };

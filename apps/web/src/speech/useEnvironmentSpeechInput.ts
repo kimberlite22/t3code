@@ -6,6 +6,7 @@ import {
   getEnvironmentSpeechStatus,
   getSpeechModelDownloadOutcome,
   prewarmEnvironmentSpeech,
+  retriesKeptDictation,
   selectEnvironmentSpeechModel,
   speechModelDownloadErrorDetail,
   type VoiceDraftSnapshot,
@@ -297,8 +298,13 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     input.ownerKey,
     selectLevel,
   );
-  const rawAudioOnly = rawAudioChoice === true && input.forceDictation !== true;
   const state = owns ? snapshot.state : IDLE_VOICE_STATE;
+  const retryingDictation = retriesKeptDictation(
+    { state: snapshot.state, ownerKey: snapshot.target?.ownerKey ?? null },
+    input.ownerKey,
+  );
+  const rawAudioOnly =
+    !retryingDictation && rawAudioChoice === true && input.forceDictation !== true;
   const rawAudio = voiceInputBlocksSubmission(state)
     ? Boolean(snapshot.target?.attachRecording)
     : rawAudioOnly && input.acceptsAudio === true;
