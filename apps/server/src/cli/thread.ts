@@ -1,4 +1,4 @@
-import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import type * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 import {
@@ -57,7 +57,6 @@ import * as ProcessRunner from "../processRunner.ts";
 import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
 import { unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
-import * as RunningServer from "./runningServer.ts";
 
 /**
  * Short enough that a run which stops to ask the user something is noticed
@@ -290,13 +289,12 @@ export type WorktreeThreadsLookupFn = (input: {
   EnvironmentAuth.EnvironmentAuth
 >;
 
-const defaultWorktreeThreadsLookup: WorktreeThreadsLookupFn = ({
-  origin,
-  worktreePaths,
-  includeArchived,
-}) => {
+const defaultWorktreeThreadsLookup: WorktreeThreadsLookupFn = Effect.fn(
+  "cli.thread.defaultWorktreeThreadsLookup",
+)(function* ({ origin, worktreePaths, includeArchived }) {
+  const RunningServer = yield* Effect.promise(() => import("./runningServer.ts"));
   const [onlyPath] = worktreePaths;
-  return RunningServer.serverClient(origin, [AuthOrchestrationReadScope]).pipe(
+  return yield* RunningServer.serverClient(origin, [AuthOrchestrationReadScope]).pipe(
     Effect.flatMap((client) =>
       client.orchestration.worktreeThreads({
         headers: {},
@@ -311,7 +309,7 @@ const defaultWorktreeThreadsLookup: WorktreeThreadsLookupFn = ({
     Effect.provide(FetchHttpClient.layer),
     Effect.mapError((cause) => new ThreadServerUnreachableError({ origin, cause })),
   );
-};
+});
 
 export const WorktreeThreadsLookup = Context.Reference<WorktreeThreadsLookupFn>(
   "@t3tools/server/cli/thread/WorktreeThreadsLookup",
@@ -344,17 +342,18 @@ const lookupThreadsByWorktree = Effect.fn("cli.thread.lookupThreadsByWorktree")(
   const logLevel = yield* GlobalFlag.LogLevel;
   const config = yield* resolveCliAuthConfig(flags, logLevel, { quietLogs: flags.json });
   const minimumLogLevel = flags.json ? "Error" : config.logLevel;
-  return yield* Effect.gen(function* () {
-    const runtimeState = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
-    if (Option.isNone(runtimeState)) {
-      return yield* new ThreadServerNotRunningError({ baseDir: config.baseDir });
-    }
-    const lookup = yield* WorktreeThreadsLookup;
-    return yield* lookup({
-      origin: runtimeState.value.origin,
-      worktreePaths: resolvedWorktrees,
-      includeArchived: flags.includeArchived,
-    });
+  const runtimeState = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath).pipe(
+    Effect.provideService(References.MinimumLogLevel, minimumLogLevel),
+  );
+  if (Option.isNone(runtimeState)) {
+    return yield* new ThreadServerNotRunningError({ baseDir: config.baseDir });
+  }
+  const EnvironmentAuth = yield* Effect.promise(() => import("../auth/EnvironmentAuth.ts"));
+  const lookup = yield* WorktreeThreadsLookup;
+  return yield* lookup({
+    origin: runtimeState.value.origin,
+    worktreePaths: resolvedWorktrees,
+    includeArchived: flags.includeArchived,
   }).pipe(
     Effect.scoped,
     Effect.provideService(References.MinimumLogLevel, minimumLogLevel),
