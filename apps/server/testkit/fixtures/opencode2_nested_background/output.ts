@@ -50,7 +50,7 @@ export function assertOpenCode2NestedBackgroundOutput(
       event.payload.id === grandchild.id &&
       event.payload.status === "completed",
   );
-  // The run completes at turn end; its checkpoint capture settles after the grandchild.
+  // Capture starts at turn end while the provider keeps streaming nested work.
   const runCaptured = indexOf(
     (event) =>
       event.type === "run.updated" &&
@@ -59,8 +59,32 @@ export function assertOpenCode2NestedBackgroundOutput(
   );
   assert.isAtLeast(rootTurnEnded, 0);
   assert.isAbove(grandchildDone, rootTurnEnded, "the thread's turn ends before the grandchild");
-  assert.isAbove(runCaptured, grandchildDone, "the run's capture waits for the grandchild");
+  assert.isAbove(runCaptured, rootTurnEnded, "the checkpoint follows the completed root turn");
+
+  const roster = result.domainEvents.flatMap((event, index) =>
+    event.type === "provider-thread.updated" &&
+    event.payload.id === projection.runs[0]?.providerThreadId
+      ? [
+          {
+            index,
+            pending:
+              event.payload.pendingBackgroundTasks?.some(
+                (task) =>
+                  task.kind === "subagent" && task.childThreadId === grandchildThread.thread.id,
+              ) ?? false,
+          },
+        ]
+      : [],
+  );
+  assert.isTrue(
+    roster.findLast((update) => update.index < rootTurnEnded)?.pending,
+    "the root still tracks the grandchild when its turn ends",
+  );
+  const cleared = roster.find((update) => update.index > rootTurnEnded && !update.pending);
+  assert.isDefined(cleared);
+  assert.isAbove(cleared.index, grandchildDone, "the grandchild stays listed until it finishes");
 
   const shell = result.shellSnapshot.threads.find((thread) => thread.id === projection.thread.id);
-  assert.deepEqual(shell?.pendingBackgroundTasks ?? [], []);
+  assert.isDefined(shell);
+  assert.deepEqual(shell.pendingBackgroundTasks ?? [], []);
 }
