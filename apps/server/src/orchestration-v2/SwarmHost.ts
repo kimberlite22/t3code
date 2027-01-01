@@ -629,13 +629,15 @@ export const inspectWorktree = Effect.fn("SwarmHost.inspectWorktree")(function* 
     operation: "Swarm.status",
     args: ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"],
   });
-  const ignored = status.stdout
-    ? { truncated: false, files: [] }
-    : yield* checkUnexpectedIgnoredFiles({
-        operation: "Swarm.ignored",
-        cwd: worktreePath,
-        execute: git.execute,
-      });
+  const listIgnored = checkUnexpectedIgnoredFiles({
+    operation: "Swarm.ignored",
+    cwd: worktreePath,
+    execute: git.execute,
+  });
+  // Ordinary changes already mark the checkout dirty. A failed extra scan must not block force.
+  const ignored = yield* status.stdout
+    ? listIgnored.pipe(Effect.orElseSucceed(() => ({ truncated: true, files: [] })))
+    : listIgnored;
   const ahead = yield* git.execute({
     cwd: worktreePath,
     operation: "Swarm.unmerged",
