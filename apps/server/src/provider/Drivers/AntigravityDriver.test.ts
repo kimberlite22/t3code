@@ -311,7 +311,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
         return yield* Effect.die("Unexpected process pipeline.");
       if (controls.spawnErrorCode !== undefined) {
         return yield* PlatformError.systemError({
-          _tag: "Unknown",
+          _tag: controls.spawnErrorCode === "ENOENT" ? "NotFound" : "Unknown",
           module: "ChildProcess",
           method: "spawn",
           cause: Object.assign(new Error(`spawn node ${controls.spawnErrorCode}`), {
@@ -753,31 +753,40 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
       }),
   );
 
-  it.effect.skipIf(windowsHost)(
-    "says system resources are unavailable when the OS refuses to launch the browser helper",
-    () =>
-      Effect.gen(function* () {
-        const h = yield* makeHarness();
-        h.controls.spawnErrorCode = "EAGAIN";
-        const modelSelection = { instanceId: h.instance.instanceId, model: "gemini-test-low" };
-        const error = yield* h.instance.orchestrationAdapter
-          .openSession({
-            threadId: ThreadId.make("thread-antigravity-no-resources"),
-            providerSessionId: ProviderSessionId.make("provider-session-antigravity-no-resources"),
-            modelSelection,
-            runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy.make({
-              runtimeMode: "approval-required",
-              interactionMode: "default",
-              cwd: h.profileDirectory,
-            }),
-          })
-          .pipe(Effect.scoped, Effect.flip);
-        expect(knownProviderFailureMessage(error)).toBe(
-          "Antigravity's helper process could not start because system resources are temporarily unavailable. Try again shortly.",
-        );
-        expect(Cause.pretty(Cause.fail(error))).toContain("spawn node EAGAIN");
-      }),
-  );
+  for (const code of ["EAGAIN", "ENOENT"] as const) {
+    it.effect.skipIf(windowsHost)(
+      `reports the browser helper setup failure and preserves its cause for ${code}`,
+      () =>
+        Effect.gen(function* () {
+          const h = yield* makeHarness();
+          h.controls.spawnErrorCode = code;
+          const modelSelection = { instanceId: h.instance.instanceId, model: "gemini-test-low" };
+          const error = yield* h.instance.orchestrationAdapter
+            .openSession({
+              threadId: ThreadId.make("thread-antigravity-helper-failure"),
+              providerSessionId: ProviderSessionId.make(
+                "provider-session-antigravity-helper-failure",
+              ),
+              modelSelection,
+              runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+                runtimeMode: "approval-required",
+                interactionMode: "default",
+                cwd: h.profileDirectory,
+              }),
+            })
+            .pipe(Effect.scoped, Effect.flip);
+          const message = knownProviderFailureMessage(error);
+          if (code === "ENOENT") {
+            expect(message).toContain(yield* HostProcess.ExecutablePath);
+          } else {
+            expect(message).toBe(
+              "Antigravity's helper process could not start because system resources are temporarily unavailable. Try again shortly.",
+            );
+          }
+          expect(Cause.pretty(Cause.fail(error))).toContain(`spawn node ${code}`);
+        }),
+    );
+  }
 
   // 1.5.0 offers Claude and GPT only to allowlisted editors such as Zed, so the manifest rates it broken.
   for (const agentVersion of ["1.4.5", "1.5.0"] as const) {

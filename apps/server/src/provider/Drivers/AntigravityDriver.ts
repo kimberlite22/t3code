@@ -696,22 +696,18 @@ export const AntigravityDriver: ProviderDriver<
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        Effect.mapError((cause) =>
-          isNodeRuntimeUnavailableError(cause.cause)
-            ? new ProviderSetupError({
-                instanceId,
-                operation: "start",
-                detail: nodeRuntimeUnavailableMessage("Antigravity sign-in"),
-                cause,
-              })
-            : isAntigravityHelperResourceError(cause.cause)
-              ? new ProviderSetupError({
-                  instanceId,
-                  operation: "start",
-                  detail: ANTIGRAVITY_HELPER_RESOURCE_MESSAGE,
-                  cause,
-                })
-              : cause,
+        Effect.mapError(
+          (cause) =>
+            new ProviderSetupError({
+              instanceId,
+              operation: "start",
+              detail: isNodeRuntimeUnavailableError(cause.cause)
+                ? nodeRuntimeUnavailableMessage("Antigravity sign-in")
+                : isAntigravityHelperResourceError(cause.cause)
+                  ? ANTIGRAVITY_HELPER_RESOURCE_MESSAGE
+                  : (cause.detail ?? "Antigravity profile setup failed."),
+              cause,
+            }),
         ),
       );
       // Read after the profile is prepared: on Windows that copies the user's current mcp_config.json.
