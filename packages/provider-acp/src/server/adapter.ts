@@ -13575,6 +13575,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 ? {
                     objective: stripAppendedSkillBlocks(goalCommand.objective),
                     status: "active" as const,
+                    startedAt: DateTime.formatIso(startedAt),
                   }
                 : previousProviderThread !== undefined
                   ? previousProviderThread.goal

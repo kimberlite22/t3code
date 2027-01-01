@@ -140,6 +140,7 @@ import {
 
 const NativeGoal = Schema.NullOr(
   Schema.Struct({
+    id: Schema.String,
     objective: Schema.NonEmptyString,
     status: Schema.Literals(["active", "paused", "complete"]),
     rounds: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
@@ -340,6 +341,8 @@ interface ThreadState {
       status: "running" | "completed" | "error" | "cancelled";
     }
   >;
+  /** OpenCode's id of the goal shown; undefined until this session reports one. */
+  goalId: string | undefined;
   goalRevision: number;
   goalFresh: boolean;
   goalRefreshing: boolean;
@@ -1292,6 +1295,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       awaitedShellReports: new Set(),
       lostTasks: [],
       imageJobs: new Map(),
+      goalId: undefined,
       goalRevision: 0,
       goalFresh: false,
       goalRefreshing: false,
@@ -1487,6 +1491,15 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       state.goalRevision += 1;
       state.goalFresh = true;
       state.goalRefreshing = false;
+      const now = yield* DateTime.now;
+      const previous = state.providerThread.goal;
+      // OpenCode reports no start, so the first sight of a goal counts as it. After a T3 restart
+      // only the wording tells whether the saved goal is this one.
+      const sameGoal =
+        state.goalId === undefined
+          ? previous?.objective === goal?.objective
+          : state.goalId === goal?.id;
+      state.goalId = goal?.id;
       state.providerThread = {
         ...state.providerThread,
         goal:
@@ -1495,10 +1508,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             : {
                 objective: goal.objective,
                 status: goal.status,
+                startedAt: (sameGoal ? previous?.startedAt : undefined) ?? DateTime.formatIso(now),
                 checks: goal.rounds,
                 ...(goal.reason === undefined ? {} : { lastCheck: goal.reason }),
               },
-        updatedAt: yield* DateTime.now,
+        updatedAt: now,
       };
       yield* emitProviderThread(state);
     });
@@ -8194,6 +8208,38 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     planSelectionTransition: Effect.fn("OpencodeAdapter.planSelectionTransition")(function () {
       return Effect.succeed(turnScopedSelectionTransition());
     }),
+    readSteers: Effect.fn("OpenCode2Adapter.readSteers")(
+      function* ({ providerThread, steers }) {
+        const sessionId = providerThread.nativeThreadRef?.nativeId;
+        if (sessionId == null) return [];
+        // A steer OpenCode has not read is in its inbox, not its messages.
+        const read = yield* server.withConnection(({ client }) =>
+          Effect.filter(steers, ({ messageId }) =>
+            client.session.message
+              .get({
+                sessionID: Session.ID.make(sessionId),
+                messageID: steerPromptId(sessionId, messageId),
+              })
+              .pipe(
+                Effect.as(true),
+                Effect.catchTags({
+                  MessageNotFoundError: () => Effect.succeed(false),
+                  SessionNotFoundError: () => Effect.succeed(false),
+                }),
+              ),
+          ),
+        );
+        return read.map(({ messageId }) => messageId);
+      },
+      // Startup waits for this, and it can start a server.
+      Effect.timeout(REQUEST_REPLY_TIMEOUT),
+      Effect.catch((error) =>
+        Effect.logWarning("Could not check which steers OpenCode read.").pipe(
+          Effect.annotateLogs({ errorTag: error._tag }),
+          Effect.as([]),
+        ),
+      ),
+    ),
     // The session borrows the instance's server for as long as it is open, so a
     // spawned server is not idle-stopped under a long tool call.
     openSession: Effect.fn("OpenCode2Adapter.borrowAndOpenSession")(
