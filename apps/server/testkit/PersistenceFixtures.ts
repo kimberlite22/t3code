@@ -1,3 +1,4 @@
+import type { ApplicationProjectEvent } from "@t3tools/contracts/applicationEvent";
 import {
   EventId,
   MessageId,
@@ -267,6 +268,36 @@ export function makeDynamicToolItem(
     output: { ok: true },
     ...overrides,
   });
+}
+
+export function projectCreatedEvent(input: {
+  readonly projectId: ProjectId;
+  readonly title: string;
+  readonly workspaceRoot: string;
+  readonly defaultModelSelection: ModelSelection | null;
+  readonly createdAt: string;
+}): ApplicationProjectEvent {
+  return {
+    sequence: 0,
+    eventId: EventId.make(`seed:${input.projectId}`),
+    aggregateKind: "project",
+    aggregateId: input.projectId,
+    occurredAt: input.createdAt,
+    commandId: null,
+    causationEventId: null,
+    correlationId: null,
+    metadata: {},
+    type: "project.created",
+    payload: {
+      projectId: input.projectId,
+      title: input.title,
+      workspaceRoot: input.workspaceRoot,
+      defaultModelSelection: input.defaultModelSelection,
+      scripts: [],
+      createdAt: input.createdAt,
+      updatedAt: input.createdAt,
+    },
+  };
 }
 
 export function threadCreatedEvent(

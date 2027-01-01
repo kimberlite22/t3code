@@ -110,6 +110,7 @@ import {
   makeRun,
   makeThread,
   makeTurnItem,
+  projectCreatedEvent,
   runEvent,
   threadCreatedEvent,
   turnItemUpdatedEvent,
@@ -356,35 +357,9 @@ const layerGitWorkflowTest = Layer.merge(
   layerNoTaskFolders,
 );
 
-const seedProject = (input: {
-  readonly projectId: ProjectId;
-  readonly title: string;
-  readonly workspaceRoot: string;
-  readonly defaultModelSelection: ModelSelection | null;
-  readonly createdAt: string;
-}) =>
+const seedProject = (input: Parameters<typeof projectCreatedEvent>[0]) =>
   Effect.flatMap(ProjectStore.ProjectStoreV2, (projects) =>
-    projects.apply({
-      sequence: 0,
-      eventId: EventId.make(`seed:${input.projectId}`),
-      aggregateKind: "project",
-      aggregateId: input.projectId,
-      occurredAt: input.createdAt,
-      commandId: null,
-      causationEventId: null,
-      correlationId: null,
-      metadata: {},
-      type: "project.created",
-      payload: {
-        projectId: input.projectId,
-        title: input.title,
-        workspaceRoot: input.workspaceRoot,
-        defaultModelSelection: input.defaultModelSelection,
-        scripts: [],
-        createdAt: input.createdAt,
-        updatedAt: input.createdAt,
-      },
-    }),
+    projects.apply(projectCreatedEvent(input)),
   );
 
 const moveProject = (projectId: ProjectId, workspaceRoot: string, updatedAt: string) =>

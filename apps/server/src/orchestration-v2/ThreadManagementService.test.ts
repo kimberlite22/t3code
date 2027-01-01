@@ -60,6 +60,7 @@ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import {
   makeDynamicToolItem,
@@ -71,6 +72,7 @@ import {
   makeTurnItem,
   makeUserSteer,
   messageUpdatedEvent,
+  projectCreatedEvent,
   providerThreadUpdatedEvent,
   runEvent,
   threadCreatedEvent,
@@ -579,6 +581,20 @@ it.effect(
         projectId: disabledProjectId,
         instanceId: codexInstanceId,
       });
+      expect(yield* Effect.flip(delegate(otherProjectId))).toBeInstanceOf(
+        Orchestrator.OrchestratorDispatchError,
+      );
+      expect((yield* threads.getThreadRecords(parentId, ["subagents"])).subagents).toHaveLength(0);
+      const projects = yield* ProjectStore.ProjectStoreV2;
+      yield* projects.apply(
+        projectCreatedEvent({
+          projectId: otherProjectId,
+          title: "Destination",
+          workspaceRoot: "/work/destination",
+          defaultModelSelection: modelSelection,
+          createdAt: DateTime.formatIso(yield* DateTime.now),
+        }),
+      );
       yield* delegate(otherProjectId);
       const { subagents } = yield* threads.getThreadRecords(parentId, ["subagents"]);
       expect(subagents).toHaveLength(1);
@@ -587,9 +603,9 @@ it.effect(
         projectId: otherProjectId,
         branch: null,
         worktreePath: null,
-        lineage: { parentThreadId: parentId, relationshipToParent: "subagent" },
+        lineage: { parentThreadId: parentId, relationshipToParent: "subagent", ownProject: true },
       });
-    }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(ProjectStore.layer.pipe(Layer.provideMerge(layer))));
   },
 );
 
