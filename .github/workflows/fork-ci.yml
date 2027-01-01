@@ -397,8 +397,13 @@ jobs:
       - name: Ensure Electron runtime is installed
         run: vp run --filter @t3tools/desktop ensure:electron
 
-      - name: Build desktop bundle
-        run: vp run build:desktop
+      - name: Build desktop bundle with T3 Connect
+        run: |
+          cp .env.example .env
+          vp run build:desktop
+
+      - name: Verify the built CLI supports T3 Connect
+        run: node apps/server/dist/bin.mjs connect status --json --base-dir "$RUNNER_TEMP/connect-smoke"
 
       - name: Verify built server answers WebSocket server.probe
         run: node scripts/smoke-built-server.ts
