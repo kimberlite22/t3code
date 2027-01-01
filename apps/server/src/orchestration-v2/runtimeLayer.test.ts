@@ -6891,6 +6891,28 @@ it.layer(layerAgentReviewTest)("AgentReviewService restart recovery", (it) => {
             ],
           });
         });
+        // The run listener writes the parent's result. A synthetic task update could race it
+        // and make the reviewer appear to have finished without a verdict.
+        const finishChild = Effect.fnUntraced(function* (
+          parentId: ThreadId,
+          taskId: NodeId,
+          childId: ThreadId,
+          run: OrchestrationV2Run,
+        ) {
+          const afterSequence = yield* eventSink.latestSequence();
+          yield* completeRun(childId, run, `${childId}:run:completed`);
+          yield* eventSink
+            .stream({ threadId: parentId, afterSequence, eventType: "subagent.updated" })
+            .pipe(
+              Stream.filter(
+                ({ event }) =>
+                  event.type === "subagent.updated" &&
+                  event.payload.id === taskId &&
+                  event.payload.status === "completed",
+              ),
+              Stream.runHead,
+            );
+        });
         const runWith = Effect.fnUntraced(function* (
           orderedIds: ReadonlyArray<ThreadId>,
           isDone: (
@@ -7010,17 +7032,8 @@ it.layer(layerAgentReviewTest)("AgentReviewService restart recovery", (it) => {
         const childThreadId = delegatedTask.childThreadId!;
         assert.isUndefined((yield* projections.getThread(childThreadId)).agentReviewRequestId);
         const childRun = (yield* orchestrator.getThreadProjection(childThreadId)).runs[0]!;
-        yield* completeRun(childThreadId, childRun, `${childThreadId}:run:completed`);
-        yield* completeReviewTask({
-          orchestrator,
-          eventSink,
-          threadId: parent.threadId,
-          parentRunId: secondRun.id,
-          subagentId: delegatedTask.id,
-          result: "Child finished.",
-          occurredAt: yield* DateTime.now,
-          eventPrefix: `${parent.threadId}:child-task:done`,
-        });
+        yield* finishChild(parent.threadId, delegatedTask.id, childThreadId, childRun);
+
         const listedBefore = (yield* projections.listPendingReviewCoordinationThreadIds(
           yield* DateTime.now,
         )).threadIds;
@@ -7044,19 +7057,25 @@ it.layer(layerAgentReviewTest)("AgentReviewService restart recovery", (it) => {
         const reviewerThreadId = reviewTask.childThreadId!;
         assert.isUndefined((yield* projections.getThread(reviewerThreadId)).agentReviewRequestId);
 
-        const reviewerRun = (yield* orchestrator.getThreadProjection(reviewerThreadId)).runs[0]!;
-        yield* completeRun(reviewerThreadId, reviewerRun, `${reviewerThreadId}:run:completed`);
-        yield* completeReviewTask({
-          orchestrator,
-          eventSink,
-          threadId: parent.threadId,
-          parentRunId: secondRun.id,
-          subagentId: reviewTask.id,
-          verdict: "changes_requested",
-          result: "Reviewer found an issue.",
-          occurredAt: yield* DateTime.now,
-          eventPrefix: `${parent.threadId}:review:done`,
+        const submitted = yield* realThreads.submitRunOutput({
+          threadId: reviewerThreadId,
+          commandId: CommandId.make(`${reviewerThreadId}:verdict`),
+          json: JSON.stringify({
+            verdict: "changes_requested",
+            summary: "Reviewer found an issue.",
+            findings: [{ title: "Handle a retry", evidence: "The second call lost the result." }],
+          }),
         });
+        const reviewerRun = (yield* orchestrator.getThreadProjection(reviewerThreadId)).runs.find(
+          (run) => run.id === submitted.runId,
+        )!;
+        yield* finishChild(parent.threadId, reviewTask.id, reviewerThreadId, reviewerRun);
+        assert.equal(
+          (yield* orchestrator.getThreadProjection(parent.threadId)).subagents.find(
+            (task) => task.id === reviewTask.id,
+          )?.review?.verdict,
+          "changes_requested",
+        );
         yield* runWith(
           [reviewerThreadId, parent.threadId],
           (command) => command.type === "message.dispatch" && command.threadId === parent.threadId,
