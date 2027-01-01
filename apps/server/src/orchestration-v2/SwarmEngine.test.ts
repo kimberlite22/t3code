@@ -1421,7 +1421,9 @@ it.live(
       yield* run(cwd, "init", "-b", "main");
       yield* run(cwd, "config", "user.name", "Worker");
       yield* run(cwd, "config", "user.email", "worker@example.com");
-      yield* run(cwd, "commit", "--allow-empty", "-m", "base");
+      yield* fs.writeFileString(path.join(cwd, "!! previous"), "tracked");
+      yield* run(cwd, "add", "!! previous");
+      yield* run(cwd, "commit", "-m", "base");
       const baseCommit = (yield* git.resolveCommit({ cwd, revision: "HEAD" })).commitSha;
       const branch = branchName("demo", "worker");
       const worktreePath = path.join(dir, "worker");
@@ -1431,18 +1433,42 @@ it.live(
         refName: baseCommit,
         newRefName: branch,
       });
-      const inspect = inspectWorktree(
-        git,
-        fs,
-        cwd,
-        worktreePath,
-        { name: "worker", worktreePath, branch, working: false, dirty: false, unmerged: false },
-        { baseBranch: "main", baseCommit },
-      );
+      const inspectWith = (execute: Git.GitVcsDriver["Service"]["execute"]) =>
+        inspectWorktree(
+          { ...git, execute },
+          fs,
+          cwd,
+          worktreePath,
+          { name: "worker", worktreePath, branch, working: false, dirty: false, unmerged: false },
+          { baseBranch: "main", baseCommit },
+        );
+      const inspect = inspectWith(git.execute);
+      const limited = (appendTruncationMarker: boolean) =>
+        inspectWith((input) =>
+          git.execute(
+            input.args.includes("--ignored=matching")
+              ? { ...input, maxOutputBytes: "!! .env\0!! .env.l".length, appendTruncationMarker }
+              : input,
+          ),
+        );
       expect(yield* inspect).toMatchObject({ dirty: false, unmerged: false });
-      yield* fs.writeFileString(path.join(cwd, ".git", "info", "exclude"), ".env\n");
+      yield* fs.writeFileString(path.join(cwd, ".git", "info", "exclude"), ".env\n.env.local\n");
       yield* fs.writeFileString(path.join(worktreePath, ".env"), "SECRET=1\n");
       expect(yield* inspect).toMatchObject({ dirty: true, ignoredFiles: [".env"] });
+      yield* fs.writeFileString(path.join(worktreePath, ".env.local"), "local");
+      expect(yield* limited(true)).toMatchObject({
+        dirty: true,
+        ignoredFiles: [".env"],
+        ignoredTruncated: true,
+      });
+      expect((yield* Effect.result(limited(false)))._tag).toBe("Failure");
+      yield* run(worktreePath, "mv", "!! previous", "tracked");
+      expect(yield* inspect).toMatchObject({ dirty: true, ignoredFiles: [".env", ".env.local"] });
+      expect(yield* limited(false)).toMatchObject({ dirty: true, ignoredTruncated: true });
+      expect(yield* fs.readFileString(path.join(worktreePath, "tracked"))).toBe("tracked");
+      expect(yield* fs.readFileString(path.join(worktreePath, ".env.local"))).toBe("local");
+      yield* run(worktreePath, "mv", "tracked", "!! previous");
+      yield* fs.remove(path.join(worktreePath, ".env.local"));
       yield* fs.remove(path.join(worktreePath, ".env"));
       expect((yield* inspect).dirty).toBe(false);
       yield* fs.writeFileString(path.join(worktreePath, "new.txt"), "work");
@@ -1906,6 +1932,7 @@ it.effect("forwards removeSharedWorktrees and removed worktree details through S
           working: true,
           dirty: true,
           ignoredFiles: [".env"],
+          ignoredTruncated: true,
           unmerged: false,
         }),
       isWorking: () => Effect.succeed(false),
@@ -1974,12 +2001,24 @@ it.effect("forwards removeSharedWorktrees and removed worktree details through S
     const removed = yield* ownerBridge.host.remove(swarm, peer, true, true);
     expect(seenBodies[1]?.["removeSharedWorktrees"]).toBe(true);
     expect(received).toEqual([{ force: true, removeSharedWorktrees: true }]);
-    expect(yield* ownerBridge.host.inspect(swarm, peer)).toMatchObject({ ignoredFiles: [".env"] });
     expect(removed).toEqual({
       worktreePath: remoteWorktree,
       sharedThreadIds: [sharedThreadId],
     });
-  }).pipe(Effect.provide(NodeCrypto.layerSecureRandom)),
+    const { engine, host, add, swarmId, messages, removed: removals } = yield* setup();
+    host.inspect = () => ownerBridge.host.inspect(swarm, peer);
+    yield* add(peer.name);
+    const blocked = yield* engine.manage(owner, { swarmId, action: "settle" });
+    expect(blocked.stranded).toMatchObject([{ name: peer.name, dirty: true, working: true }]);
+    expect(blocked.stranded?.[0]).not.toHaveProperty("ignoredFiles");
+    expect(blocked.notice).toContain(".env");
+    expect(blocked.notice).toMatch(/incomplete/i);
+    yield* engine.manage(owner, { swarmId, action: "kill", name: peer.name });
+    const note = (yield* messages()).at(-1)?.text;
+    expect(note).toContain(".env");
+    expect(note).toMatch(/incomplete/i);
+    expect(removals).toEqual([]);
+  }).pipe(Effect.provide(layer)),
 );
 
 it.effect("isolates corrupt swarm rows during tick so healthy swarms still wake", () =>
