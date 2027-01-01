@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -18,6 +19,7 @@ import * as Ref from "effect/Ref";
 import * as References from "effect/References";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 import type {
@@ -49,6 +51,9 @@ const VCS_STATUS_REFRESH_FAILURE_BASE_DELAY = Duration.seconds(30);
 const VCS_STATUS_REFRESH_FAILURE_MAX_DELAY = Duration.minutes(15);
 // Polls that publish nothing back off up to this; any published change resumes the interval.
 const VCS_STATUS_IDLE_POLL_MAX_DELAY = Duration.minutes(5);
+// Background status polls across all watched worktrees share this minimum gap, so opening more
+// worktrees does not multiply Git processes. Set to Duration.zero to turn the spacing off.
+const VCS_STATUS_BACKGROUND_POLL_MIN_GAP = Duration.seconds(3);
 const VCS_STATUS_CACHE_CAPACITY = 256;
 // Coalesce bursty `.git/index` writes (staging, commits) without delaying HEAD switches.
 const INDEX_WATCH_DEBOUNCE = Duration.millis(750);
@@ -387,6 +392,24 @@ export const make = Effect.gen(function* () {
   const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const backgroundPollSlot = yield* Semaphore.make(1);
+  let lastBackgroundPollStartedAt: number | undefined;
+  const waitForBackgroundPollSlot = Effect.gen(function* () {
+    if (Duration.isZero(VCS_STATUS_BACKGROUND_POLL_MIN_GAP)) return;
+    yield* backgroundPollSlot.withPermits(1)(
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const waitMs =
+          lastBackgroundPollStartedAt === undefined
+            ? 0
+            : lastBackgroundPollStartedAt +
+              Duration.toMillis(VCS_STATUS_BACKGROUND_POLL_MIN_GAP) -
+              now;
+        if (waitMs > 0) yield* Effect.sleep(Duration.millis(waitMs));
+        lastBackgroundPollStartedAt = yield* Clock.currentTimeMillis;
+      }),
+    );
+  });
   const changesPubSub = yield* Effect.acquireRelease(
     PubSub.unbounded<VcsStatusChange>(),
     (pubsub) => PubSub.shutdown(pubsub),
@@ -752,7 +775,10 @@ export const make = Effect.gen(function* () {
     options?: Parameters<GitWorkflowService.GitWorkflowService["Service"]["remoteStatus"]>[1],
     readPollInputs = false,
   ) {
-    const branch = yield* workflow.currentBranch(cwd);
+    // The retained head watcher already refreshed the branch, so polling reuses it once.
+    const cachedLocal = readPollInputs ? ((yield* getCachedStatus(cwd))?.local ?? null) : null;
+    const branch =
+      cachedLocal !== null ? cachedLocal.value.refName : yield* workflow.currentBranch(cwd);
     // GitManager's remote TTL cache is keyed by cwd, not the checked-out branch.
     yield* workflow.invalidateRemoteStatus(cwd);
     const previousRemote = (yield* getCachedStatus(cwd))?.remote;
@@ -1048,6 +1074,7 @@ export const make = Effect.gen(function* () {
         return activeInterval;
       }
 
+      yield* waitForBackgroundPollSlot;
       const exit = yield* refreshRemoteStatus(cwd, {
         refreshUpstream: !Duration.isZero(configuredInterval),
         policyCwds: [...demandCwds.keys()],
