@@ -71,7 +71,9 @@ The link and thread permissions both limit access. Below Full access, agents can
 
 ### Read a linked machine's threads
 
-Open a remote thread link to follow it read-only. Choose **Connect to interact** for files or actions.
+In a browser or the desktop app, machines that the host links to with Full access appear in your sidebar on their own. Remove one in **Settings → Environments** and it stays away on that device.
+
+For other links open a remote thread link to follow it read-only. Choose **Connect to interact** for files or actions.
 
 ### Continue a thread on another machine
 
