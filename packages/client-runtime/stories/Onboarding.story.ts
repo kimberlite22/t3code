@@ -1,11 +1,115 @@
 import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
-import { describe, it } from "@effect/vitest";
+import {
+  PeerLinkClientPairingInput,
+  PeerLinkClientPairingResult,
+} from "@t3tools/contracts/peerLink";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import { describe, expect, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
 import * as Story from "../testkit/story/Story.ts";
 
 const { Auth, Connection, Onboarding } = Story;
 
+const encodeClientPairing = Schema.encodeSync(PeerLinkClientPairingResult);
+const decodeClientPairingInput = Schema.decodeUnknownSync(PeerLinkClientPairingInput);
+
 describe("Spec: Onboarding, Pairing, SSH, and Direct Pairing", () => {
+  it.effect(
+    "saves the machines its own server links to, retries one that was asleep, and keeps removed ones out",
+    () => {
+      const server = Story.Host.define("env-links-server", {
+        label: "Server",
+        httpBaseUrl: "http://127.0.0.1:4200",
+        capabilities: { repositoryIdentity: true, peerLinks: true },
+      });
+      const laptop = Story.Host.define("env-links-laptop", {
+        label: "Laptop",
+        httpBaseUrl: "https://laptop.example.test",
+      });
+      const attic = Story.Host.define("env-links-attic", {
+        label: "Attic",
+        httpBaseUrl: "https://attic.example.test",
+      });
+      const linked = [laptop, attic];
+      const asleep = new Set([attic.environmentId]);
+      const asked: Array<string> = [];
+
+      return Story.make({
+        name: "linked-machines-are-saved",
+        hosts: [server, ...linked],
+      })(
+        Story.do("the server links to both, and one is asleep", (state) => {
+          const host = state.host(server);
+          host.setRpcHandler(WS_METHODS.peerLinksNames, ({ socket, request }) =>
+            Effect.sync(() =>
+              socket.sendExitSuccess(request.id, {
+                links: linked.map((ref) => ({
+                  environmentId: ref.environmentId,
+                  label: state.host(ref).descriptor.label,
+                })),
+              }),
+            ),
+          );
+          host.setRpcHandler(WS_METHODS.peerLinksPairClient, ({ socket, request }) =>
+            Effect.sync(() => {
+              const { environmentId } = decodeClientPairingInput(request.payload);
+              const peer = linked.find((ref) => ref.environmentId === environmentId)!;
+              asked.push(environmentId);
+              const target = {
+                environmentId,
+                label: state.host(peer).descriptor.label,
+                urls: [state.host(peer).httpBaseUrl],
+              };
+              socket.sendExitSuccess(
+                request.id,
+                encodeClientPairing(
+                  asleep.has(environmentId)
+                    ? { type: "unsupported", ...target, reason: "unreachable" }
+                    : {
+                        type: "credential",
+                        ...target,
+                        credential: `link-code-${environmentId}`,
+                        expiresAt: DateTime.makeUnsafe("2099-01-01T00:00:00.000Z"),
+                      },
+                ),
+              );
+            }),
+          );
+        }),
+        Story.Client.setPlatformPrimary(server),
+        Story.Client.awaitConnected(laptop),
+        Onboarding.expectTokenExchangeRequest(laptop, {
+          subjectToken: `link-code-${laptop.environmentId}`,
+        }),
+        Auth.expectRegistryState({ present: [server, laptop], absent: [attic] }),
+
+        Story.Client.remove(laptop),
+        Story.do("the other machine wakes up", () => {
+          asleep.clear();
+          asked.length = 0;
+        }),
+        Story.advance("5 minutes"),
+        Story.Client.awaitConnected(attic),
+        Auth.expectRegistryState({ absent: [laptop], removedTombstones: [laptop] }),
+
+        // The next start asks for neither: one is saved, the other was removed here.
+        Story.Client.restart(),
+        Story.Client.setPlatformPrimary(server),
+        Story.Client.awaitConnected(server),
+        Story.Client.awaitConnected(attic),
+        Story.advance("5 minutes"),
+        Story.settle(12),
+        Auth.expectRegistryState({ present: [attic], absent: [laptop] }),
+        Story.do("only the one that woke up was asked for", () => {
+          expect(asked).toEqual([attic.environmentId]);
+        }),
+      );
+    },
+  );
+
   it.effect(
     "negotiates DPoP pairing with restricted scopes, adds multi-route LAN pairing, and normalizes bearer URL updates",
     () => {
