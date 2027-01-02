@@ -117,6 +117,13 @@ export const isBrowserMcpServer = (name: string): boolean =>
 export const wantsBrowserInstructions = (
   session: Pick<McpProviderSessionConfig, "capabilities" | "ownBrowserServer"> | undefined,
 ): boolean => session?.capabilities?.has("preview") === true && session.ownBrowserServer !== true;
+/**
+ * A captain only talks and coordinates. Its brief is all it hears from T3 Code, so adapters leave
+ * the general instructions out, and the agent's own tools too where the provider can.
+ */
+export const isCaptainSession = (
+  session: Pick<McpProviderSessionConfig, "capabilities"> | undefined,
+): boolean => session?.capabilities?.has("captain") === true;
 
 export function withAgentDeviceEnvironment(
   base: NodeJS.ProcessEnv,

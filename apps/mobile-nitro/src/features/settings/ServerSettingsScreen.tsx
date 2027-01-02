@@ -13,7 +13,6 @@ import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-label
 import type { ModelSettingKey } from "@t3tools/client-runtime/settings-models";
 import { scopedSettingsAreMixed } from "@t3tools/client-runtime/scoped-settings";
 import { settingSwitch } from "@t3tools/client-runtime/scoped-switch";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   TEXT_SETTINGS,
   type TextSettingKey,
@@ -45,12 +44,7 @@ import { Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
 import type { ServerSettingsPage, SettingsRoutes } from "../../routes.ts";
-import { appAtomRegistry } from "../../state/registry.ts";
-import {
-  readEnvironmentScope,
-  serverEnvironment,
-  useEnvironmentScope,
-} from "../../state/server.ts";
+import { readEnvironmentScope, useEnvironmentScope } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -73,7 +67,7 @@ import {
   SettingsFilterBar,
   useSettingsScopeFilter,
 } from "./EnvironmentPicker.tsx";
-import { type KeepsSetting, ModelSettingRow } from "./ModelSettingRow.tsx";
+import { ModelSettingRow } from "./ModelSettingRow.tsx";
 import {
   clampAutoSettleDays,
   managedSettingReason,
@@ -87,7 +81,7 @@ import {
 import { ProjectAccountSection } from "./SourceControlAccounts.tsx";
 import { VersionControlSection } from "./VersionControlSection.tsx";
 import { DatabaseStorageNotice } from "./DatabaseStorageNotice.tsx";
-import { saveSettingsWrites } from "./settingsWrites.ts";
+import { saveEnvironmentSetting, saveSettingsWrites } from "./settingsWrites.ts";
 import { SettingSwitch } from "./SettingSwitch.tsx";
 import { SourceControlWritingSections } from "./SourceControlWriting.tsx";
 import { useScopedSettingsTargets } from "./useScopedSettingsTargets.ts";
@@ -340,7 +334,6 @@ export function ServerSettingsScreen() {
   const queuedPatch = useRef<{
     readonly key: string;
     readonly patch: ServerSettingsPatch;
-    readonly keeps?: KeepsSetting | undefined;
     readonly settle: (saved: boolean) => void;
   } | null>(null);
 
@@ -376,8 +369,7 @@ export function ServerSettingsScreen() {
     return failure === null;
   };
 
-  /** Saves to every target but the ones `keeps` picks out, and resolves whether all of it saved. */
-  const write = async (patch: ServerSettingsPatch, keeps?: KeepsSetting): Promise<boolean> => {
+  const write = async (patch: ServerSettingsPatch): Promise<boolean> => {
     if (writeInFlight.current) {
       const queued = queuedPatch.current;
       const joins = queued?.key === targetsKey;
@@ -386,7 +378,6 @@ export function ServerSettingsScreen() {
         queuedPatch.current = {
           key: targetsKey,
           patch: joins ? mergeSettingsPatches(queued.patch, patch) : patch,
-          keeps,
           settle: (saved) => {
             if (joins) queued.settle(saved);
             resolve(saved);
@@ -403,16 +394,12 @@ export function ServerSettingsScreen() {
       return false;
     }
     const plan = (current: typeof targets) =>
-      planServerSettingsWrites(
-        keeps === undefined ? current : current.filter((target) => !keeps(target)),
-        projectSelected,
-        patch,
-      );
+      planServerSettingsWrites(current, projectSelected, patch);
     return executeWrites(plan, () => {
       const queued = queuedPatch.current;
       queuedPatch.current = null;
       if (queued?.key === targetsKey) {
-        void write(mergeSettingsPatches(patch, queued.patch), queued.keeps).then(queued.settle);
+        void write(mergeSettingsPatches(patch, queued.patch)).then(queued.settle);
       } else queued?.settle(false);
     });
   };
@@ -623,7 +610,15 @@ export function ServerSettingsScreen() {
       label={label}
       targets={displayTargets}
       disabled={disabledFor(setting)}
-      onChange={write}
+      onChange={(patch, keeps) => {
+        // Not through `write`: the row stays open to the next pick while this one saves, and
+        // each pick is shown from the moment it is made.
+        if (disabledFor(setting)) return;
+        void settingsPage.write(
+          patch,
+          targets.filter((target) => !keeps?.(target)),
+        );
+      }}
     />
   );
   const textRow = (setting: TextSettingKey, icon: string) => (
@@ -1285,10 +1280,10 @@ function AgentFeedbackSection(props: {
         selected={mode}
         disabled={managed || !writable}
         onSelect={(chosen) =>
-          void runAtomCommand(appAtomRegistry, serverEnvironment.updateSettings, {
-            environmentId: environment.environmentId,
-            input: { patch: { agentFeedback: { mode: chosen } } },
-          })
+          void saveEnvironmentSetting(
+            { ...environment, settings: environment.serverConfig.settings },
+            { agentFeedback: { mode: chosen } },
+          )
         }
       />
     </GroupedSection>

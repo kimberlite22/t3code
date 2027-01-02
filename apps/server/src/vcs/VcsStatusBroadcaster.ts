@@ -2,12 +2,14 @@
 import * as NodeCrypto from "node:crypto";
 
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FiberHandle from "effect/FiberHandle";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -1499,6 +1501,7 @@ export const make = Effect.gen(function* () {
     ready: Deferred.Deferred<void>,
     watching: Deferred.Deferred<void>,
   ) {
+    const startedAt = yield* Clock.currentTimeMillis;
     const existingHead = yield* workflow.headPath(cwd);
     const headPath = existingHead ?? (yield* awaitInitializedHead(cwd, ready));
     if (headPath === null) return;
@@ -1553,6 +1556,56 @@ export const make = Effect.gen(function* () {
         ),
         Stream.ensuring(Effect.sync(() => markReady(dir))),
       );
+    // `git push` moves only the branch's remote-tracking ref. Reftable repos report it above.
+    const pushes = yield* Queue.sliding<void>(1);
+    const pushWatch = yield* FiberHandle.make();
+    let watchedRef: string | null = null;
+    const watchPushes = Effect.gen(function* () {
+      if (reftableDirs.length > 0) return;
+      let ref = yield* workflow.trackingRefPath(cwd);
+      // A packed ref or a first push has no directory yet, so wait for its first missing parent.
+      while (ref !== null && !(yield* isDir(path.dirname(ref)))) {
+        const parent = path.dirname(ref);
+        ref = parent === ref ? null : parent;
+      }
+      if (ref === watchedRef) return;
+      watchedRef = ref;
+      if (ref === null) return yield* FiberHandle.clear(pushWatch);
+      const directory = path.dirname(ref);
+      const name = path.basename(ref);
+      const registered = yield* Deferred.make<void>();
+      yield* fs
+        .watch(directory, { onReady: () => Deferred.doneUnsafe(registered, Exit.void) })
+        .pipe(
+          Stream.takeUntilEffect((event) =>
+            event._tag === "Remove"
+              ? // Windows denies access to a directory it is still deleting, which `fs.exists` fails on.
+                isDir(directory).pipe(Effect.map((exists) => !exists))
+              : Effect.succeed(false),
+          ),
+          Stream.filter((event) => path.basename(event.path) === name && event._tag !== "Remove"),
+          Stream.runForEach(() => Queue.offer(pushes, undefined)),
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (watchedRef === ref) watchedRef = null;
+              Deferred.doneUnsafe(registered, Exit.void);
+            }),
+          ),
+          // `git pack-refs` deletes the directory, so this watches its parent for the next push.
+          Effect.andThen(Queue.offer(pushes, undefined)),
+          Effect.ignore({ log: "Warn", message: "VCS tracking ref watch failed" }),
+          FiberHandle.run(pushWatch),
+        );
+      yield* Deferred.await(registered);
+      // Before the watch started, a push may have made the missing directory, or `git pack-refs`
+      // may have deleted the watched one.
+      return watchedRef === ref ? yield* isDir(ref) : !(yield* isDir(directory));
+    }).pipe(Effect.repeat({ while: (appeared) => appeared === true }));
+    // The first read may miss a push made before that watch started. Some disks keep times to 2 s.
+    const moved = Effect.suspend(() => fs.stat(watchedRef ? path.dirname(watchedRef) : "")).pipe(
+      Effect.map(({ mtime }) => Option.exists(mtime, (at) => at.getTime() > startedAt - 2_000)),
+      Effect.orElseSucceed(() => false),
+    );
     const indexFilePath = path.join(headDirectory, "index");
     const isSelfIndexEcho = Effect.gen(function* () {
       const stamp = yield* fs.stat(indexFilePath).pipe(
@@ -1573,7 +1626,10 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const headArrivals = yield* Queue.sliding<void>(1);
         const indexArrivals = yield* Queue.sliding<void>(1);
-        yield* Stream.fromQueue(headArrivals).pipe(
+        yield* Stream.concat(
+          Stream.filter(Stream.fromEffect(Effect.andThen(watchPushes, moved)), (yes) => yes),
+          Stream.fromQueue(headArrivals).pipe(Stream.tap(() => watchPushes)),
+        ).pipe(
           Stream.mapEffect(() => retryCheckedOutRef(cwd, publishCheckedOutRef(cwd))),
           // Detailed status waits behind its own reads; the branch keeps up on the stage above.
           Stream.buffer({ capacity: 1, strategy: "sliding" }),
@@ -1635,6 +1691,9 @@ export const make = Effect.gen(function* () {
                 (merged, dir) => Stream.merge(merged, watchReftable(dir), { haltStrategy: "left" }),
                 headEvents,
               ),
+            Stream.merge(Stream.fromQueue(pushes).pipe(Stream.map(() => "head" as const)), {
+              haltStrategy: "left",
+            }),
             // A new repository may have moved HEAD before its watch was ready, so it reads once then.
             (headEvents) =>
               existingHead === null
@@ -1665,7 +1724,7 @@ export const make = Effect.gen(function* () {
           );
       }),
     );
-  });
+  }, Effect.scoped);
 
   const retainHeadWatcher = Effect.fn("VcsStatusBroadcaster.retainHeadWatcher")(function* (
     cwd: string,

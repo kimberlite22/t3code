@@ -43,7 +43,7 @@ import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import { modelName, pickedForChecker } from "./checkerModel.ts";
-import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
+import { isNativeMaintenanceCommand } from "@t3tools/contracts/orchestrationV2";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";

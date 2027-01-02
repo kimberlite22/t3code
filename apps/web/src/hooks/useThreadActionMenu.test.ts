@@ -66,6 +66,7 @@ vi.mock("../state/session", () => ({
   readEnvironmentScopeDenied: (environmentId: string) => !state.granted.has(environmentId),
 }));
 vi.mock("../state/entities", () => ({
+  readEnvironmentCaptainsEnabled: () => false,
   readEnvironmentServerConfigLoaded: () => true,
   readEnvironmentSupportsAutoSettleOptOut: () => true,
   readEnvironmentSupportsHideFromAgents: () => true,
@@ -182,6 +183,11 @@ vi.mock("./useSettings", () => ({
     }),
 }));
 vi.mock("./useThreadCheckers", () => ({ useThreadCheckerAction: () => async () => false }));
+vi.mock("./useMoveToCaptain", () => ({
+  captainRefOf: vi.fn(),
+  readCaptainsFor: () => [],
+  useMoveToCaptain: () => vi.fn(),
+}));
 vi.mock("./useThreadActions", () => ({
   canTurnThreadIntoProject: () => false,
   useThreadActions: () =>

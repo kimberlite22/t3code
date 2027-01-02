@@ -39,6 +39,7 @@ export type ComposerSlashCommand =
   | "clear"
   | "fork"
   | CheckerCommandName
+  | "captain"
   | "wrapped";
 export type ComposerSubmissionIntent = "foreground" | "background" | "next" | "alternate";
 

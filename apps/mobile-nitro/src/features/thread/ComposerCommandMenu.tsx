@@ -142,6 +142,7 @@ type LocalCommand =
   | "btw"
   | "clear"
   | "fork"
+  | "captain"
   | "usage-limits"
   | "wrapped"
   | "secret"
@@ -364,6 +365,9 @@ function slashItems(input: {
   }
   if (input.atPromptStart && input.local.offersFreshSession) {
     local("clear", resolve(msg("Start a fresh session")));
+  }
+  if (input.atPromptStart && input.local.becomeCaptain) {
+    local("captain", resolve(msg("Make this thread a captain that runs other threads")));
   }
   if (input.atPromptStart && input.provider) {
     const commands = getProviderSlashCommandsForSlashMenu(
@@ -1134,6 +1138,10 @@ function MenuPopover(props: {
     }
     if (item.type === "command" && item.command === "secret") {
       if (props.onEdit(trigger, "")) props.onAddSecret?.();
+      return;
+    }
+    if (item.type === "command" && item.command === "captain") {
+      if (props.onEdit(trigger, "")) void props.local.becomeCaptain?.();
       return;
     }
     props.onEdit(trigger, replacementFor(item));

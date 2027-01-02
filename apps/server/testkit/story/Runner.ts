@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { CommandId, MessageId, ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
@@ -28,7 +29,9 @@ import * as PreviewAgentActivity from "../../src/preview/PreviewAgentActivity.ts
 import * as AgentReviewService from "../../src/orchestration-v2/AgentReviewService.ts";
 import * as WingmanService from "../../src/orchestration-v2/WingmanService.ts";
 import * as EffectWorker from "../../src/orchestration-v2/EffectWorker.ts";
+import * as CaptainReplyReactor from "../../src/orchestration-v2/CaptainReplyReactor.ts";
 import * as EventSink from "../../src/orchestration-v2/EventSink.ts";
+import * as ProjectionStore from "../../src/orchestration-v2/ProjectionStore.ts";
 import * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../src/orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "../../src/orchestration-v2/ProviderSessionManager.ts";
@@ -67,9 +70,12 @@ export interface StoryOptions extends Pick<
     readonly agentReview?: AgentReviewSettingsPatch;
     /** Also starts Wingman, which other stories leave off. */
     readonly wingman?: WingmanSettingsPatch;
+    readonly captainsEnabled?: boolean;
   };
   /** Effect types the story makes fail on purpose; any other failed effect fails the story. */
   readonly expectedFailedEffects?: ReadonlyArray<string>;
+  /** Starts the reactor that wakes a captain, as server.ts does. */
+  readonly captainReactor?: boolean;
 }
 
 export interface StoryRunner<Key extends string> {
@@ -92,6 +98,7 @@ const run = Effect.fn("Story.run")(function* (
     name,
     defaultModel,
     expectedFailedEffects = [],
+    captainReactor = false,
     providers,
     settings,
     ...harnessOptions
@@ -159,6 +166,16 @@ const run = Effect.fn("Story.run")(function* (
   }
   if (settings?.wingman !== undefined) {
     yield* Context.get(runtime, WingmanService.WingmanService).start();
+  }
+
+  if (captainReactor) {
+    const reactor = yield* Layer.build(
+      CaptainReplyReactor.layer.pipe(
+        Layer.provide(ProjectionStore.layer),
+        Layer.provide(Layer.merge(Layer.succeedContext(runtime), NodeCrypto.layer)),
+      ),
+    ).pipe(Effect.orDie);
+    yield* Context.get(reactor, CaptainReplyReactor.CaptainReplyReactor).start();
   }
 
   const recorded: Array<OrchestrationV2StoredEvent> = [];
@@ -486,8 +503,22 @@ const run = Effect.fn("Story.run")(function* (
         );
         return yield* settle;
       }
+      case "CloseSession": {
+        const turn = turns.get(resolve(step.threadId));
+        if (turn === undefined) {
+          return yield* new StepFailed({ message: `no turn has started on ${step.threadId}` });
+        }
+        yield* sessions
+          .close(turn.providerSessionId)
+          .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
+        return yield* settle;
+      }
       case "FailWrites": {
-        if (step.failing === "refused") {
+        if (step.failing === "completion") {
+          yield* sql`CREATE TRIGGER story_fail_writes BEFORE INSERT ON orchestration_v2_projection_turn_items
+            WHEN NEW.type='command_execution' AND NEW.status='completed'
+            BEGIN SELECT RAISE(ABORT, 'refused completion'); END`.pipe(Effect.orDie);
+        } else if (step.failing === "refused") {
           yield* sql`CREATE TRIGGER story_fail_writes BEFORE INSERT ON orchestration_events
             BEGIN SELECT RAISE(ABORT, 'refused'); END`.pipe(Effect.orDie);
         } else if (step.failing) {

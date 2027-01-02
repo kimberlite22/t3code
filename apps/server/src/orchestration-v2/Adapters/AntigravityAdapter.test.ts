@@ -444,6 +444,7 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
   const inactivityChecks = yield* Queue.unbounded<"done" | "rearm" | "retired">();
   const parkedPollerAsleep = yield* Latch.make(false);
   const transcriptPolls = yield* Queue.unbounded<number>();
+  const transcriptFollowerAsleep = yield* Latch.make(false);
   const controllers: Array<FakeAcpRuntimeController> = [];
   let spawnCount = 0;
 
@@ -536,6 +537,8 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
           onParkedSubagentPollSleep: (asleep) =>
             Effect.asVoid(asleep ? parkedPollerAsleep.open : parkedPollerAsleep.close),
           onTranscriptPollScheduled: (pollMs) => Queue.offer(transcriptPolls, pollMs),
+          onSubagentTranscriptPollSleep: (asleep) =>
+            Effect.asVoid(asleep ? transcriptFollowerAsleep.open : transcriptFollowerAsleep.close),
         },
       })
     : yield* makeAntigravityAdapter(adapterOptions);
@@ -578,6 +581,8 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
     promptSettledWithBackgroundWork,
     promptCallbacks,
     inactivityChecks,
+    /** Await this before a change only the follower's next read should see, then advance the clock. */
+    transcriptFollowerAsleep: transcriptFollowerAsleep.await,
     /** Runs the parked-subagent poller's next read; advancing during a real file read would skip it. */
     pollParkedSubagents: Effect.andThen(parkedPollerAsleep.await, TestClock.adjust("3 seconds")),
     transcriptPolls,
@@ -3318,6 +3323,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         // The reply is emitted before the follower finishes its real roster read.
         const pollMs = yield* Queue.take(agy.transcriptPolls);
         yield* Queue.clear(agy.scheduledFinalizes);
+        yield* agy.transcriptFollowerAsleep;
         yield* profile.writeMembers("worker-1", "mentions");
         yield* TestClock.adjust(pollMs);
         assert.equal(yield* Queue.take(agy.scheduledFinalizes), "3000 millis");

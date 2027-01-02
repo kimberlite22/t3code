@@ -66,7 +66,10 @@ export function makeShellChangeLog(maxChanges = MAX_RETAINED_AGGREGATES) {
       subagentCreatedSequence:
         event.type === "thread.created" && isAgentChildLineage(event.payload.lineage)
           ? sequence
-          : (previous?.subagentCreatedSequence ?? 0),
+          : event.type === "thread.metadata-updated" &&
+              event.payload.lineage.relationshipToParent !== "subagent"
+            ? 0
+            : (previous?.subagentCreatedSequence ?? 0),
     };
   };
 

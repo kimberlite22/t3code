@@ -1,4 +1,5 @@
 import type { AgentReviewSettings } from "@t3tools/contracts/agentReview";
+import * as ProgressBuffer from "./ProgressBuffer.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
@@ -30,7 +31,7 @@ import * as SqlError from "effect/sql/SqlError";
 
 import * as DelegateLaunches from "./DelegateLaunches.ts";
 import { latestRound, REVIEW_FINDINGS_MESSAGE_PREFIX, reviewOutcome } from "./agentReview.ts";
-import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
+import { isNativeMaintenanceCommand } from "@t3tools/contracts/orchestrationV2";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -1617,7 +1618,7 @@ export const make = Effect.gen(function* () {
                 }),
             ),
           );
-        retiredEffects = result.cancelledEffectCount;
+        retiredEffects = result.cancelledEffectIds.length;
       }
       return {
         terminalizedRuns: runs.length,
@@ -1633,6 +1634,12 @@ export const make = Effect.gen(function* () {
   const reconcile = Effect.fn("ProviderRuntimeRecoveryService.reconcile")(function* (
     trigger: "startup" | "shutdown",
   ) {
+    if (trigger === "shutdown")
+      yield* ProgressBuffer.flush(sql).pipe(
+        Effect.mapError(
+          (cause) => new ProviderRuntimeRecoveryError({ operation: "read-projections", cause }),
+        ),
+      );
     if (trigger === "startup" && Option.isSome(launches)) {
       // Check the current allowance before resending a parked child on this instance.
       const now = yield* DateTime.now;
@@ -1770,6 +1777,11 @@ export const make = Effect.gen(function* () {
   });
 
   const prepareForShutdown = Effect.gen(function* () {
+    yield* ProgressBuffer.flush(sql).pipe(
+      Effect.catch((cause) =>
+        Effect.logError("Could not save progress before shutdown recovery", cause),
+      ),
+    );
     const enabled = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
     if (!enabled) return;
     const enabledProjects = Object.entries(enabled.projectSettingsOverrides)

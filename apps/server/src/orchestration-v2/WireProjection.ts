@@ -20,6 +20,7 @@ import {
 } from "@t3tools/shared/orchestrationV2DedupedBodies";
 import * as Predicate from "effect/Predicate";
 import { MCP_APP_OUTPUT_KEY, readMcpAppReference } from "@t3tools/shared/mcpApp";
+import { resolveT3McpSummaryAction } from "@t3tools/shared/t3McpToolPresentation";
 import {
   commandIndicatesFailure,
   compactDynamicToolOutput,
@@ -630,7 +631,7 @@ export function boundTurnItemForStorage(item: OrchestrationV2TurnItem): Orchestr
   }
 }
 
-function summarizeDynamicValue(value: unknown): unknown {
+function summarizeDynamicInput(value: unknown, toolName: string | null): unknown {
   let serialized: string;
   try {
     if (typeof value === "string" && value.length > MAX_DYNAMIC_VALUE_BYTES) {
@@ -665,6 +666,10 @@ function summarizeDynamicValue(value: unknown): unknown {
   return {
     summary: firstLine.length <= 160 ? firstLine : `${graphemePrefix(firstLine, 159).trimEnd()}…`,
     truncated: true,
+    // Creates and edits both return an ID, and the input ID can itself be too large to keep.
+    ...(resolveT3McpSummaryAction(toolName, value) === "schedule-update"
+      ? { scheduledTaskUpdate: true }
+      : {}),
   };
 }
 
@@ -770,7 +775,7 @@ function projectTurnItemForWireBase(item: OrchestrationV2TurnItem): Orchestratio
       const output = compactDynamicToolOutput(rawOutput, item.toolName);
       return {
         ...projected,
-        input: summarizeDynamicValue(item.input),
+        input: summarizeDynamicInput(item.input, item.toolName),
         ...(output === undefined ? {} : { output }),
         ...(hasDynamicValue(rawOutput) || item.outputExpired ? { outputOmitted: true } : {}),
       };

@@ -97,6 +97,7 @@ function makeTestWorkflowService(
     readRefSnapshot: () => Effect.succeed(null),
     invalidateStatus: () => Effect.void,
     headPath: () => Effect.succeed(null),
+    trackingRefPath: () => Effect.succeed(null),
     pullCurrentBranch: () => unimplemented("pullCurrentBranch"),
     autoPullDefaultBranch: () => unimplemented("autoPullDefaultBranch"),
     runStackedAction: () => unimplemented("runStackedAction"),
@@ -107,6 +108,7 @@ function makeTestWorkflowService(
     prepareWorktreeCheckout: () => unimplemented("prepareWorktreeCheckout"),
     updateWorktreeSubmodules: () => unimplemented("updateWorktreeSubmodules"),
     listLocalBranchNames: () => unimplemented("listLocalBranchNames"),
+    findBlockingBranch: () => unimplemented("findBlockingBranch"),
     fetchRemote: () => unimplemented("fetchRemote"),
     remoteExists: () => unimplemented("remoteExists"),
     remoteBranchExists: () => unimplemented("remoteBranchExists"),
@@ -120,6 +122,8 @@ function makeTestWorkflowService(
     pruneWorktrees: () => unimplemented("pruneWorktrees"),
     removeKeepingHead: () => unimplemented("removeKeepingHead"),
     findSavedWorktreeHead: () => unimplemented("findSavedWorktreeHead"),
+    holdsDeletedWorktreeHead: () => unimplemented("holdsDeletedWorktreeHead"),
+    restoreDeletedWorktree: () => unimplemented("restoreDeletedWorktree"),
     forgetWorktreeHead: () => unimplemented("forgetWorktreeHead"),
     deleteLocalBranch: () => unimplemented("deleteLocalBranch"),
     createRef: () => unimplemented("createRef"),
@@ -2067,23 +2071,25 @@ describe("VcsStatusBroadcaster", () => {
           fileSystem: FileSystem.makeNoop({
             realPath: (target) => Effect.succeed(target),
             exists: () => Effect.succeed(true),
-            stat: () =>
-              Effect.succeed({
-                type: "File",
-                size: 128n as FileSystem.File.Info["size"],
-                mtime: Option.some(DateTime.toDateUtc(DateTime.makeUnsafe(1_700_000_000_000))),
-                atime: Option.none(),
-                birthtime: Option.none(),
-                dev: 0n,
-                ino: Option.none(),
-                mode: 0o644,
-                nlink: Option.none(),
-                uid: Option.none(),
-                gid: Option.none(),
-                rdev: Option.none(),
-                blksize: Option.none(),
-                blocks: Option.none(),
-              }),
+            stat: (target) =>
+              target !== `${gitDir}/index`
+                ? FileSystem.makeNoop({}).stat(target)
+                : Effect.succeed({
+                    type: "File",
+                    size: 128n as FileSystem.File.Info["size"],
+                    mtime: Option.some(DateTime.toDateUtc(DateTime.makeUnsafe(1_700_000_000_000))),
+                    atime: Option.none(),
+                    birthtime: Option.none(),
+                    dev: 0n,
+                    ino: Option.none(),
+                    mode: 0o644,
+                    nlink: Option.none(),
+                    uid: Option.none(),
+                    gid: Option.none(),
+                    rdev: Option.none(),
+                    blksize: Option.none(),
+                    blocks: Option.none(),
+                  }),
             watch: (_target, options) =>
               Stream.fromQueue(events).pipe(
                 Stream.onStart(Effect.sync(() => options?.onReady?.())),

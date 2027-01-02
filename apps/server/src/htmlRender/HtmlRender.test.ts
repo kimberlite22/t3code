@@ -685,7 +685,10 @@ describe("HtmlRender", () => {
         open: Effect.sleep("15 seconds").pipe(
           Effect.as({
             loadDocument: () => Effect.sleep("25 seconds"),
-            settleAndMeasure: () => Effect.sleep("15 seconds").pipe(Effect.as(640)),
+            settleAndMeasure: () =>
+              Effect.sleep("15 seconds").pipe(
+                Effect.as({ contentHeight: 640, hasStretchableSvgText: false }),
+              ),
             screenshot: () => Effect.sleep("15 seconds").pipe(Effect.as("cG5n")),
             consoleMessages: () => [],
             fakeIpNote: () => [],
@@ -720,7 +723,8 @@ describe("HtmlRender", () => {
           duration: "60 seconds",
           open: Effect.succeed({
             loadDocument: () => Effect.never,
-            settleAndMeasure: () => Effect.succeed(640),
+            settleAndMeasure: () =>
+              Effect.succeed({ contentHeight: 640, hasStretchableSvgText: false }),
             screenshot: () => Effect.succeed("cG5n"),
             consoleMessages: () => [],
             fakeIpNote: () => [],
@@ -742,7 +746,8 @@ describe("HtmlRender", () => {
           duration: "20 seconds",
           open: Effect.succeed({
             loadDocument: () => Effect.void,
-            settleAndMeasure: () => Effect.succeed(640),
+            settleAndMeasure: () =>
+              Effect.succeed({ contentHeight: 640, hasStretchableSvgText: false }),
             screenshot: () => Effect.never,
             consoleMessages: () => [],
             fakeIpNote: () => [],

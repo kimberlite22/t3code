@@ -648,17 +648,17 @@ class LocalFileSpan implements Tracer.Span {
   attributes: Map<string, unknown>;
   events: Array<[name: string, startTime: bigint, attributes: Record<string, unknown>]>;
   private readonly delegate: Tracer.Span;
-  private readonly sampleRoutineSpans: boolean;
+  private readonly lastSample: Map<string, bigint> | undefined;
   private readonly push: (record: EffectTraceRecord) => void;
 
   constructor(
     options: Parameters<Tracer.Tracer["span"]>[0],
     delegate: Tracer.Span,
     push: (record: EffectTraceRecord) => void,
-    sampleRoutineSpans: boolean,
+    lastSample: Map<string, bigint> | undefined,
   ) {
     this.delegate = delegate;
-    this.sampleRoutineSpans = sampleRoutineSpans;
+    this.lastSample = lastSample;
     this.push = push;
     this.name = delegate.name;
     this.spanId = delegate.spanId;
@@ -687,27 +687,30 @@ class LocalFileSpan implements Tracer.Span {
     };
     this.delegate.end(endTime, redactExitCredentials(traceExit));
 
-    if (this.sampled && !(this.sampleRoutineSpans && this.isDroppableRoutine(endTime, traceExit))) {
+    if (this.sampled && !this.isDroppable(endTime, traceExit)) {
       this.push(spanToTraceRecord(this));
     }
   }
 
-  // Keyed per span: background fibers share the boot trace, and recurring ticks reuse one parent span.
-  private isDroppableRoutine(endTime: bigint, exit: Exit.Exit<unknown, unknown>): boolean {
-    if (!ExitRuntime.isSuccess(exit) || this.events.length > 0) return false;
-    const durationNanos = endTime - this.status.startTime;
+  private isDroppable(endTime: bigint, exit: Exit.Exit<unknown, unknown>): boolean {
     if (
-      durationNanos < SUB_MILLISECOND_SPAN_NANOS &&
-      this.attributes.get(IMPORTANT_ATTRIBUTE) !== true
-    ) {
-      return true;
-    }
-    return (
-      (this.attributes.get("db.system.name") === "sqlite" ||
-        this.attributes.get(ROUTINE_ATTRIBUTE) === true) &&
-      durationNanos < SLOW_ROUTINE_SPAN_NANOS &&
-      !keepRoutineSample(this.spanId)
-    );
+      !this.lastSample ||
+      !ExitRuntime.isSuccess(exit) ||
+      this.events.length > 0 ||
+      this.attributes.get(IMPORTANT_ATTRIBUTE) === true
+    )
+      return false;
+    const durationNanos = endTime - this.status.startTime;
+    if (durationNanos >= 50_000_000n) return false;
+    if (durationNanos < SUB_MILLISECOND_SPAN_NANOS) return true;
+    const last = this.lastSample.get(this.name);
+    if (last !== undefined && endTime - last < 60_000_000_000n)
+      return !keepRoutineSample(this.spanId);
+    // Some span names contain dynamic paths. Bound their lifetime in the tracer.
+    this.lastSample.delete(this.name);
+    if (this.lastSample.size >= 4096) this.lastSample.delete(this.lastSample.keys().next().value!);
+    this.lastSample.set(this.name, endTime);
+    return false;
   }
 
   attribute(key: string, value: unknown): void {
@@ -754,14 +757,10 @@ export const makeLocalFileTracer = Effect.fn("makeLocalFileTracer")(function* (
       span: (spanOptions) => new Tracer.NativeSpan(spanOptions),
     });
 
+  const lastSample = options.sampleRoutineSpans ? new Map<string, bigint>() : undefined;
   return Tracer.make({
     span(spanOptions) {
-      return new LocalFileSpan(
-        spanOptions,
-        delegate.span(spanOptions),
-        sink.push,
-        options.sampleRoutineSpans === true,
-      );
+      return new LocalFileSpan(spanOptions, delegate.span(spanOptions), sink.push, lastSample);
     },
     ...(delegate.context ? { context: delegate.context } : {}),
   });

@@ -55,6 +55,7 @@ export type ContextMenuIcon =
   | "reply"
   | "reply-all"
   | "settings"
+  | "ship-wheel"
   | "square"
   | "square-arrow-down-left"
   | "square-arrow-out-up-right"
@@ -429,6 +430,10 @@ export type DesktopSshHostSource = "ssh-config" | "known-hosts";
 export const DesktopSshHostSourceSchema = Schema.Literals(["ssh-config", "known-hosts"]);
 
 export interface DesktopDiscoveredSshHost extends DesktopSshEnvironmentTarget {
+  // The port the user's SSH config sets for this alias. Absent means unknown, not 22: the
+  // system-wide config may set it.
+  // For comparison only: OpenSSH still picks the port when connecting.
+  readonly configuredPort?: number;
   source: DesktopSshHostSource;
 }
 
@@ -437,6 +442,7 @@ export const DesktopDiscoveredSshHostSchema = Schema.Struct({
   hostname: Schema.String,
   username: Schema.NullOr(Schema.String),
   port: Schema.NullOr(Schema.Number),
+  configuredPort: Schema.optionalKey(Schema.Number),
   source: DesktopSshHostSourceSchema,
 });
 
