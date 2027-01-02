@@ -3030,7 +3030,11 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
     forTask.turnItems.map((item) => item.title),
     ["delivered"],
   );
-  for (const childThreadId of [childThreadIds.delivered!, childThreadIds["no-delivery"]!]) {
+  for (const childThreadId of [
+    childThreadIds.delivered!,
+    childThreadIds["no-delivery"]!,
+    childThreadIds["pending-delivery"]!,
+  ]) {
     yield* store.apply(
       threadCreatedEvent(
         `event:${childThreadId}:created`,

@@ -25,6 +25,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as EffectOutbox from "../src/orchestration-v2/EffectOutbox.ts";
 import * as Orchestrator from "../src/orchestration-v2/Orchestrator.ts";
 import type { RecordedCommandOutput } from "./CommandOutputRecorder.ts";
 import type { ProviderReplayGate } from "@t3tools/provider-testing/replayGate";
@@ -56,6 +57,11 @@ export type OrchestratorV2ScenarioStep =
   | {
       readonly type: "await_no_background_work";
       readonly threadId: ThreadId;
+    }
+  | {
+      /** Wait until the provider work a command started has finished. */
+      readonly type: "await_command_effects";
+      readonly commandId: CommandId;
     }
   | {
       readonly type: "await_run_steerable";
@@ -783,6 +789,22 @@ export function runOrchestratorV2Scenario(
           case "await_no_background_work":
             yield* waitForNoBackgroundWork(step.threadId);
             break;
+          case "await_command_effects": {
+            const outbox = yield* Effect.serviceOption(EffectOutbox.EffectOutboxV2);
+            if (Option.isNone(outbox)) {
+              return yield* new OrchestratorV2ScenarioStepError({
+                scenario: scenario.name,
+                step: `await_command_effects:${step.commandId}:no effect outbox`,
+              });
+            }
+            const effects = yield* outbox.value.listByCommandId(step.commandId).pipe(Effect.orDie);
+            yield* Effect.forEach(
+              effects,
+              ({ id }) => outbox.value.awaitSettled(id).pipe(Effect.orDie),
+              { discard: true },
+            );
+            break;
+          }
           case "await_run_steerable":
             yield* waitForRunSteerable(step.threadId, step.runId);
             break;

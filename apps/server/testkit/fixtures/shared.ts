@@ -212,6 +212,8 @@ export type OrchestratorFixtureInputStep =
       readonly waitForTurnItemStatus?: OrchestrationV2TurnItem["status"];
       /** With waitForTurnItemType: wait for it in one of the run's subagent threads. */
       readonly inSubagentThread?: boolean;
+      /** Also wait until Stop has checked the background work, which it does after the run ends. */
+      readonly awaitBackgroundCheck?: boolean;
     }
   | {
       readonly type: "stop_background_work";
@@ -802,7 +804,7 @@ export function materializeFixtureInput(input: {
             }
           }
           break;
-        case "interrupt":
+        case "interrupt": {
           steps.push({
             type: "await_run_steerable",
             threadId: ids.threadId,
@@ -820,13 +822,14 @@ export function materializeFixtureInput(input: {
               ...(step.inSubagentThread === true ? { inSubagentThreads: true } : {}),
             });
           }
+          const interruptCommandId = yield* idAllocator.allocate.command({
+            fixtureName: input.scenario,
+            commandName: `interrupt-${step.targetRunIndex}`,
+          });
           pushDispatch(
             {
               type: "run.interrupt",
-              commandId: yield* idAllocator.allocate.command({
-                fixtureName: input.scenario,
-                commandName: `interrupt-${step.targetRunIndex}`,
-              }),
+              commandId: interruptCommandId,
               threadId: ids.threadId,
               runId: runIdFor(step.targetRunIndex),
             },
@@ -837,7 +840,11 @@ export function materializeFixtureInput(input: {
           }
           steps.push({ type: "advance_clock", duration: "1 millis" });
           steps.push({ type: "await_thread_idle", threadId: ids.threadId });
+          if (step.awaitBackgroundCheck === true) {
+            steps.push({ type: "await_command_effects", commandId: interruptCommandId });
+          }
           break;
+        }
         case "stop_background_work":
           steps.push({ type: "await_thread_idle", threadId: ids.threadId });
           steps.push({ type: "capture_shell_snapshot", key: "before-stop" });

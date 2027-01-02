@@ -112,7 +112,7 @@ describe("Muse replay fixtures", () => {
         steps: [
           ...fixture.buildInput().steps.slice(0, 1),
           { type: "message", text: "Next" },
-          { type: "interrupt", targetRunIndex: 2 },
+          { type: "interrupt", targetRunIndex: 2, awaitBackgroundCheck: true },
           { type: "release_replay_gate", label: WORKFLOW_END },
           {
             type: "await_run_status",
