@@ -55,6 +55,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 import { vi } from "vite-plus/test";
 
+import { makeCallReader } from "../mcp/ThreadMcpInsights.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
@@ -381,6 +382,18 @@ it.effect("saves the newest update on the shared ten second timer", () =>
     assert.isUndefined(yield* saved);
     yield* TestClock.adjust("1 second");
     assert.equal(yield* saved, "second");
+  }).pipe(Effect.provide(Layer.fresh(layerTest))),
+);
+
+it.effect("MCP insights count a tool call whose progress is not saved yet", () =>
+  Effect.gen(function* () {
+    const { sink, item } = yield* progressFixture;
+    const readCalls = yield* makeCallReader;
+    yield* sink.write({ events: [turnItemUpdatedEvent("call", item)] });
+    assert.deepEqual(
+      (yield* readCalls(item.threadId)).map((call) => call.id),
+      [item.id],
+    );
   }).pipe(Effect.provide(Layer.fresh(layerTest))),
 );
 

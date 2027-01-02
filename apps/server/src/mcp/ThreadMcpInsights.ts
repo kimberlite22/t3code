@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as ProgressBuffer from "../orchestration-v2/ProgressBuffer.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -86,6 +87,8 @@ export function summarizeMcp(
 export const makeCallReader = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   return Effect.fn("ThreadMcpInsights.readCalls")(function* (threadId: ThreadId) {
+    // A running turn's calls are saved in batches, so save this thread's before counting them.
+    yield* ProgressBuffer.flush(sql, threadId);
     // The projection upserts each ID. Measure legacy JSON in SQLite so large results never enter JS.
     return yield* sql<CallRow>`
       SELECT turn_item_id AS id,
