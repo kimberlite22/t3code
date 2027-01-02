@@ -3964,6 +3964,10 @@ const make = Effect.gen(function* () {
         }
       }
       const providers = withWorkspaceModels(providersToUse, cwd);
+      const lastUsageLimitFailureByProvider =
+        Option.isSome(providerInstances) && providerInstances.value.lastUsageLimitFailures
+          ? yield* providerInstances.value.lastUsageLimitFailures
+          : new Map<string, string>();
       const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
       const inherited = parent?.thread.modelSelection;
       const callerSettings = resolveProjectSettings(
@@ -4012,12 +4016,14 @@ const make = Effect.gen(function* () {
             (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
             isFavorite(model),
         });
+        const lastUsageLimitFailureAt = lastUsageLimitFailureByProvider.get(provider.instanceId);
         return readCapabilityUsageLimits(provider, nowMs).pipe(
           Effect.map((usageLimits) => ({
             providerInstanceId: provider.instanceId,
             driverKind: provider.driver,
             displayName: provider.displayName ?? null,
             ...(usageLimits === undefined ? {} : { usageLimits }),
+            ...(lastUsageLimitFailureAt === undefined ? {} : { lastUsageLimitFailureAt }),
             models: listed.map((model) => {
               const options = model.capabilities?.optionDescriptors ?? [];
               // The tier a child gets when its target names none, as resolveTarget picks it.

@@ -47,6 +47,12 @@ export class ProviderInstanceRegistry extends Context.Service<
     /** streamChanges subscribes on consumption; use subscribeChanges before forking to avoid missing the next publish. */
     readonly streamChanges: Stream.Stream<void>;
     readonly subscribeChanges: Effect.Effect<PubSub.Subscription<void>, never, Scope.Scope>;
+    /** Latest ingestion time of a failed usage-limit turn per provider instance. In-memory only. */
+    readonly lastUsageLimitFailures?: Effect.Effect<ReadonlyMap<ProviderInstanceId, string>>;
+    readonly recordUsageLimitFailure?: (
+      instanceId: ProviderInstanceId,
+      at: string,
+    ) => Effect.Effect<void>;
   }
 >()("t3/provider/ProviderInstanceRegistry") {}
 
@@ -744,6 +750,7 @@ export const makeProviderInstanceRegistry = Effect.fn(
   >(new Map());
   const changes = yield* PubSub.unbounded<void>();
   yield* Effect.addFinalizer(() => PubSub.shutdown(changes));
+  const usageLimitFailures = yield* Ref.make<ReadonlyMap<ProviderInstanceId, string>>(new Map());
 
   const state: RegistryState = { entries, unavailable, secretsUnreadable, changes };
   const reconcileWithR = makeReconcile({
@@ -899,6 +906,9 @@ export const makeProviderInstanceRegistry = Effect.fn(
     get subscribeChanges() {
       return PubSub.subscribe(changes);
     },
+    lastUsageLimitFailures: Ref.get(usageLimitFailures),
+    recordUsageLimitFailure: (instanceId, at) =>
+      Ref.update(usageLimitFailures, (map) => new Map(map).set(instanceId, at)),
   };
 
   const mutator: ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutatorShape = {

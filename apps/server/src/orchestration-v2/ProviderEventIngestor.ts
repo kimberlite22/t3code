@@ -1139,6 +1139,22 @@ export const layer: Layer.Layer<
                         : undefined;
                   if (terminal?.status !== "failed" || terminal.failure.class !== "usage_limit")
                     return;
+                  const failureEvent = storedEvents.find(
+                    (stored) =>
+                      stored.event.type === "turn-item.updated" &&
+                      stored.event.payload.type === "error" &&
+                      stored.event.payload.failure.class === "usage_limit",
+                  );
+                  const failedAt =
+                    failureEvent?.event.type === "turn-item.updated"
+                      ? failureEvent.event.payload.completedAt
+                      : undefined;
+                  if (instances.recordUsageLimitFailure !== undefined) {
+                    yield* instances.recordUsageLimitFailure(
+                      input.providerInstanceId,
+                      DateTime.formatIso(failedAt ?? (yield* DateTime.now)),
+                    );
+                  }
                   const instance = yield* instances.getInstance(input.providerInstanceId);
                   if (!instance?.snapshot.refreshUsage) return;
                   yield* instance.snapshot
