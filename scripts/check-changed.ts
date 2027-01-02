@@ -48,6 +48,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
 import { vitePlusCommand } from "./check-changed-command.ts";
+import { lowPriorityCommand, shouldLowerTsgoPriority } from "./lib/tsgo-priority.ts";
 
 const GiB = 1024 ** 3;
 
@@ -570,8 +571,13 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     Effect.scoped(
       Effect.gen(function* () {
         const [command, commandArgs] = vitePlusCommand(args, platform);
+        const lowersPriority =
+          args[0] === "exec" && args[1] === "effect-tsgo" && shouldLowerTsgoPriority();
+        const [spawnCommand, spawnArgs] = lowersPriority
+          ? lowPriorityCommand(command, commandArgs)
+          : [command, commandArgs];
         const handle = yield* spawner.spawn(
-          ChildProcess.make(command, commandArgs, {
+          ChildProcess.make(spawnCommand, spawnArgs, {
             cwd,
             env,
             extendEnv: true,

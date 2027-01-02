@@ -5,10 +5,11 @@
 // with NODE_PATH cleared.
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
+import { lowPriorityCommand, shouldLowerTsgoPriority } from "./lib/tsgo-priority.ts";
 
 const { NODE_PATH: _mainCheckoutPackages, ...env } = process.env;
 const root = NodePath.join(import.meta.dirname, "..");
-const result = NodeChildProcess.spawnSync(
+const [command, args] = [
   process.execPath,
   [
     NodePath.join(root, "node_modules/@effect/tsgo/dist/effect-tsgo.cjs"),
@@ -17,6 +18,13 @@ const result = NodeChildProcess.spawnSync(
     "--no-error-on-unmatched-pattern",
     ...process.argv.slice(2),
   ],
-  { cwd: root, env, stdio: "inherit" },
-);
+];
+const [spawnCommand, spawnArgs] = shouldLowerTsgoPriority(env)
+  ? lowPriorityCommand(command, args)
+  : [command, args];
+const result = NodeChildProcess.spawnSync(spawnCommand, spawnArgs, {
+  cwd: root,
+  env,
+  stdio: "inherit",
+});
 process.exitCode = result.status ?? 1;
